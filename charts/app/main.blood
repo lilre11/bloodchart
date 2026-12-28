@@ -101,10 +101,12 @@ fn run(file: Option<State>, lua: [u8], trouble: str, lua_path: str, mut opened: 
     let drawings = charts.store.setting("drawings")? ?? "[]"
     let layouts = charts.store.setting("layouts")? ?? "[]"
     let paper = charts.store.setting("paper")? ?? ""
+    let lua_shown = charts.store.setting("lua")? ?? ""
     opened = true
     let s = file ?? State { symbol: "" }
     s.trouble = trouble.clone()
     if lua.len > 0 { s.use_lua(lua.to_vec()) }
+    s.restore_lua(lua_shown)
     if !s.file { s.want = .Some((symbol, tf)) }
     for name in watched.split(",") { if charts.feed.plain(name) { s.watched.push(name.clone()) } }
     if charts.alerts.read(alerts) is .Some(list) { s.alerts = list }
@@ -161,6 +163,7 @@ fn run(file: Option<State>, lua: [u8], trouble: str, lua_path: str, mut opened: 
                 let _ = asks.try_send(.Set { name: "drawings", value: std.json.encode(s.drawings) })
                 let _ = asks.try_send(.Set { name: "layouts", value: std.json.encode(s.layouts) })
                 let _ = asks.try_send(.Set { name: "paper", value: std.json.encode(s.paper) })
+                if s.lua_setting() is .Some(v) { let _ = asks.try_send(.Set { name: "lua", value: v }) }
                 changed = true
             }
             if r.window(ui.app.MAIN) is .Some(info) {

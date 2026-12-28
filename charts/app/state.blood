@@ -115,9 +115,16 @@ pub struct Replay {
 /// A market order waiting for the order book.
 pub struct Deal { pub symbol: str, pub side: charts.paper.Side, pub size: charts.paper.Size }
 
-/// A named pair, timeframe and set of indicators.
+/// A named pair, timeframe and set of indicators, and whether the Lua line is shown: `.None` when
+/// it was saved without a script, or before layouts kept it, and then opening it leaves the line.
 @derive(Eq, Show, std.Json)
-pub struct Layout { pub name: str, pub symbol: str, pub tf: str, pub indicators: Vec<charts.indicators.Spec> }
+pub struct Layout {
+    pub name: str
+    pub symbol: str
+    pub tf: str
+    pub indicators: Vec<charts.indicators.Spec>
+    pub lua: Option<bool> = .None
+}
 
 /// A drawing being moved: how it was, and where the mouse took hold of it.
 pub struct Drag { pub grip: charts.chart.Grip, pub was: charts.chart.Drawing, pub from: (f64, f64) }
@@ -329,6 +336,19 @@ fn State.toggle_lua(mut s: State) {
     // Anything but empty, so `relua` runs it.
     s.lua_why = "starting"
     s.relua(true)
+}
+
+/// What to keep in `settings` as `lua`: whether the Lua line is shown, or nothing without a script,
+/// so opening the app once without one doesn't forget it.
+pub fn State.lua_setting(s: State) -> Option<str> {
+    if s.lua_source.is_empty() { return .None }
+    if s.lua_on() { .Some("on") } else { .Some("off") }
+}
+
+/// Shows the Lua line again when the app opens, if it was shown when it closed. It goes the same way
+/// as a click in the menu, but saves nothing, so a record that can't be read isn't written over.
+pub fn State.restore_lua(mut s: State, setting: str) {
+    if setting == "on" && !s.lua_source.is_empty() && !s.lua_on() { s.toggle_lua() }
 }
 
 /// Uses these indicators instead of the ones in use.
@@ -601,6 +621,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             if i < s.layouts.len() {
                 let l = s.layouts[i].clone()
                 s.use_indicators(l.indicators)
+                if l.lua is .Some(want) && want != s.lua_on() { s.toggle_lua() }
                 let tf = charts.core.timeframe(l.tf) ?? s.tf
                 if s.file || l.symbol != s.symbol || tf != s.tf { s.want = .Some((l.symbol.clone(), tf)) }
                 s.menu = .Shut
@@ -733,7 +754,10 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.replay.due_ms = s.now_ms
         }
         .LeaveReplay => if s.replay.on { s.leave_replay() }
-        .ToggleLua => s.toggle_lua()
+        .ToggleLua => {
+            s.toggle_lua()
+            if !s.lua_source.is_empty() { s.resave = true }
+        }
     }
     false
 }
@@ -833,7 +857,8 @@ fn State.save_layout(mut s: State) {
         s.layout_why = "Layouts need a live pair"
         return
     }
-    let new = Layout { name: name.clone(), symbol: s.symbol.clone(), tf: s.tf.code(), indicators: s.specs() }
+    let lua: Option<bool> = if s.lua_source.is_empty() { .None } else { .Some(s.lua_on()) }
+    let new = Layout { name: name.clone(), symbol: s.symbol.clone(), tf: s.tf.code(), indicators: s.specs(), lua: lua }
     let at = s.layouts.len()
     for i in 0..s.layouts.len() { if s.layouts[i].name == new.name { at = i } }
     if at < s.layouts.len() { s.layouts[at] = move new }

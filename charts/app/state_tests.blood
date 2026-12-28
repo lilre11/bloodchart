@@ -633,3 +633,91 @@ test "a Lua script that loads without bar takes its own name" {
     assert s.lua_name == "Half" && s.lua is .None && s.lua_on()
     assert s.lua_why == "indicator.lua must define bar(o, h, l, c, v, t)"
 }
+
+test "whether the Lua line is shown is saved only with a script" {
+    let s = shown(0, 300)
+    assert s.lua_setting() == .None
+    let _ = s.on(.ToggleLua)
+    assert !s.resave && s.lua_setting() == .None
+    with_lua(mut s, LUA_SMA)
+    assert s.lua_setting() == .Some("off")
+    let _ = s.on(.ToggleLua)
+    assert s.resave && s.lua_setting() == .Some("on")
+    s.resave = false
+    let _ = s.on(.ToggleLua)
+    assert s.resave && s.lua_setting() == .Some("off")
+    // A broken line that is shown is still shown.
+    with_lua(mut s, "function bar() return \"up\" end")
+    let _ = s.on(.ToggleLua)
+    assert !s.lua_why.is_empty() && s.lua_setting() == .Some("on")
+}
+
+test "the Lua line comes back when the app opens, as if clicked" {
+    let s = shown(0, 300)
+    with_lua(mut s, LUA_SMA)
+    s.restore_lua("on")
+    assert s.lua_on() && s.lua is .Some(_) && !s.resave
+    let clicked = shown(0, 300)
+    with_lua(mut clicked, LUA_SMA)
+    let _ = clicked.on(.ToggleLua)
+    assert same_line(lua_at(s), lua_at(clicked)) && lua_at(s).len() == 300
+    // Already shown stays shown.
+    s.restore_lua("on")
+    assert s.lua_on() && s.lua is .Some(_)
+    for word in ["off", "", "yes"] {
+        let t = shown(0, 300)
+        with_lua(mut t, LUA_SMA)
+        t.restore_lua(word)
+        assert !t.lua_on() && t.lua_runs == 0
+    }
+    // Without a script there is nothing to show.
+    let bare = shown(0, 300)
+    bare.restore_lua("on")
+    assert !bare.lua_on() && bare.lua_runs == 0 && !bare.resave
+    // A broken script says why, like a click would.
+    let broken = shown(0, 300)
+    with_lua(mut broken, "return {}")
+    broken.restore_lua("on")
+    assert broken.lua_on() && broken.lua is .None && !broken.lua_why.is_empty() && !broken.resave
+}
+
+test "a layout keeps whether the Lua line is shown" {
+    let s = shown(0, 300)
+    with_lua(mut s, LUA_SMA)
+    let _ = s.on(.ToggleLua)
+    let _ = s.on(.LayoutName("With"))
+    let _ = s.on(.SaveLayout)
+    assert s.layouts[0].lua == .Some(true)
+    let _ = s.on(.ToggleLua)
+    assert !s.lua_on()
+    let _ = s.on(.OpenLayout(0))
+    assert s.lua_on() && lua_at(s).len() == 300
+    let _ = s.on(.ToggleLua)
+    let _ = s.on(.LayoutName("Without"))
+    let _ = s.on(.SaveLayout)
+    assert s.layouts[1].lua == .Some(false)
+    let _ = s.on(.ToggleLua)
+    assert s.lua_on()
+    let _ = s.on(.OpenLayout(1))
+    assert !s.lua_on() && s.lua is .None
+    assert std.json.decode<Vec<Layout>>(std.json.encode(s.layouts))? == s.layouts
+    // Without a script, a layout says nothing about the line.
+    let bare = shown(0, 300)
+    let _ = bare.on(.LayoutName("Bare"))
+    let _ = bare.on(.SaveLayout)
+    assert bare.layouts[0].lua == .None
+    assert std.json.decode<Vec<Layout>>(std.json.encode(bare.layouts))? == bare.layouts
+}
+
+test "a layout saved before it kept the Lua line leaves the line as it is" {
+    let old = std.json.decode<Vec<Layout>>("[{\"name\":\"Old\",\"symbol\":\"BTCUSDT\",\"tf\":\"1h\",\"indicators\":[]}]")?
+    assert old.len() == 1 && old[0].lua == .None && old[0].name == "Old"
+    let s = shown(0, 300)
+    with_lua(mut s, LUA_SMA)
+    s.layouts = old.clone()
+    let _ = s.on(.OpenLayout(0))
+    assert !s.lua_on()
+    let _ = s.on(.ToggleLua)
+    let _ = s.on(.OpenLayout(0))
+    assert s.lua_on() && s.lua is .Some(_)
+}

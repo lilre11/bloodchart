@@ -504,7 +504,7 @@ fn draw_layouts(s: State, mut v: ui.View<Msg>) {
     let button = v.style(ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let cross = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     v.text("title", "Layouts", title)
-    v.text("about", "A layout keeps the pair, the timeframe and the indicators.", dim)
+    v.text("about", "A layout keeps the pair, timeframe, indicators and Lua line.", dim)
     v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: std.num.min<f64>(s.layouts.len().to_f64() * 34.0, 340.0).to_f32() }, gap: 2.0 }) { mut v =>
         for i in 0..s.layouts.len() {
             let l = s.layouts[i]

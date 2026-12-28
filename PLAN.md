@@ -276,8 +276,9 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 - **Reloading:** the file is read again every second; a change is used at once, a missing or empty file keeps the last script.
 - **Legend:** while the line is shown, its name and value sit under the other legends, for the candle under the cursor or else the newest closed one; a gap shows as –.
 - **Pane:** `pane = true` draws the line in a pane of its own under the others, with its own scale, for values far from the price; without it the line stays over the candles.
-- **Not yet:** more than one script, and saving it in layouts.
-- **Storage:** none. The file is read at start and then once a second, at most 64 KiB.
+- **Remembered:** whether the line is shown is kept in `settings` (`lua`, on or off) and comes back when the app opens again, if the script is still there; a layout keeps it too, and opening one shows or hides the line. Layouts saved before this, or without a script, leave the line as it is.
+- **Not yet:** more than one script.
+- **Storage:** one more row in `settings`; the script itself is only read, never stored. The file is read at start and then once a second, at most 64 KiB.
 
 | Check | Result |
 |---|---|
@@ -290,7 +291,8 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 | Reading the file again: a changed, the same, a broken, a missing, an unreadable and a late script, and one in a replay | The line follows the new script at once and matches a fresh run bit for bit; the same text runs nothing; a missing or empty file keeps the last script; a replay still sees only the candles shown. |
 | The legend, through the real view in a headless window and in the app | Under the mouse it gives that candle's value; without it, the newest closed one (`SMA 20   134.57` on the sample, as `luavalues.exe` gives); an open candle or a `nil` shows –. |
 | `pane = true` (`roc10.lua`), through the real view in a headless window and in the app | The line gets its own pane at the bottom, under RSI, with its own scale; the legend sits at the pane's top (`ROC 10   3.75` on the sample, as `luavalues.exe` gives); the mouse in the pane is checked through the real view only (the headless window shows no crosshair). Taking `pane = true` out, or breaking the script, takes the pane away within a second; putting it back brings it back. Only the boolean `true` counts. Scripts without it are drawn as before. |
-| Tests | 127 of 127 pass. |
+| Remembering the line: the window opened five times in a row on one test database (`--data`), headless | Shown, closed and opened without a click: SMA line and `SMA 20   134.57` are there. Hidden, closed and opened: no line. `roc10.lua` shown, closed and opened: its pane and `ROC 10   3.75` come back; an opening without `--lua` in between keeps the record (`lua` = `on`). Layouts (they need a live pair) are checked by state tests, including a layout saved before this. Every window ended with exit code 0. |
+| Tests | 131 of 131 pass. |
 
 To repeat the check: `blood build charts.luavalues.main -o luavalues.exe`, then `./luavalues.exe SCRIPT.lua CANDLES.csv`.
 
