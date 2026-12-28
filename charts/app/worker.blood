@@ -7,19 +7,40 @@ const OPENING: i64 = 3000
 /// Longest Lua indicator read, in bytes.
 const LUA_MOST: u64 = 65_536
 
-/// Reads a Lua indicator, or says why it can't. A file that isn't there gives nothing.
-fn read_lua(path: str, mut why: str) -> Vec<u8> needs { std.sys.Fs } {
+/// Where the Lua indicators are: the files named with `--lua`, or else every `.lua` file in `dir`.
+pub struct LuaPlace { pub dir: str, pub files: Vec<str> = [] }
+
+/// The name a Lua file goes by.
+fn lua_file(path: str) -> str { try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() } }
+
+/// Reads one Lua file, or says why it can't be read. `.None` when it isn't there.
+fn read_lua(path: str) -> Option<Found> needs { std.sys.Fs } {
     let there = try { std.sys.Fs.exists(path)? } catch { _ => true }
-    if !there {
-        why = "${path} isn't there"
-        return []
+    if !there { return .None }
+    let file = lua_file(path)
+    try { .Some(Found { file: file.clone(), source: std.sys.Fs.read_regular_bounded(path, LUA_MOST)?.view_of().to_vec() }) } catch {
+        _ => .Some(Found { file: file.clone(), why: "$file can't be read, or is bigger than $LUA_MOST bytes" })
     }
-    try { std.sys.Fs.read_regular_bounded(path, LUA_MOST)?.view_of().to_vec() } catch {
-        _ => {
-            why = "${path} can't be read, or is bigger than $LUA_MOST bytes"
-            []
+}
+
+/// Reads every Lua indicator there is. `.None` when the folder can't be looked into, which says
+/// nothing about the files.
+fn read_scripts(place: LuaPlace) -> Option<Scan> needs { std.sys.Fs } {
+    let paths = place.files.clone()
+    if paths.is_empty() {
+        let names: Vec<str> = []
+        for e in (try { std.sys.Fs.list(place.dir)? } catch { _ => return .None }) {
+            if e.kind != .Dir && !e.hidden && std.text.ascii_lower_str(e.name).ends_with(".lua") { names.push(e.name.clone()) }
         }
+        names.sort_by({ a, b => std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b)) })
+        for name in names { paths.push("${place.dir}\\$name") }
     }
+    let out = Scan {}
+    for i in 0..paths.len() {
+        if i >= MOST_SCRIPTS { out.skipped += 1 }
+        else if read_lua(paths[i]) is .Some(f) { out.files.push(f) }
+    }
+    .Some(out)
 }
 
 pub enum Ask {
@@ -29,8 +50,8 @@ pub enum Ask {
     Symbols
     Set { name: str, value: str }
     Book(str)
-    /// The Lua indicator at this path, read again to see whether it changed.
-    ReadLua(str)
+    /// The Lua indicators, read again to see whether they changed.
+    ReadLua(LuaPlace)
 }
 
 pub enum Answer {
@@ -41,8 +62,8 @@ pub enum Answer {
     /// The order book, or why there is none.
     Book { symbol: str, text: str, why: str }
     Trouble(str)
-    /// The Lua indicator as `read_lua` gives it: its text, or why there is none.
-    Lua { source: Vec<u8>, why: str }
+    /// The Lua indicators as `read_scripts` gives them.
+    Lua(Option<Scan>)
 }
 
 fn trouble(out: std.sync.Sink<Answer>, e: sql.Error) {
@@ -92,11 +113,7 @@ pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql
                     charts.feed.FeedError { why } => { let _ = out.try_send(.Book { symbol: symbol.clone(), text: "", why }) }
                 }
             }
-            .ReadLua(path) => {
-                let why = ""
-                let source = read_lua(path, mut why)
-                let _ = out.try_send(.Lua { source, why })
-            }
+            .ReadLua(place) => { let _ = out.try_send(.Lua(read_scripts(place))) }
             .Symbols => {
                 let got: Option<Vec<charts.feed.Symbol>> = try { .Some(charts.feed.symbols()?) } catch { _ => .None }
                 if got is .Some(list) { let _ = out.try_send(.Symbols(list)) }

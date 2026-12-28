@@ -18,8 +18,11 @@ const INKS: [ui.Color; 8] = [
     ui.Color.srgb(66, 182, 245, 1.0), ui.Color.srgb(255, 128, 80, 1.0), ui.Color.srgb(190, 110, 220, 1.0), ui.Color.srgb(240, 220, 90, 1.0),
     ui.Color.srgb(120, 200, 125, 1.0), ui.Color.srgb(240, 105, 150, 1.0), ui.Color.srgb(150, 140, 250, 1.0), ui.Color.srgb(190, 195, 205, 1.0),
 ]
-/// The Lua indicator's line, apart from the built-in ones.
-const LUA_INK: ui.Color = ui.Color.srgb(205, 240, 70, 1.0)
+/// The Lua indicators' lines, apart from the built-in ones, in order of file name.
+const LUA_INKS: [ui.Color; 6] = [
+    ui.Color.srgb(205, 240, 70, 1.0), ui.Color.srgb(64, 224, 208, 1.0), ui.Color.srgb(240, 110, 255, 1.0),
+    ui.Color.srgb(222, 170, 110, 1.0), ui.Color.srgb(150, 255, 170, 1.0), ui.Color.srgb(200, 220, 255, 1.0),
+]
 const SIGNAL: ui.Color = ui.Color.srgb(255, 152, 60, 1.0)
 const CLEAR: ui.Color = ui.Color.srgb(0, 0, 0, 0.0)
 
@@ -67,7 +70,7 @@ fn draw_head(s: State, mut v: ui.View<Msg>) {
         v.button_box("layouts", "Layouts", .Fixed { pt: 64.0 }, .Fixed { pt: 28.0 }, if s.menu == .Layouts { on } else { off }, .Menu(.Layouts))
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
         if !s.trouble.is_empty() { v.text("trouble", s.trouble, bad) }
-        else if s.lua is .None && !s.lua_why.is_empty() { v.text("trouble", "Lua: ${s.lua_why}", bad) }
+        else if lua_trouble(s) is .Some(why) { v.text("trouble", "Lua: $why", bad) }
         else if s.replay.on { v.text("replay", if s.replay.why.is_empty() { "Replay: ${s.replay.all.len() - s.bars.len()} candles to go" } else { s.replay.why }, dim) }
         else { v.text("note", s.note, if s.note.starts_with("Reconnecting") { bad } else { dim }) }
     }
@@ -108,20 +111,39 @@ fn panes(s: State) -> Vec<Shown> {
     out
 }
 
-/// The top of the Lua line's own pane, under all the others, or `.None` while the line is over the
-/// prices or not drawn.
-fn lua_top(s: State) -> Option<f64> {
-    if s.lua is .Some(line) && line.pane { return .Some(s.plot_h() + s.pane_h() * (s.panes() - 1).to_f64()) }
+/// Script `i`'s colour.
+fn lua_ink(i: u64) -> ui.Color { LUA_INKS[i % LUA_INKS.len] }
+
+/// The first shown script that can't be drawn, and why.
+fn lua_trouble(s: State) -> Option<str> {
+    for x in s.scripts { if !x.why.is_empty() { return .Some("${x.file}: ${x.why}") } }
     .None
 }
 
-/// The Lua line's own pane, scaled to its visible values, or `.None` if it has none or no values show.
-fn lua_pane(s: State) -> Option<charts.chart.Pane> {
-    let top = lua_top(s)?
-    if s.lua is .Some(line) {
+/// The top of script `i`'s own pane, under the built-in ones and those of the scripts before it, or
+/// `.None` while its line is over the prices or not drawn.
+fn lua_top(s: State, i: u64) -> Option<f64> {
+    if !(s.scripts[i].line is .Some(line) && line.pane) { return .None }
+    // This pane and those of the scripts after it, counted up from the bottom.
+    let below: u64 = 0
+    for k in i..s.scripts.len() { if s.scripts[k].line is .Some(line) && line.pane { below += 1 } }
+    .Some(s.plot_h() + s.pane_h() * (s.panes() - below).to_f64())
+}
+
+/// Script `i`'s own pane, scaled to its visible values, or `.None` if it has none or no values show.
+fn lua_pane(s: State, i: u64) -> Option<charts.chart.Pane> {
+    let top = lua_top(s, i)?
+    if s.scripts[i].line is .Some(line) {
         if charts.chart.fit_values(line.at, 1, false, s.cam, s.plot_w(), s.pane_h()) is .Some(sc) { return .Some(charts.chart.Pane { scale: sc, top }) }
     }
     .None
+}
+
+/// The panes of all the scripts that have one with something to show.
+fn lua_panes(s: State) -> Vec<charts.chart.Pane> {
+    let out: Vec<charts.chart.Pane> = []
+    for i in 0..s.scripts.len() { if lua_pane(s, i) is .Some(p) { out.push(p) } }
+    out
 }
 
 /// Whether an indicator can't be shown on these candles.
@@ -137,9 +159,11 @@ fn chart_strokes(s: State, sc: charts.chart.Scale, under: [Shown]) -> Vec<charts
         if !kind.over_price() || too_long(s, i) { continue }
         for k in 0..kind.lines() { traces.push(charts.chart.trace(s.series[i].at, k, s.cam, price, w, INKS[i])) }
     }
-    if s.lua is .Some(line) {
-        if !line.pane { traces.push(charts.chart.trace(line.at, 0, s.cam, price, w, LUA_INK)) }
-        else if lua_pane(s) is .Some(p) { traces.push(charts.chart.trace(line.at, 0, s.cam, p, w, LUA_INK)) }
+    for i in 0..s.scripts.len() {
+        if s.scripts[i].line is .Some(line) {
+            if !line.pane { traces.push(charts.chart.trace(line.at, 0, s.cam, price, w, lua_ink(i))) }
+            else if lua_pane(s, i) is .Some(p) { traces.push(charts.chart.trace(line.at, 0, s.cam, p, w, lua_ink(i))) }
+        }
     }
     for p in under {
         let kind = s.series[p.i].spec.kind
@@ -175,9 +199,7 @@ fn draw_chart(s: State, mut v: ui.View<Msg>) {
     let wide = (w + AXIS_W.to_f64()).to_f32()
     let scale = s.scale()
     let under = if scale is .Some(_) { panes(s) } else { [] }
-    let lua: Option<charts.chart.Pane> = if scale is .Some(_) { lua_pane(s) } else { .None }
-    // The Lua pane's values to label, as in the MACD and ATR panes.
-    let lua_ticks: Vec<f64> = if lua is .Some(p) { charts.chart.price_ticks(p.scale, 32.0) } else { [] }
+    let lua = if scale is .Some(_) { lua_panes(s) } else { [] }
     v.stack("chart", ui.Box { w: .Fixed { pt: wide }, h: .Fill }) { mut v =>
         let prices: Vec<f64> = []
         let times: Vec<(u64, str)> = []
@@ -204,9 +226,10 @@ fn draw_chart(s: State, mut v: ui.View<Msg>) {
                     if y > 8.0 && y < p.pane.scale.h - 8.0 { say(mut v, charts.chart.show_price(t, digits), w + 8.0, p.pane.top + y - 8.0, AXIS_W.to_f64() - 10.0, DIM, .Left) }
                 }
             }
-            if lua is .Some(p) {
-                let digits = charts.chart.places(lua_ticks, 0)
-                for t in lua_ticks {
+            for p in lua {
+                let ticks = charts.chart.price_ticks(p.scale, 32.0)
+                let digits = charts.chart.places(ticks, 0)
+                for t in ticks {
                     let y = p.scale.y(t)
                     if y > 8.0 && y < p.scale.h - 8.0 { say(mut v, charts.chart.show_price(t, digits), w + 8.0, p.top + y - 8.0, AXIS_W.to_f64() - 10.0, DIM, .Left) }
                 }
@@ -227,7 +250,7 @@ fn draw_chart(s: State, mut v: ui.View<Msg>) {
                 for p in prices { ys.push(sc.y(p)) }
                 for t in times { xs.push(s.cam.x(t.0.to_f64() + 0.5, w)) }
                 for p in under { for t in pane_ticks(s, p) { ys.push(p.pane.top + p.pane.scale.y(t)) } }
-                if lua is .Some(p) { for t in lua_ticks { ys.push(p.top + p.scale.y(t)) } }
+                for p in lua { for t in charts.chart.price_ticks(p.scale, 32.0) { ys.push(p.top + p.scale.y(t)) } }
                 charts.chart.grid(ys, xs, w, full, mut rects)
                 let many: u64 = 0
                 for p in under { if s.series[p.i].spec.kind == .Macd { many += 1 } }
@@ -274,16 +297,16 @@ fn legend(s: State, i: u64, at: u64) -> str {
     out
 }
 
-/// The Lua line's name and its value at candle `at`, or nothing while no line is drawn.
-fn lua_legend(s: State, at: u64) -> str {
-    if s.lua is .Some(line) {
+/// Script `i`'s name and its value at candle `at`, or nothing while no line is drawn.
+fn lua_legend(s: State, i: u64, at: u64) -> str {
+    if s.scripts[i].line is .Some(line) {
         let value = if at < line.at.len() { line.at[at][0] } else { std.f64.NAN }
-        return "${s.lua_name}   ${if value.is_nan() { "–" } else { charts.chart.show_price(value, s.decimals) }}"
+        return "${s.scripts[i].name}   ${if value.is_nan() { "–" } else { charts.chart.show_price(value, s.decimals) }}"
     }
     ""
 }
 
-/// The candle the Lua legend tells about: the one under the mouse, or else the newest closed one.
+/// The candle the Lua legends tell about: the one under the mouse, or else the newest closed one.
 /// With no closed candle it is past the end, so the legend shows a gap.
 fn lua_candle(s: State, under: Option<u64>) -> u64 {
     if under is .Some(i) { return i }
@@ -325,7 +348,7 @@ fn draw_marks(s: State, sc: charts.chart.Scale, under: [Shown], mut v: ui.View<M
                 pane_h = p.pane.scale.h
                 value = charts.chart.show_price(p.pane.scale.price(y - p.pane.top), if s.series[p.i].spec.kind == .Rsi { 2 } else { s.decimals })
             }
-            if lua_pane(s) is .Some(p) {
+            for p in lua_panes(s) {
                 if y >= p.top && y < p.top + p.scale.h {
                     pane_top = p.top
                     pane_h = p.scale.h
@@ -399,12 +422,14 @@ fn draw_marks(s: State, sc: charts.chart.Scale, under: [Shown], mut v: ui.View<M
         say(mut v, legend(s, i, shown), 12.0, y, w - 24.0, INKS[i], .Left)
         y += 17.0
     }
-    let lua_text = lua_legend(s, lua_candle(s, if cross is .Some((_, _, i)) { .Some(i) } else { .None }))
-    if !lua_text.is_empty() {
+    let lua_at = lua_candle(s, if cross is .Some((_, _, i)) { .Some(i) } else { .None })
+    for i in 0..s.scripts.len() {
+        let text = lua_legend(s, i, lua_at)
+        if text.is_empty() { continue }
         // In its own pane the legend sits at the pane's top, like the built-in ones.
-        if lua_top(s) is .Some(top) { say(mut v, lua_text, 12.0, top + 5.0, w - 24.0, LUA_INK, .Left) }
+        if lua_top(s, i) is .Some(top) { say(mut v, text, 12.0, top + 5.0, w - 24.0, lua_ink(i), .Left) }
         else {
-            say(mut v, lua_text, 12.0, y, w - 24.0, LUA_INK, .Left)
+            say(mut v, text, 12.0, y, w - 24.0, lua_ink(i), .Left)
             y += 17.0
         }
     }
@@ -481,18 +506,19 @@ fn draw_indicators(s: State, mut v: ui.View<Msg>) {
             }
         }
     } else { v.text("full", "That's the most at once: $MOST_INDICATORS", dim) }
-    if !s.lua_source.is_empty() {
-        // Not one of the eight: it is the user's own, and there is only one.
-        let lua_off = v.style(ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(LUA_INK), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-        let lua_on = v.style(ui.Style { bg: .Some(HOVER), radius: 6.0, color: .Some(LUA_INK), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-        v.spacer("before lua", .Fill, .Fixed { pt: 6.0 })
-        v.button_box("lua", lua_label(s), .Fill, .Fixed { pt: 30.0 }, if s.lua_on() { lua_on } else { lua_off }, .ToggleLua)
-        if !s.lua_why.is_empty() && s.lua is .None { v.text("lua why", s.lua_why, bad) }
+    // Not among the eight: they are the user's own.
+    if !s.scripts.is_empty() { v.spacer("before lua", .Fill, .Fixed { pt: 6.0 }) }
+    for i in 0..s.scripts.len() {
+        let on = s.lua_shown(i)
+        let look = v.style(ui.Style { bg: .Some(if on { HOVER } else { LINE }), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(lua_ink(i)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+        v.button_box("lua $i", lua_label(s, i), .Fill, .Fixed { pt: 30.0 }, look, .ToggleLua(s.scripts[i].file.clone()))
+        if !s.scripts[i].why.is_empty() { v.text("lua why $i", s.scripts[i].why, bad) }
     }
+    if s.lua_skipped > 0 { v.text("lua skipped", "${s.lua_skipped} more Lua file${if s.lua_skipped == 1 { "" } else { "s" }} not used: at most $MOST_SCRIPTS", dim) }
 }
 
-/// The Lua indicator's row in the indicators menu.
-fn lua_label(s: State) -> str { "Lua: ${s.lua_name}${if s.lua_on() { "  (shown)" } else { "" }}" }
+/// Script `i`'s row in the indicators menu.
+fn lua_label(s: State, i: u64) -> str { "Lua: ${s.scripts[i].name}${if s.lua_shown(i) { "  (shown)" } else { "" }}" }
 
 fn draw_layouts(s: State, mut v: ui.View<Msg>) {
     let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
@@ -504,7 +530,7 @@ fn draw_layouts(s: State, mut v: ui.View<Msg>) {
     let button = v.style(ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let cross = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     v.text("title", "Layouts", title)
-    v.text("about", "A layout keeps the pair, timeframe, indicators and Lua line.", dim)
+    v.text("about", "A layout keeps the pair, timeframe, indicators and Lua lines.", dim)
     v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: std.num.min<f64>(s.layouts.len().to_f64() * 34.0, 340.0).to_f32() }, gap: 2.0 }) { mut v =>
         for i in 0..s.layouts.len() {
             let l = s.layouts[i]

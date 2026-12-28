@@ -65,8 +65,8 @@ test "a script that never ends is stopped" {
 test "mistakes are explained" {
     let bars = wander(30, 1)
     assert why("function bar(o, h, l, c, v, t) return c +", bars).starts_with("syntax: ")
-    assert why("x = 1", bars) == "indicator.lua must define bar(o, h, l, c, v, t)"
-    assert why("bar = 5", bars) == "indicator.lua must define bar(o, h, l, c, v, t)"
+    assert why("x = 1", bars) == "the script must define bar(o, h, l, c, v, t)"
+    assert why("bar = 5", bars) == "the script must define bar(o, h, l, c, v, t)"
     assert why("function bar(o, h, l, c, v, t) return \"up\" end", bars) == "bar must return a number or nil"
     assert why("function bar(o, h, l, c, v, t) return {} end", bars) == "bar must return a number or nil"
     assert why("function bar(o, h, l, c, v, t) return nil + 1 end", bars).starts_with("runtime: ")
@@ -127,12 +127,11 @@ test "a script that can't load has no name, and one without a name is Lua" {
     for src in broken {
         let bytes = std.bytes.of_str(src)
         assert named(bytes.view_of()) is .None
-        assert name(bytes.view_of()) == "Lua"
     }
     let plain = std.bytes.of_str("function bar(o, h, l, c) return c end")
-    assert named(plain.view_of()) == .Some("Lua") && name(plain.view_of()) == "Lua"
+    assert named(plain.view_of()) == .Some("Lua")
     let sma = std.bytes.of_str(SMA20)
-    assert named(sma.view_of()) == .Some("SMA 20") && name(sma.view_of()) == "SMA 20"
+    assert named(sma.view_of()) == .Some("SMA 20")
 }
 
 test "only pane = true asks for a pane of its own" {

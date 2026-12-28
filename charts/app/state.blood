@@ -13,6 +13,11 @@ pub const MOST_INDICATORS: u64 = 8
 /// Most drawings on one pair.
 pub const MOST_DRAWINGS: u64 = 60
 pub const MOST_LAYOUTS: u64 = 30
+/// Most Lua indicators, shown or not.
+pub const MOST_SCRIPTS: u64 = 6
+/// How many times in a row a script's file must be missing before the script goes. Editors may take a
+/// file away for a moment while they save.
+const GONE_AFTER: u64 = 3
 /// Most pairs in the watchlist, and most alerts waiting at once.
 pub const MOST_WATCHED: u64 = 40
 pub const MOST_ALERTS: u64 = 40
@@ -75,8 +80,8 @@ pub enum Msg {
     PlayPause
     Speed(i64)
     LeaveReplay
-    /// Draws the Lua indicator, or takes it away.
-    ToggleLua
+    /// Draws the Lua indicator from this file, or takes it away.
+    ToggleLua(str)
 }
 
 /// Whether older candles can be loaded.
@@ -115,16 +120,39 @@ pub struct Replay {
 /// A market order waiting for the order book.
 pub struct Deal { pub symbol: str, pub side: charts.paper.Side, pub size: charts.paper.Size }
 
-/// A named pair, timeframe and set of indicators, and whether the Lua line is shown: `.None` when
-/// it was saved without a script, or before layouts kept it, and then opening it leaves the line.
+/// A named pair, timeframe and set of indicators, and the files of the Lua lines shown: `.None` when
+/// it was saved without any script, or before layouts kept them, and then opening it leaves the lines.
 @derive(Eq, Show, std.Json)
 pub struct Layout {
     pub name: str
     pub symbol: str
     pub tf: str
     pub indicators: Vec<charts.indicators.Spec>
-    pub lua: Option<bool> = .None
+    pub lua: Option<Vec<str>> = .None
 }
+
+/// One of the user's Lua indicators.
+pub struct Script {
+    /// Its file's name, by which it is remembered.
+    pub file: str
+    pub source: Vec<u8> = []
+    /// The name it gives its line, or else its file's name without the ending.
+    pub name: str = ""
+    /// Its line, worked out for the closed candles in `bars`, while it is shown.
+    pub line: Option<charts.script.Line> = .None
+    /// Why it can't be drawn, while it is meant to be shown.
+    pub why: str = ""
+    /// How many times it was run, for tests.
+    pub runs: u64 = 0
+    /// How many times in a row its file was missing.
+    pub missed: u64 = 0
+}
+
+/// A Lua file as it was read: its text, or why it can't be read.
+pub struct Found { pub file: str, pub source: Vec<u8> = [], pub why: str = "" }
+
+/// Every Lua file there is, in order of name, and how many more there are than `MOST_SCRIPTS`.
+pub struct Scan { pub files: Vec<Found> = [], pub skipped: u64 = 0 }
 
 /// A drawing being moved: how it was, and where the mouse took hold of it.
 pub struct Drag { pub grip: charts.chart.Grip, pub was: charts.chart.Drawing, pub from: (f64, f64) }
@@ -194,22 +222,17 @@ pub struct State {
     /// The time, set by the main loop.
     pub now_ms: i64 = 0
     pub replay: Replay = Replay {}
-    /// The user's Lua indicator, read at start and again whenever its file changes. Empty when
-    /// there is none.
-    pub lua_source: Vec<u8> = []
-    /// The name it gives its line.
-    pub lua_name: str = ""
-    /// Its line, worked out for the closed candles in `bars`, while it is shown.
-    pub lua: Option<charts.script.Line> = .None
-    /// Why it can't be drawn, while it is meant to be shown.
-    pub lua_why: str = ""
-    /// The closed candles the line was worked out for: how many, and the newest one's open time.
+    /// The user's Lua indicators in order of file name, read at start and again whenever a file changes.
+    pub scripts: Vec<Script> = []
+    /// The files of those to show, even if they fail or aren't there now.
+    pub lua_on: Vec<str> = []
+    /// The closed candles their lines were worked out for: how many, and the newest one's open time.
     pub lua_count: u64 = 0
     pub lua_last_ms: i64 = 0
-    /// How many times the script was run, for tests.
-    pub lua_runs: u64 = 0
-    /// Why the Lua file couldn't be read last time, so the same trouble is told only once.
+    /// Why Lua files couldn't be read last time, so the same trouble is told only once.
     pub lua_file_why: str = ""
+    /// Lua files left out because there are too many.
+    pub lua_skipped: u64 = 0
 }
 
 pub fn State.side(s: State) -> f64 { if s.w < SIDE_FROM { 0.0 } else { SIDE } }
@@ -217,11 +240,11 @@ pub fn State.plot_w(s: State) -> f64 { std.num.max<f64>(s.w - s.side() - TOOLS -
 /// Height of the price chart and the panes under it.
 pub fn State.area_h(s: State) -> f64 { std.num.max<f64>(s.h - HEADER.to_f64() - AXIS_H.to_f64(), 1.0) }
 
-/// How many indicators have a pane of their own, the Lua line among them while it is drawn in one.
+/// How many indicators have a pane of their own, with the Lua lines that are drawn in one.
 pub fn State.panes(s: State) -> u64 {
     let n: u64 = 0
     for x in s.series { if !x.spec.kind.over_price() { n += 1 } }
-    if s.lua is .Some(line) && line.pane { n += 1 }
+    for x in s.scripts { if x.line is .Some(line) && line.pane { n += 1 } }
     n
 }
 
@@ -260,8 +283,14 @@ fn State.rework(mut s: State) {
     s.relua(true)
 }
 
-/// Whether the Lua indicator is meant to be shown, even if it failed.
-pub fn State.lua_on(s: State) -> bool { s.lua is .Some(_) || !s.lua_why.is_empty() }
+/// Which script comes from `file`.
+fn State.script_at(s: State, file: str) -> Option<u64> {
+    for i in 0..s.scripts.len() { if s.scripts[i].file == file { return .Some(i) } }
+    .None
+}
+
+/// Whether script `i` is meant to be shown, even if it failed.
+pub fn State.lua_shown(s: State, i: u64) -> bool { s.lua_on.contains(s.scripts[i].file) }
 
 /// The closed candles a Lua line depends on. The newest candle counts only once it has closed.
 fn State.closed_key(s: State) -> (u64, i64) {
@@ -270,87 +299,98 @@ fn State.closed_key(s: State) -> (u64, i64) {
     (end, if end > 0 { s.bars[end - 1].open_ms } else { 0 })
 }
 
-/// Runs the Lua indicator again when it is shown and its closed candles changed, or always with
-/// `force`, after candles changed anywhere.
+/// Runs the shown Lua indicators again when the closed candles changed, or always with `force`,
+/// after candles changed anywhere.
 fn State.relua(mut s: State, force: bool) {
-    if !s.lua_on() { return }
     let (count, last_ms) = s.closed_key()
     if !force && count == s.lua_count && last_ms == s.lua_last_ms { return }
     s.lua_count = count
     s.lua_last_ms = last_ms
-    s.lua_runs += 1
+    for i in 0..s.scripts.len() { if s.lua_shown(i) { s.run_lua(i) } }
+}
+
+/// Works script `i`'s line out, or notes why it can't be.
+fn State.run_lua(mut s: State, i: u64) {
+    s.scripts[i].runs += 1
     try {
-        s.lua = .Some(charts.script.run(s.lua_source.view_of(), s.bars)?)
-        s.lua_why = ""
+        s.scripts[i].line = .Some(charts.script.run(s.scripts[i].source.view_of(), s.bars)?)
+        s.scripts[i].why = ""
     } catch {
         charts.script.ScriptError { why } => {
-            s.lua = .None
-            s.lua_why = why
+            s.scripts[i].line = .None
+            s.scripts[i].why = why
         }
     }
 }
 
-/// Takes the user's Lua indicator, without showing it yet.
-pub fn State.use_lua(mut s: State, move source: Vec<u8>) {
-    s.lua_name = charts.script.name(source.view_of())
-    s.lua_source = move source
-    s.lua = .None
-    s.lua_why = ""
-}
-
-/// Takes the Lua indicator's file as it was read again: its text, or why it can't be read. A shown
-/// line is worked out again with a changed script and stays shown. A file that isn't there or is
-/// empty keeps the last script, since editors may leave it so for a moment while they save.
-/// A script that can't load keeps the last name, so the menu still says which line it is.
-/// Returns whether anything changed.
-pub fn State.reload_lua(mut s: State, move source: Vec<u8>, why: str) -> bool {
-    if !why.is_empty() && !why.ends_with("isn't there") {
-        if why == s.lua_file_why { return false }
-        s.lua_file_why = why.clone()
-        s.trouble = "Lua: $why"
-        return true
+/// Takes the Lua files as they were read again. A shown line is worked out again with a changed
+/// script and stays shown, and a new file that is meant to be shown is shown at once. An empty or
+/// unreadable file keeps its last script, and so does a missing one until it is missed
+/// `GONE_AFTER` times in a row. Returns whether anything changed.
+pub fn State.reload_lua(mut s: State, scan: Scan) -> bool {
+    let changed = s.lua_skipped != scan.skipped
+    s.lua_skipped = scan.skipped
+    let why = ""
+    for f in scan.files {
+        if f.why.is_empty() { continue }
+        if !why.is_empty() { why.push("; ") }
+        why.push(f.why)
     }
-    if source.is_empty() { return false }
-    let changed = false
-    if !s.lua_file_why.is_empty() || s.trouble.starts_with("Lua: ") {
-        s.lua_file_why = ""
+    if why != s.lua_file_why {
         if s.trouble.starts_with("Lua: ") { s.trouble = "" }
+        if !why.is_empty() { s.trouble = "Lua: $why" }
+        s.lua_file_why = why
         changed = true
     }
-    if std.bytes.cmp(source.view_of(), s.lua_source.view_of()) == .Equal { return changed }
-    match charts.script.named(source.view_of()) {
-        .Some(name) => s.lua_name = name
-        .None => if s.lua_name.is_empty() { s.lua_name = "Lua" }
+    let i = s.scripts.len()
+    while i > 0 {
+        i -= 1
+        let there = false
+        for f in scan.files { if f.file == s.scripts[i].file { there = true } }
+        s.scripts[i].missed = if there { 0 } else { s.scripts[i].missed + 1 }
+        if s.scripts[i].missed >= GONE_AFTER {
+            try { let _ = s.scripts.remove(i)? } catch { std.NotFound { .. } => {} }
+            changed = true
+        }
     }
-    s.lua_source = move source
-    s.relua(true)
+    for f in scan.files { if !f.source.is_empty() && s.take_script(f) { changed = true } }
+    changed
+}
+
+/// Takes one Lua file's text. Returns whether it is new or changed. A script that can't load keeps
+/// the last name, so the menu still says which line it is.
+fn State.take_script(mut s: State, f: Found) -> bool {
+    let i: u64 = 0
+    if s.script_at(f.file) is .Some(at) {
+        i = at
+        if std.bytes.cmp(f.source.view_of(), s.scripts[i].source.view_of()) == .Equal { return false }
+    } else {
+        let name = std.text.ascii_lower_str(f.file)
+        while i < s.scripts.len() && std.text.ascii_lower_str(s.scripts[i].file).cmp(name) == .Less { i += 1 }
+        try { s.scripts.insert(i, Script { file: f.file.clone() })? } catch { std.NotFound { .. } => return false }
+    }
+    let name = charts.script.named(f.source.view_of())
+    if name is .Some(given) { s.scripts[i].name = given.clone() }
+    if s.scripts[i].name.is_empty() || name == .Some("Lua") {
+        let end = f.file.len()
+        if std.text.ascii_lower_str(f.file).ends_with(".lua") && end > 4 { end -= 4 }
+        s.scripts[i].name = f.file[0..end].clone()
+    }
+    s.scripts[i].source = f.source.clone()
+    if s.lua_shown(i) { s.run_lua(i) }
     true
 }
 
-/// Shows the Lua indicator, or stops showing it.
-fn State.toggle_lua(mut s: State) {
-    if s.lua_source.is_empty() { return }
-    if s.lua_on() {
-        s.lua = .None
-        s.lua_why = ""
-        return
+/// Shows exactly the Lua lines from these files.
+pub fn State.show_lua(mut s: State, files: [str]) {
+    let before = s.lua_on.clone()
+    s.lua_on = files.to_vec()
+    for i in 0..s.scripts.len() {
+        if !s.lua_shown(i) {
+            s.scripts[i].line = .None
+            s.scripts[i].why = ""
+        } else if !before.contains(s.scripts[i].file) { s.run_lua(i) }
     }
-    // Anything but empty, so `relua` runs it.
-    s.lua_why = "starting"
-    s.relua(true)
-}
-
-/// What to keep in `settings` as `lua`: whether the Lua line is shown, or nothing without a script,
-/// so opening the app once without one doesn't forget it.
-pub fn State.lua_setting(s: State) -> Option<str> {
-    if s.lua_source.is_empty() { return .None }
-    if s.lua_on() { .Some("on") } else { .Some("off") }
-}
-
-/// Shows the Lua line again when the app opens, if it was shown when it closed. It goes the same way
-/// as a click in the menu, but saves nothing, so a record that can't be read isn't written over.
-pub fn State.restore_lua(mut s: State, setting: str) {
-    if setting == "on" && !s.lua_source.is_empty() && !s.lua_on() { s.toggle_lua() }
 }
 
 /// Notes a saved setting that can't be read, and says so.
@@ -368,8 +408,8 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
         ("drawings", std.json.encode(s.drawings))
         ("layouts", std.json.encode(s.layouts))
         ("paper", std.json.encode(s.paper))
+        ("lua", std.json.encode(s.lua_on))
     ]
-    if s.lua_setting() is .Some(v) { all.push(("lua", v)) }
     let out: Vec<(str, str)> = []
     for x in all { if !s.unread.contains(x.0) { out.push(x.clone()) } }
     out
@@ -443,7 +483,7 @@ fn State.add(mut s: State, b: charts.core.Bar) {
     let following = s.cam.right >= s.bars.len().to_f64()
     if charts.core.apply_live(mut s.bars, b) && following { s.cam.right += 1.0 }
     for i in 0..s.series.len() { s.series[i].tick(s.bars) }
-    // A change to the open candle alone leaves the line as it is.
+    // A change to the open candle alone leaves the lines as they are.
     s.relua(false)
     s.decimals = std.num.max<u64>(s.decimals, charts.core.decimals([b]))
 }
@@ -645,7 +685,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             if i < s.layouts.len() {
                 let l = s.layouts[i].clone()
                 s.use_indicators(l.indicators)
-                if l.lua is .Some(want) && want != s.lua_on() { s.toggle_lua() }
+                if l.lua is .Some(files) { s.show_lua(files) }
                 let tf = charts.core.timeframe(l.tf) ?? s.tf
                 if s.file || l.symbol != s.symbol || tf != s.tf { s.want = .Some((l.symbol.clone(), tf)) }
                 s.menu = .Shut
@@ -778,9 +818,13 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.replay.due_ms = s.now_ms
         }
         .LeaveReplay => if s.replay.on { s.leave_replay() }
-        .ToggleLua => {
-            s.toggle_lua()
-            if !s.lua_source.is_empty() { s.resave = true }
+        .ToggleLua(file) => {
+            let i = s.script_at(file) ?? return false
+            let files: Vec<str> = []
+            for x in s.lua_on { if x != file { files.push(x.clone()) } }
+            if !s.lua_shown(i) { files.push(file) }
+            s.show_lua(files)
+            s.resave = true
         }
     }
     false
@@ -881,7 +925,7 @@ fn State.save_layout(mut s: State) {
         s.layout_why = "Layouts need a live pair"
         return
     }
-    let lua: Option<bool> = if s.lua_source.is_empty() { .None } else { .Some(s.lua_on()) }
+    let lua: Option<Vec<str>> = if s.scripts.is_empty() { .None } else { .Some(s.lua_on.clone()) }
     let new = Layout { name: name.clone(), symbol: s.symbol.clone(), tf: s.tf.code(), indicators: s.specs(), lua: lua }
     let at = s.layouts.len()
     for i in 0..s.layouts.len() { if s.layouts[i].name == new.name { at = i } }

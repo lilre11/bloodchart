@@ -68,7 +68,7 @@ test "a click picks where a replay starts, and keys drive it" {
 
 test "the Lua line is added from the indicators menu through the real view" {
     let s = shown(0, 300)
-    s.use_lua(std.bytes.of_str("name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end"))
+    with_lua(mut s, "name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end")
     let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
@@ -78,16 +78,16 @@ test "the Lua line is added from the indicators menu through the real view" {
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.menu == .Indicators
-    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua")) ?? fail std.Malformed { at: 0 }
+    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua 0")) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let line = s.lua ?? fail std.Malformed { at: 0 }
+    let line = s.scripts[0].line ?? fail std.Malformed { at: 0 }
     assert line.name == "Mid" && line.at[299][0] == 1.25
     // It is drawn over the prices in its own colour.
     let sc = s.scale() ?? fail std.Malformed { at: 0 }
     let drawn: u64 = 0
-    for st in chart_strokes(s, sc, panes(s)) { if st.ink == LUA_INK { drawn += 1 } }
+    for st in chart_strokes(s, sc, panes(s)) { if st.ink == lua_ink(0) { drawn += 1 } }
     assert drawn > 0
 }
 
@@ -102,31 +102,31 @@ test "a Lua file read again shows its name in the open menu through the real vie
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.menu == .Indicators
-    let row_key = ui.key("root").child("menu").child("panel").child("lua")
+    let row_key = ui.key("root").child("menu").child("panel").child("lua 0")
     // No script yet, so no row; it turns up once a file is read.
     assert w.rect_of(row_key) is .None
-    assert s.reload_lua(std.bytes.of_str("name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end"), "")
+    assert s.reload_lua(one("name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end"))
     // The main loop redraws whatever `reload_lua` changed.
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, paint)
     let row = w.rect_of(row_key) ?? fail std.Malformed { at: 0 }
-    assert lua_label(s) == "Lua: Mid"
+    assert lua_label(s, 0) == "Lua: Mid"
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    assert lua_label(s) == "Lua: Mid  (shown)"
+    assert lua_label(s, 0) == "Lua: Mid  (shown)"
     // Saved again with another name and formula: the shown row and line follow.
-    assert s.reload_lua(std.bytes.of_str("name = \"Low\" function bar(o, h, l, c) return l end"), "")
+    assert s.reload_lua(one("name = \"Low\" function bar(o, h, l, c) return l end"))
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, paint)
-    assert s.menu == .Indicators && w.rect_of(row_key) is .Some(_) && lua_label(s) == "Lua: Low  (shown)"
-    let line = s.lua ?? fail std.Malformed { at: 0 }
+    assert s.menu == .Indicators && w.rect_of(row_key) is .Some(_) && lua_label(s, 0) == "Lua: Low  (shown)"
+    let line = s.scripts[0].line ?? fail std.Malformed { at: 0 }
     assert line.name == "Low" && line.at[299][0] == 0.5
 }
 
 test "a broken Lua file keeps the row's last name in the open menu through the real view" {
     let s = shown(0, 300)
-    s.use_lua(std.bytes.of_str("name = \"SMA 50\" function bar(o, h, l, c) return c end"))
+    with_lua(mut s, "name = \"SMA 50\" function bar(o, h, l, c) return c end")
     let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
@@ -135,68 +135,68 @@ test "a broken Lua file keeps the row's last name in the open menu through the r
     w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let row_key = ui.key("root").child("menu").child("panel").child("lua")
+    let row_key = ui.key("root").child("menu").child("panel").child("lua 0")
     let row = w.rect_of(row_key) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    assert lua_label(s) == "Lua: SMA 50  (shown)"
+    assert lua_label(s, 0) == "Lua: SMA 50  (shown)"
     // Saved half-written: no line, the mistake is told, and the row keeps its name.
-    assert s.reload_lua(std.bytes.of_str("name = \"SMA 50\" function bar("), "")
+    assert s.reload_lua(one("name = \"SMA 50\" function bar("))
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.menu == .Indicators && w.rect_of(row_key) is .Some(_)
-    assert lua_label(s) == "Lua: SMA 50  (shown)" && s.lua is .None && s.lua_why.starts_with("syntax")
+    assert lua_label(s, 0) == "Lua: SMA 50  (shown)" && !drawn(s) && s.scripts[0].why.starts_with("syntax")
 }
 
 const LUA_COUNT: str = "name = \"Count\" n = 0 function bar(o, h, l, c) n = n + 1 return n end"
 
 test "the Lua legend tells the line's name and its value at a candle" {
     let s = shown(0, 300)
-    s.use_lua(std.bytes.of_str(LUA_COUNT))
+    with_lua(mut s, LUA_COUNT)
     // Off: no legend.
-    assert lua_legend(s, 9) == ""
-    let _ = s.on(.ToggleLua)
-    assert lua_legend(s, 9) == "Count   ${charts.chart.show_price(10.0, s.decimals)}"
+    assert lua_legend(s, 0, 9) == ""
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert lua_legend(s, 0, 9) == "Count   ${charts.chart.show_price(10.0, s.decimals)}"
     // Past the candles worked out: a gap, not a fault.
-    assert lua_legend(s, 300) == "Count   –"
-    let _ = s.on(.ToggleLua)
-    assert lua_legend(s, 9) == ""
+    assert lua_legend(s, 0, 300) == "Count   –"
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert lua_legend(s, 0, 9) == ""
     // A script giving nil shows a gap under its default name.
     let gap = shown(0, 300)
-    gap.use_lua(std.bytes.of_str("function bar() return nil end"))
-    let _ = gap.on(.ToggleLua)
-    assert gap.lua is .Some(_) && lua_legend(gap, 9) == "Lua   –"
+    with_lua(mut gap, "function bar() return nil end")
+    let _ = gap.on(.ToggleLua("a.lua"))
+    assert drawn(gap) && lua_legend(gap, 0, 9) == "a   –"
     // A failing script draws no legend; its mistake is told elsewhere.
     let bad = shown(0, 300)
-    bad.use_lua(std.bytes.of_str("name = \"Bad\" function bar() return {} end"))
-    let _ = bad.on(.ToggleLua)
-    assert bad.lua is .None && !bad.lua_why.is_empty() && lua_legend(bad, 9) == ""
+    with_lua(mut bad, "name = \"Bad\" function bar() return {} end")
+    let _ = bad.on(.ToggleLua("a.lua"))
+    assert !drawn(bad) && !bad.scripts[0].why.is_empty() && lua_legend(bad, 0, 9) == ""
 }
 
 test "without the mouse the Lua legend tells about the newest closed candle" {
     let s = shown(0, 300)
-    s.use_lua(std.bytes.of_str(LUA_COUNT))
-    let _ = s.on(.ToggleLua)
+    with_lua(mut s, LUA_COUNT)
+    let _ = s.on(.ToggleLua("a.lua"))
     assert lua_candle(s, .None) == 299
     let open = charts.core.Bar { open_ms: 300 * 3_600_000, open: 1.5, high: 4.0, low: 1.0, close: 3.5, volume: 1.0, closed: false }
     s.live(open)
     assert s.bars.len() == 301 && lua_candle(s, .None) == 299
-    assert lua_legend(s, lua_candle(s, .None)) == "Count   ${charts.chart.show_price(300.0, s.decimals)}"
+    assert lua_legend(s, 0, lua_candle(s, .None)) == "Count   ${charts.chart.show_price(300.0, s.decimals)}"
     // Under the mouse, the open candle has no value yet.
-    assert lua_legend(s, lua_candle(s, .Some(300))) == "Count   –"
+    assert lua_legend(s, 0, lua_candle(s, .Some(300))) == "Count   –"
     assert lua_candle(s, .Some(42)) == 42
     // No closed candle at all: still a legend, with a gap.
     let none = State { symbol: "BTCUSDT", w: 1174.0, h: 600.0 }
     none.take([open])
-    none.use_lua(std.bytes.of_str(LUA_COUNT))
-    let _ = none.on(.ToggleLua)
-    assert lua_candle(none, .None) == 1 && lua_legend(none, lua_candle(none, .None)) == "Count   –"
+    with_lua(mut none, LUA_COUNT)
+    let _ = none.on(.ToggleLua("a.lua"))
+    assert lua_candle(none, .None) == 1 && lua_legend(none, 0, lua_candle(none, .None)) == "Count   –"
 }
 
 test "the Lua legend follows the mouse over the chart through the real view" {
     let s = shown(0, 300)
-    s.use_lua(std.bytes.of_str(LUA_COUNT))
+    with_lua(mut s, LUA_COUNT)
     let _ = s.on(.AddIndicator(.Sma))
     let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
     let sh = ui.FakeShell {}
@@ -206,21 +206,21 @@ test "the Lua legend follows the mouse over the chart through the real view" {
     w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua")) ?? fail std.Malformed { at: 0 }
+    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua 0")) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     w.input_with(mut s, ui.Input.Key { key: .Escape, mods: ui.Mods {} }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    assert s.menu == .Shut && s.lua is .Some(_)
+    assert s.menu == .Shut && drawn(s)
     // The mouse not over the chart yet: the newest closed candle.
-    assert lua_legend(s, lua_candle(s, .None)) == "Count   ${charts.chart.show_price(300.0, s.decimals)}"
+    assert lua_legend(s, 0, lua_candle(s, .None)) == "Count   ${charts.chart.show_price(300.0, s.decimals)}"
     w.input_with(mut s, ui.Input.Move { x: over(400.0), y: 200.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.at == .Some((400.0, 200.0 - HEADER))
     let i = s.cam.pick(400.0, s.plot_w(), s.bars.len()) ?? fail std.Malformed { at: 0 }
     assert i < 299
-    assert lua_legend(s, lua_candle(s, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.decimals)}"
+    assert lua_legend(s, 0, lua_candle(s, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.decimals)}"
 }
 
 const LUA_PANE: str = "name = \"Count\" pane = true n = 0 function bar(o, h, l, c) n = n + 1 return n end"
@@ -229,47 +229,47 @@ test "a Lua line with pane = true gets a pane of its own under the others" {
     let s = shown(0, 300)
     let _ = s.on(.AddIndicator(.Rsi))
     let plot = s.plot_h()
-    assert s.panes() == 1 && lua_top(s) is .None
-    s.use_lua(std.bytes.of_str(LUA_PANE))
+    assert s.panes() == 1
+    with_lua(mut s, LUA_PANE)
     // Read but not shown yet: no pane.
     assert s.panes() == 1 && s.plot_h() == plot
-    let _ = s.on(.ToggleLua)
-    assert s.lua is .Some(_) && s.panes() == 2 && s.plot_h() < plot
-    assert lua_top(s) == .Some(s.plot_h() + s.pane_h())
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert drawn(s) && s.panes() == 2 && s.plot_h() < plot
+    assert lua_top(s, 0) == .Some(s.plot_h() + s.pane_h())
     // The RSI pane stays right under the prices.
     let under = panes(s)
     assert under.len() == 1 && under[0].pane.top == s.plot_h()
-    let _ = s.on(.ToggleLua)
-    assert s.panes() == 1 && lua_top(s) is .None && s.plot_h() == plot
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert s.panes() == 1 && lua_top(s, 0) is .None && s.plot_h() == plot
     // A script without pane = true stays over the prices.
     let over = shown(0, 300)
     let _ = over.on(.AddIndicator(.Rsi))
-    over.use_lua(std.bytes.of_str(LUA_COUNT))
-    let _ = over.on(.ToggleLua)
-    assert over.lua is .Some(_) && over.panes() == 1 && lua_top(over) is .None && over.plot_h() == plot
+    with_lua(mut over, LUA_COUNT)
+    let _ = over.on(.ToggleLua("a.lua"))
+    assert drawn(over) && over.panes() == 1 && lua_top(over, 0) is .None && over.plot_h() == plot
 }
 
 test "the Lua line is drawn in its own pane, or else over the prices" {
     let s = shown(0, 300)
-    s.use_lua(std.bytes.of_str(LUA_PANE))
-    let _ = s.on(.ToggleLua)
-    let top = lua_top(s) ?? fail std.Malformed { at: 0 }
+    with_lua(mut s, LUA_PANE)
+    let _ = s.on(.ToggleLua("a.lua"))
+    let top = lua_top(s, 0) ?? fail std.Malformed { at: 0 }
     let sc = s.scale() ?? fail std.Malformed { at: 0 }
     let drawn: u64 = 0
     for st in chart_strokes(s, sc, panes(s)) {
-        if st.ink != LUA_INK { continue }
+        if st.ink != lua_ink(0) { continue }
         drawn += 1
         assert st.top == top && st.bottom == top + s.pane_h()
     }
     assert drawn > 0
     // Values inside the price range, so the line over the prices shows.
     let over = shown(0, 300)
-    over.use_lua(std.bytes.of_str("name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end"))
-    let _ = over.on(.ToggleLua)
+    with_lua(mut over, "name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end")
+    let _ = over.on(.ToggleLua("a.lua"))
     let osc = over.scale() ?? fail std.Malformed { at: 0 }
     let on_prices: u64 = 0
     for st in chart_strokes(over, osc, panes(over)) {
-        if st.ink != LUA_INK { continue }
+        if st.ink != lua_ink(0) { continue }
         on_prices += 1
         assert st.top == 0.0 && st.bottom == over.plot_h()
     }
@@ -280,34 +280,34 @@ test "the Lua pane scales to its own values and leaves the price scale alone" {
     let plain = shown(0, 300)
     let before = plain.scale() ?? fail std.Malformed { at: 0 }
     let s = shown(0, 300)
-    s.use_lua(std.bytes.of_str("pane = true function bar(o, h, l, c) return c * 1e6 end"))
-    let _ = s.on(.ToggleLua)
-    let p = lua_pane(s) ?? fail std.Malformed { at: 0 }
+    with_lua(mut s, "pane = true function bar(o, h, l, c) return c * 1e6 end")
+    let _ = s.on(.ToggleLua("a.lua"))
+    let p = lua_pane(s, 0) ?? fail std.Malformed { at: 0 }
     assert p.scale.top >= 1.5e6 && p.scale.bottom <= 1.5e6 && p.scale.h == s.pane_h()
     let after = s.scale() ?? fail std.Malformed { at: 0 }
     assert after.top == before.top && after.bottom == before.bottom
     // Only gaps: the pane keeps its place with nothing to scale.
     let gaps = shown(0, 300)
-    gaps.use_lua(std.bytes.of_str("pane = true function bar() return nil end"))
-    let _ = gaps.on(.ToggleLua)
-    assert gaps.panes() == 1 && lua_top(gaps) is .Some(_) && lua_pane(gaps) is .None
-    assert lua_legend(gaps, 9) == "Lua   –"
+    with_lua(mut gaps, "pane = true function bar() return nil end")
+    let _ = gaps.on(.ToggleLua("a.lua"))
+    assert gaps.panes() == 1 && lua_top(gaps, 0) is .Some(_) && lua_pane(gaps, 0) is .None
+    assert lua_legend(gaps, 0, 9) == "a   –"
 }
 
 test "a failing Lua script in a pane takes its pane away" {
     let s = shown(0, 300)
     let _ = s.on(.AddIndicator(.Macd))
-    s.use_lua(std.bytes.of_str("pane = true function bar() return {} end"))
-    let _ = s.on(.ToggleLua)
-    assert s.lua is .None && !s.lua_why.is_empty() && s.panes() == 1 && lua_top(s) is .None
+    with_lua(mut s, "pane = true function bar() return {} end")
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert !drawn(s) && !s.scripts[0].why.is_empty() && s.panes() == 1 && lua_top(s, 0) is .None
     // Fixed and saved again: the pane comes back.
-    assert s.reload_lua(std.bytes.of_str(LUA_PANE), "")
-    assert s.lua is .Some(_) && s.panes() == 2
+    assert s.reload_lua(one(LUA_PANE))
+    assert drawn(s) && s.panes() == 2
 }
 
 test "the Lua pane follows the mouse through the real view" {
     let s = shown(0, 300)
-    s.use_lua(std.bytes.of_str(LUA_PANE))
+    with_lua(mut s, LUA_PANE)
     let _ = s.on(.AddIndicator(.Rsi))
     let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
     let sh = ui.FakeShell {}
@@ -317,19 +317,53 @@ test "the Lua pane follows the mouse through the real view" {
     w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua")) ?? fail std.Malformed { at: 0 }
+    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua 0")) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     w.input_with(mut s, ui.Input.Key { key: .Escape, mods: ui.Mods {} }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    assert s.menu == .Shut && s.lua is .Some(_) && s.panes() == 2
-    let top = lua_top(s) ?? fail std.Malformed { at: 0 }
+    assert s.menu == .Shut && drawn(s) && s.panes() == 2
+    let top = lua_top(s, 0) ?? fail std.Malformed { at: 0 }
     let y = (top + s.pane_h() / 2.0).to_f32() + HEADER
     w.input_with(mut s, ui.Input.Move { x: over(400.0), y }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     let at = s.at ?? fail std.Malformed { at: 0 }
     assert at.1.to_f64() >= top && at.1.to_f64() < top + s.pane_h()
     let i = s.cam.pick(400.0, s.plot_w(), s.bars.len()) ?? fail std.Malformed { at: 0 }
-    assert lua_legend(s, lua_candle(s, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.decimals)}"
+    assert lua_legend(s, 0, lua_candle(s, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.decimals)}"
+}
+
+test "each Lua script has its own menu row, pane, colour and legend" {
+    let s = shown(0, 300)
+    let _ = s.on(.AddIndicator(.Rsi))
+    let _ = s.reload_lua(found(["a.lua", LUA_PANE, "b.lua", "name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end", "c.lua", "name = \"Up\" pane = true function bar(o, h, l, c, v, t) return t end"]))
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = s.on(.Menu(.Indicators))
+    for i in 0..3u64 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, text, paint)
+        let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua $i")) ?? fail std.Malformed { at: i }
+        w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
+        w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
+        assert s.lua_on.len() == i + 1 && s.lua_shown(i)
+    }
+    // RSI first, then the two panes in order, and the last one ends where the chart does.
+    assert s.panes() == 3 && lua_top(s, 1) is .None
+    assert lua_top(s, 0) == .Some(s.plot_h() + s.pane_h()) && lua_top(s, 2) == .Some(s.plot_h() + s.pane_h() * 2.0)
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    let tops: [f64; 3] = [-1.0, -1.0, -1.0]
+    for st in chart_strokes(s, sc, panes(s)) { for i in 0..3u64 { if st.ink == lua_ink(i) { tops[i] = st.top } } }
+    assert tops == [s.plot_h() + s.pane_h(), 0.0, s.plot_h() + s.pane_h() * 2.0]
+    let want: [(str, f64); 3] = [("Count", 10.0), ("Mid", 1.25), ("Up", 32_400.0)]
+    for i in 0..3u64 { assert lua_legend(s, i, 9) == "${want[i].0}   ${charts.chart.show_price(want[i].1, s.decimals)}" }
+    // Without the first pane, the other one moves up.
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert s.panes() == 2 && lua_top(s, 2) == .Some(s.plot_h() + s.pane_h())
+    // The header names the file that fails.
+    assert lua_trouble(s) is .None
+    let _ = s.reload_lua(found(["b.lua", "function bar("]))
+    assert (lua_trouble(s) ?? "").starts_with("b.lua: syntax")
 }

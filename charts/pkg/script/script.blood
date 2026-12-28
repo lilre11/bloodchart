@@ -56,7 +56,7 @@ pub fn run(source: [u8], bars: [charts.core.Bar]) -> Line fails { ScriptError } 
     let vm = try { lua.Vm.with_limits(lua.Limits { max_steps: STEPS, max_mem_bytes: MEMORY })? } catch { e => fail explain(e, "starting") }
     try { let _ = vm.eval(source)? } catch { e => fail explain(e, "loading the script") }
     let defined = try { vm.get_global("bar")? is .Function } catch { _ => false }
-    if !defined { fail ScriptError { why: "indicator.lua must define bar(o, h, l, c, v, t)" } }
+    if !defined { fail ScriptError { why: "the script must define bar(o, h, l, c, v, t)" } }
     let name = try { name_of(vm.get_global("name")?) } catch { _ => "Lua" }
     let pane = try { wants_pane(vm.get_global("pane")?) } catch { _ => false }
     let none = std.f64.NAN
@@ -89,6 +89,3 @@ pub fn named(source: [u8]) -> Option<str> {
     if !loaded { return .None }
     .Some(try { name_of(vm.get_global("name")?) } catch { _ => "Lua" })
 }
-
-/// The name a script gives its line, read by loading it once. "Lua" if it has none or can't load.
-pub fn name(source: [u8]) -> str { named(source) ?? "Lua" }

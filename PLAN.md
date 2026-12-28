@@ -264,21 +264,21 @@ The **Paper** tab on the right holds 10,000 pretend USDT. It buys and sells with
 
 ## Phase 4: Lua indicators (28 December 2026)
 
-Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candles. `name = "..."` names the line. Put the file next to `charts.db` as `indicator.lua` (`%LOCALAPPDATA%\BloodCharts\indicator.lua`), or open the app with `charts.exe --lua FILE.lua`. It shows up as **Lua: name** at the bottom of the Indicators menu. Examples are in `charts/examples/`.
+Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candles. `name = "..."` names the line. Put the file next to `charts.db` (`%LOCALAPPDATA%\BloodCharts\`) under any name that ends in `.lua`, or open the app with `charts.exe --lua FILE.lua`, once for each file. Every script gets a row, **Lua: name**, at the bottom of the Indicators menu. Examples are in `charts/examples/`.
 
 - **Calls:** once for each closed candle, oldest first, over the newest 1,000. `t` is the open time in Unix seconds, UTC. A number is drawn; `nil`, and also an infinity, leaves a gap.
 - **Sandbox:** Blood's own `lua` package, Lua 5.1, with `math`, `string`, `table` and `bit`, and no `io`, `os`, `debug`, `load*` or `require`. 20,000 steps per candle and 16 MiB of memory.
 - **Fresh every time:** each run starts a new VM, so the same candles always give the same line, bit for bit.
 - **When it runs:** only when the set of closed candles changes: another chart, older candles, a candle closing, the next candle in a replay. Price changes in the open candle don't run it.
 - **No looking ahead in a replay:** it only sees the candles shown, like the built-in indicators.
-- **Mistakes** show in red in the header as `Lua: ...`: a syntax or runtime error, a missing `bar`, a wrong return type, or a candle that takes too many steps. The window doesn't freeze. A script that can't load keeps the last good name in the menu.
+- **More than one:** up to 6 scripts, in order of file name, each with its own colour, legend and, with `pane = true`, its own pane. One that fails leaves the others alone. The menu says how many files were left out. The scripts run one after another on the window's own thread, so six very slow ones could hold it up for most of a second when a candle closes (estimated from the 0.14 s below, not measured).
+- **Mistakes** show in red in the header as `Lua: file: ...`: a syntax or runtime error, a missing `bar`, a wrong return type, or a candle that takes too many steps. The window doesn't freeze. A script that can't load keeps the last good name in the menu.
 - **Not counted** in the 8 indicators.
-- **Reloading:** the file is read again every second; a change is used at once, a missing or empty file keeps the last script.
-- **Legend:** while the line is shown, its name and value sit under the other legends, for the candle under the cursor or else the newest closed one; a gap shows as –.
+- **Reloading:** the files are read again every second; a change or a new file is used at once. An empty or unreadable file keeps its last script. A file that is gone for about 3 seconds takes its line along, and brings it back if it returns.
+- **Legend:** while a line is shown, its name (or its file's name, if it gives none) and value sit under the other legends, for the candle under the cursor or else the newest closed one; a gap shows as –.
 - **Pane:** `pane = true` draws the line in a pane of its own under the others, with its own scale, for values far from the price; without it the line stays over the candles.
-- **Remembered:** whether the line is shown is kept in `settings` (`lua`, on or off) and comes back when the app opens again, if the script is still there; a layout keeps it too, and opening one shows or hides the line. Layouts saved before this, or without a script, leave the line as it is.
-- **Not yet:** more than one script.
-- **Storage:** one more row in `settings`; the script itself is only read, never stored. The file is read at start and then once a second, at most 64 KiB.
+- **Remembered:** the files of the lines shown are kept in `settings` (`lua`) and come back when the app opens again, once those files are there; a layout keeps them too, and opening one shows exactly those. Layouts saved before this, or without a script, leave the lines as they are.
+- **Storage:** one more row in `settings`; the scripts themselves are only read, never stored. Files are read at start and then once a second, at most 64 KiB each.
 
 | Check | Result |
 |---|---|
@@ -292,7 +292,8 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 | The legend, through the real view in a headless window and in the app | Under the mouse it gives that candle's value; without it, the newest closed one (`SMA 20   134.57` on the sample, as `luavalues.exe` gives); an open candle or a `nil` shows –. |
 | `pane = true` (`roc10.lua`), through the real view in a headless window and in the app | The line gets its own pane at the bottom, under RSI, with its own scale; the legend sits at the pane's top (`ROC 10   3.75` on the sample, as `luavalues.exe` gives); the mouse in the pane is checked through the real view only (the headless window shows no crosshair). Taking `pane = true` out, or breaking the script, takes the pane away within a second; putting it back brings it back. Only the boolean `true` counts. Scripts without it are drawn as before. |
 | Remembering the line: the window opened five times in a row on one test database (`--data`), headless | Shown, closed and opened without a click: SMA line and `SMA 20   134.57` are there. Hidden, closed and opened: no line. `roc10.lua` shown, closed and opened: its pane and `ROC 10   3.75` come back; an opening without `--lua` in between keeps the record (`lua` = `on`). A layout saved on live BTCUSDT 1h with the line shown brought both back after a restart on 4h with it hidden. A layout saved before this is checked by a state test. Every window ended with exit code 0. |
-| Tests | 131 of 131 pass. |
+| Three scripts from the data folder at once, in a headless window | Three rows, two lines and a pane, each in its own colour (`EMA 10 hl2   136.13`, `SMA 20   134.57`, `ROC 10   3.75`), and all three again after a restart. While it ran: `roc10.lua` deleted, its pane went; a new `high.lua` got a row; `sma20.lua` broken, `Lua: sma20.lua: syntax: ...` in the header and the EMA line stayed. |
+| Tests | 136 of 136 pass. |
 
 To repeat the check: `blood build charts.luavalues.main -o luavalues.exe`, then `./luavalues.exe SCRIPT.lua CANDLES.csv`.
 

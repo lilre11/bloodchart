@@ -1,10 +1,10 @@
-/// `charts [FILE.csv] [--data FILE] [--lua FILE.lua]`: the window. `--data` picks where candles are
-/// saved. `--lua` picks the Lua indicator, which is otherwise `indicator.lua` in the data folder.
-/// That file is read again every second while the window is open: a change is used at once, and
-/// a missing or empty file keeps the last script.
+/// `charts [FILE.csv] [--data FILE] [--lua FILE.lua]...`: the window. `--data` picks where candles are
+/// saved. `--lua`, once for each file, picks the Lua indicators, which are otherwise all the `.lua`
+/// files in the data folder. They are read again every second while the window is open: a change or
+/// a new file is used at once, and a file that is gone for a few seconds takes its line along.
 namespace charts
 
-/// How often the Lua indicator's file is read again, in milliseconds.
+/// How often the Lua indicators' files are read again, in milliseconds.
 const LUA_POLL_MS: i64 = 1000
 
 fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -19,11 +19,11 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// Applies everything the feed and the worker sent. Returns whether the picture changed.
-/// `lua_asked` goes down once the Lua file that was asked for has been read.
+/// `lua_asked` goes down once the Lua files that were asked for have been read.
 fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>, mut lua_asked: bool) -> bool {
     let changed = false
     while answers.try_recv() is .Ok(a) {
-        // Reading the Lua file every second changes the picture only when the file changed.
+        // Reading the Lua files every second changes the picture only when one of them changed.
         let moved = true
         match a {
             .Stored { tag, bars } => {
@@ -41,9 +41,9 @@ fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std
             .Symbols(list) => s.symbols = list
             .Book { symbol, text, why } => s.book(symbol, text, why)
             .Trouble(why) => s.trouble = why
-            .Lua { source, why } => {
+            .Lua(scan) => {
                 lua_asked = false
-                moved = s.reload_lua(move source, why)
+                moved = if scan is .Some(found) { s.reload_lua(found) } else { false }
             }
         }
         if moved { changed = true }
@@ -89,8 +89,8 @@ fn read<T: std.Json>(text: str) -> Option<T> {
 }
 
 /// Opens the window and runs until it closes. `opened` turns true once the database works.
-/// `lua_path` is the Lua indicator's file, read again every `LUA_POLL_MS`.
-fn run(file: Option<State>, lua: [u8], trouble: str, lua_path: str, mut opened: bool)
+/// `lua` is what was found at `place`, which is read again every `LUA_POLL_MS`.
+fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened: bool)
     needs { sql.Db, http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.tasks.Tasks, ui.WindowHost } fails { sql.Error } {
     charts.store.prepare()?
     let symbol = charts.store.setting("symbol")? ?? "BTCUSDT"
@@ -101,12 +101,13 @@ fn run(file: Option<State>, lua: [u8], trouble: str, lua_path: str, mut opened: 
     let drawings = charts.store.setting("drawings")? ?? "[]"
     let layouts = charts.store.setting("layouts")? ?? "[]"
     let paper = charts.store.setting("paper")? ?? ""
-    let lua_shown = charts.store.setting("lua")? ?? ""
+    let lua_on = charts.store.setting("lua")? ?? "[]"
     opened = true
     let s = file ?? State { symbol: "" }
-    s.trouble = trouble.clone()
-    if lua.len > 0 { s.use_lua(lua.to_vec()) }
-    s.restore_lua(lua_shown)
+    if read<Vec<str>>(lua_on) is .Some(list) { s.lua_on = list }
+    else { s.cannot_read("lua") }
+    let _ = s.reload_lua(lua)
+    if !trouble.is_empty() { s.trouble = trouble.clone() }
     if !s.file { s.want = .Some((symbol, tf)) }
     for name in watched.split(",") { if charts.feed.plain(name) { s.watched.push(name.clone()) } }
     if charts.alerts.read(alerts) is .Some(list) { s.alerts = list }
@@ -138,7 +139,7 @@ fn run(file: Option<State>, lua: [u8], trouble: str, lua_path: str, mut opened: 
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         r.set_idle_wait_ms(16)
         let listed = false
-        // One read of the Lua file at a time, so they don't pile up behind a long download.
+        // One read of the Lua files at a time, so they don't pile up behind a long download.
         let lua_asked = false
         let lua_asked_ms: i64 = 0
         while r.next(mut s, shell, draw, update) {
@@ -147,7 +148,7 @@ fn run(file: Option<State>, lua: [u8], trouble: str, lua_path: str, mut opened: 
             if !lua_asked && s.now_ms - lua_asked_ms >= LUA_POLL_MS {
                 lua_asked = true
                 lua_asked_ms = s.now_ms
-                let _ = asks.try_send(.ReadLua(lua_path.clone()))
+                let _ = asks.try_send(.ReadLua(place.clone()))
             }
             if drain_watch(mut s, prices) { changed = true }
             if s.play() { changed = true }
@@ -221,7 +222,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, ui.WindowHost } {
         let args = std.os.args()
         let data = ""
-        let lua_path = ""
+        let lua_files: Vec<str> = []
         let file: Option<State> = .None
         let i: u64 = 0
         while i < args.len() {
@@ -235,7 +236,13 @@ pub fn main() -> u8 {
                 data = args[i].clone()
             } else if args[i] == "--lua" && i + 1 < args.len() {
                 i += 1
-                lua_path = args[i].clone()
+                for x in lua_files {
+                    if std.text.ascii_lower_str(lua_file(x)) == std.text.ascii_lower_str(lua_file(args[i])) {
+                        std.sys.Stdio.eprintln("--lua: two files are called ${lua_file(x)}")
+                        return 1
+                    }
+                }
+                lua_files.push(args[i].clone())
             } else {
                 try { file = .Some(open_file(args[i])?) } catch {
                     charts.core.CsvError { line, why } => {
@@ -251,25 +258,23 @@ pub fn main() -> u8 {
             try { std.sys.Fs.create_dir(dir)? } catch { _ => {} }
             data = "$dir\\charts.db"
         }
-        let lua_why = ""
-        let lua: Vec<u8> = []
-        if lua_path.is_empty() {
-            lua_path = "$dir\\indicator.lua"
-            lua = read_lua(lua_path, mut lua_why)
-            // No file there just means no Lua indicator.
-            if lua.is_empty() && lua_why.ends_with("isn't there") { lua_why = "" }
-        } else {
-            lua = read_lua(lua_path, mut lua_why)
-            if !lua_why.is_empty() {
-                std.sys.Stdio.eprintln("--lua: $lua_why")
+        if lua_files.len() > MOST_SCRIPTS {
+            std.sys.Stdio.eprintln("--lua: at most $MOST_SCRIPTS files")
+            return 1
+        }
+        for path in lua_files {
+            let why = if read_lua(path) is .Some(f) { f.why.clone() } else { "$path isn't there" }
+            if !why.is_empty() {
+                std.sys.Stdio.eprintln("--lua: $why")
                 return 1
             }
         }
-        let start_why = if lua_why.is_empty() { "" } else { "Lua: $lua_why" }
+        let place = LuaPlace { dir, files: lua_files }
+        let lua = read_scripts(place) ?? Scan {}
         let opened = false
         let why = ""
         try {
-            provide { sql.sqlite.Open(data, .{}) } { run(file, lua, start_why, lua_path, mut opened)? }
+            provide { sql.sqlite.Open(data, .{}) } { run(file, lua, "", place, mut opened)? }
         } catch {
             sql.Error.Busy => why = "another window is using the saved data"
             e => e.show(mut why)
@@ -277,7 +282,7 @@ pub fn main() -> u8 {
         if opened { return 0 }
         // Another window holds the file, or it is damaged. Work without it rather than not at all.
         try {
-            provide { sql.sqlite.Memory } { run(file, lua, "Not saving: $why", lua_path, mut opened)? }
+            provide { sql.sqlite.Memory } { run(file, lua, "Not saving: $why", place, mut opened)? }
             0
         } catch {
             e => {

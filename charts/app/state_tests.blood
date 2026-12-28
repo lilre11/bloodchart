@@ -419,10 +419,29 @@ function bar(o, h, l, c, v, t)
 end
 "#
 
-fn with_lua(mut s: State, source: str) { s.use_lua(std.bytes.of_str(source)) }
+/// What is found when these are all the Lua files: names and texts by turns.
+fn found(files: [str]) -> Scan {
+    let out = Scan {}
+    let i: u64 = 0
+    while i + 1 < files.len {
+        out.files.push(Found { file: files[i].clone(), source: std.bytes.of_str(files[i + 1]) })
+        i += 2
+    }
+    out
+}
 
-/// The Lua line's values, or none.
-fn lua_at(s: State) -> Vec<[f64; 3]> { if s.lua is .Some(l) { l.at.clone() } else { [] } }
+/// One Lua file, `a.lua`, with this text.
+fn one(source: str) -> Scan { found(["a.lua", source.clone()]) }
+
+fn with_lua(mut s: State, source: str) { let _ = s.reload_lua(one(source)) }
+
+/// Whether the first Lua line is drawn, and whether it is meant to be.
+fn drawn(s: State) -> bool { s.scripts.len() > 0 && s.scripts[0].line is .Some(_) }
+fn meant(s: State) -> bool { s.scripts.len() > 0 && s.lua_shown(0) }
+
+/// A Lua line's values, or none.
+fn lua_values(s: State, i: u64) -> Vec<[f64; 3]> { if i < s.scripts.len() && s.scripts[i].line is .Some(l) { l.at.clone() } else { [] } }
+fn lua_at(s: State) -> Vec<[f64; 3]> { lua_values(s, 0) }
 
 fn same_line(a: [[f64; 3]], b: [[f64; 3]]) -> bool {
     if a.len != b.len { return false }
@@ -432,56 +451,56 @@ fn same_line(a: [[f64; 3]], b: [[f64; 3]]) -> bool {
 
 test "the Lua line goes on and off, beside eight indicators" {
     let s = shown(0, 300)
-    let _ = s.on(.ToggleLua)
-    assert s.lua is .None && !s.lua_on()
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert !drawn(s) && !meant(s)
     with_lua(mut s, LUA_SMA)
-    assert s.lua_name == "SMA 5" && s.lua is .None
+    assert s.scripts[0].name == "SMA 5" && !drawn(s)
     for i in 0u64..8 { let _ = s.on(.AddIndicator(charts.indicators.KINDS[i % 7])) }
-    let _ = s.on(.ToggleLua)
+    let _ = s.on(.ToggleLua("a.lua"))
     assert s.series.len() == MOST_INDICATORS
-    let line = s.lua ?? fail std.Malformed { at: 0 }
+    let line = s.scripts[0].line ?? fail std.Malformed { at: 0 }
     assert line.name == "SMA 5" && line.at.len() == 300 && line.at[3][0].is_nan() && line.at[299][0] == 1.5
-    let _ = s.on(.ToggleLua)
-    assert s.lua is .None && s.lua_why.is_empty()
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert !drawn(s) && s.scripts[0].why.is_empty()
 }
 
 test "the Lua line is worked out again only when a candle closes" {
     let s = shown(0, 300)
     with_lua(mut s, LUA_SMA)
-    let _ = s.on(.ToggleLua)
-    let runs = s.lua_runs
+    let _ = s.on(.ToggleLua("a.lua"))
+    let runs = s.scripts[0].runs
     let open = charts.core.Bar { open_ms: 300 * 3_600_000, open: 1.5, high: 4.0, low: 1.0, close: 3.5, volume: 1.0, closed: false }
     s.live(open)
     open.close = 2.5
     s.live(open)
-    assert s.lua_runs == runs && s.bars.len() == 301
-    let line = s.lua ?? fail std.Malformed { at: 0 }
+    assert s.scripts[0].runs == runs && s.bars.len() == 301
+    let line = s.scripts[0].line ?? fail std.Malformed { at: 0 }
     assert line.at.len() == 300
     open.closed = true
     s.live(open)
-    assert s.lua_runs == runs + 1
-    let now = s.lua ?? fail std.Malformed { at: 0 }
+    assert s.scripts[0].runs == runs + 1
+    let now = s.scripts[0].line ?? fail std.Malformed { at: 0 }
     assert now.at.len() == 301 && (now.at[300][0] - (1.5 * 4.0 + 2.5) / 5.0).abs() < 1e-12
     // The same closed candle again changes nothing.
     s.live(open)
-    assert s.lua_runs == runs + 1
+    assert s.scripts[0].runs == runs + 1
     // Older candles change all of it.
     s.take(hours(-50, 0))
-    assert s.lua_runs == runs + 2
-    let all = s.lua ?? fail std.Malformed { at: 0 }
+    assert s.scripts[0].runs == runs + 2
+    let all = s.scripts[0].line ?? fail std.Malformed { at: 0 }
     assert all.at.len() == 351
 }
 
 test "a broken Lua script is explained and draws nothing" {
     let s = shown(0, 50)
     with_lua(mut s, "function bar() return \"up\" end")
-    let _ = s.on(.ToggleLua)
-    assert s.lua is .None && s.lua_on() && s.lua_why == "bar must return a number or nil"
-    let _ = s.on(.ToggleLua)
-    assert !s.lua_on()
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert !drawn(s) && meant(s) && s.scripts[0].why == "bar must return a number or nil"
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert !meant(s)
     with_lua(mut s, "function bar() while true do end end")
-    let _ = s.on(.ToggleLua)
-    assert s.lua_why.starts_with("too slow")
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert s.scripts[0].why.starts_with("too slow")
 }
 
 test "a Lua line in a replay can't see ahead" {
@@ -490,13 +509,13 @@ test "a Lua line in a replay can't see ahead" {
     let b = replaying(waves(400, 300, 60), 250)
     with_lua(mut a, LUA_SMA)
     with_lua(mut b, LUA_SMA)
-    let _ = a.on(.ToggleLua)
-    let _ = b.on(.ToggleLua)
+    let _ = a.on(.ToggleLua("a.lua"))
+    let _ = b.on(.ToggleLua("a.lua"))
     for _ in 251u64..300 {
         let _ = a.on(.NextBar)
         let _ = b.on(.NextBar)
         let (x, y) = (lua_at(a), lua_at(b))
-        let fresh = charts.script.run(a.lua_source.view_of(), a.bars)?
+        let fresh = charts.script.run(a.scripts[0].source.view_of(), a.bars)?
         assert x.len() == a.bars.len() && same_line(x, y) && same_line(x, fresh.at)
     }
     let _ = a.on(.NextBar)
@@ -509,16 +528,16 @@ fn lua_shown(source: str) -> State {
     let s = State { symbol: "BTCUSDT", w: 1174.0, h: 600.0 }
     s.take(waves(300, 300, 0))
     with_lua(mut s, source)
-    let _ = s.on(.ToggleLua)
+    let _ = s.on(.ToggleLua("a.lua"))
     s
 }
 
 test "a shown Lua line is worked out again when its file changes" {
     let s = lua_shown(LUA_SMA)
-    let runs = s.lua_runs
+    let runs = s.scripts[0].runs
     let old = lua_at(s)
-    assert s.reload_lua(std.bytes.of_str(LUA_SMA9), "")
-    assert s.lua_runs == runs + 1 && s.lua_on() && s.lua_name == "SMA 9"
+    assert s.reload_lua(one(LUA_SMA9))
+    assert s.scripts[0].runs == runs + 1 && meant(s) && s.scripts[0].name == "SMA 9"
     let src = std.bytes.of_str(LUA_SMA9)
     let fresh = charts.script.run(src.view_of(), s.bars)?
     let now = lua_at(s)
@@ -528,67 +547,70 @@ test "a shown Lua line is worked out again when its file changes" {
 
 test "the same Lua script read again changes nothing" {
     let s = lua_shown(LUA_SMA)
-    let runs = s.lua_runs
+    let runs = s.scripts[0].runs
     let old = lua_at(s)
-    assert !s.reload_lua(std.bytes.of_str(LUA_SMA), "")
-    assert s.lua_runs == runs && same_line(lua_at(s), old)
+    assert !s.reload_lua(one(LUA_SMA))
+    assert s.scripts[0].runs == runs && same_line(lua_at(s), old)
 }
 
 test "a hidden Lua line only takes the new name" {
     let s = shown(0, 300)
     with_lua(mut s, LUA_SMA)
-    assert s.reload_lua(std.bytes.of_str(LUA_SMA9), "")
-    assert s.lua_name == "SMA 9" && s.lua is .None && !s.lua_on() && s.lua_runs == 0
+    assert s.reload_lua(one(LUA_SMA9))
+    assert s.scripts[0].name == "SMA 9" && !drawn(s) && !meant(s) && s.scripts[0].runs == 0
 }
 
 test "a broken Lua script read again is explained, and a fixed one brings the line back" {
     let s = lua_shown(LUA_SMA)
-    assert s.reload_lua(std.bytes.of_str("function bar("), "")
-    assert s.lua is .None && s.lua_on() && s.lua_why.starts_with("syntax")
-    assert s.reload_lua(std.bytes.of_str(LUA_SMA), "")
-    assert s.lua_why.is_empty() && s.lua_name == "SMA 5" && lua_at(s).len() == 300
+    assert s.reload_lua(one("function bar("))
+    assert !drawn(s) && meant(s) && s.scripts[0].why.starts_with("syntax")
+    assert s.reload_lua(one(LUA_SMA))
+    assert s.scripts[0].why.is_empty() && s.scripts[0].name == "SMA 5" && lua_at(s).len() == 300
 }
 
-test "a Lua file that is gone, empty or unreadable keeps the last script" {
+test "a Lua file that is empty, unreadable or gone for a moment keeps the last script" {
     let s = lua_shown(LUA_SMA)
-    let runs = s.lua_runs
-    assert !s.reload_lua([], "live.lua isn't there")
-    assert !s.reload_lua([], "")
-    assert s.lua_runs == runs && s.lua_name == "SMA 5" && lua_at(s).len() == 300 && s.trouble.is_empty()
-    let bad = "live.lua can't be read, or is bigger than 65536 bytes"
-    assert s.reload_lua([], bad)
-    assert s.trouble == "Lua: $bad" && lua_at(s).len() == 300
+    let runs = s.scripts[0].runs
+    // Missed twice, then there again: the count starts over.
+    for _ in 0..3u64 {
+        assert !s.reload_lua(Scan {}) && !s.reload_lua(Scan {})
+        assert !s.reload_lua(one(LUA_SMA))
+    }
+    assert !s.reload_lua(one(""))
+    assert s.scripts[0].runs == runs && s.scripts[0].name == "SMA 5" && lua_at(s).len() == 300 && s.trouble.is_empty()
+    let bad = Scan { files: [Found { file: "a.lua", why: "a.lua can't be read" }] }
+    for _ in 0..GONE_AFTER + 1 { let _ = s.reload_lua(bad) }
+    assert s.trouble == "Lua: a.lua can't be read" && lua_at(s).len() == 300
     // Told once: the same trouble doesn't cover a newer one.
-    s.trouble = "Your saved alerts can't be read"
-    assert !s.reload_lua([], bad)
-    assert s.trouble == "Your saved alerts can't be read"
+    s.trouble = "Can't use the saved data"
+    assert !s.reload_lua(bad)
+    assert s.trouble == "Can't use the saved data"
     // Read fine again, the other trouble stays and nothing is worked out.
-    assert s.reload_lua(std.bytes.of_str(LUA_SMA), "")
-    assert s.trouble == "Your saved alerts can't be read" && s.lua_file_why.is_empty() && s.lua_runs == runs
+    assert s.reload_lua(one(LUA_SMA))
+    assert s.trouble == "Can't use the saved data" && s.lua_file_why.is_empty() && s.scripts[0].runs == runs
     // Its own trouble goes once the file can be read.
-    assert s.reload_lua([], bad)
-    assert s.trouble == "Lua: $bad"
-    assert s.reload_lua(std.bytes.of_str(LUA_SMA), "")
-    assert s.trouble.is_empty() && s.lua_runs == runs
-    assert !s.reload_lua(std.bytes.of_str(LUA_SMA), "")
+    assert s.reload_lua(bad)
+    assert s.trouble == "Lua: a.lua can't be read"
+    assert s.reload_lua(one(LUA_SMA))
+    assert s.trouble.is_empty() && s.scripts[0].runs == runs
+    assert !s.reload_lua(one(LUA_SMA))
 }
 
 test "a Lua script that turns up later can be shown" {
     let s = shown(0, 300)
-    assert s.lua_source.is_empty()
-    assert !s.reload_lua([], "indicator.lua isn't there")
-    assert s.reload_lua(std.bytes.of_str(LUA_SMA), "")
-    assert s.lua_name == "SMA 5" && !s.lua_on() && s.lua_runs == 0
-    let _ = s.on(.ToggleLua)
+    assert !s.reload_lua(Scan {})
+    assert s.reload_lua(one(LUA_SMA))
+    assert s.scripts[0].name == "SMA 5" && !meant(s) && s.scripts[0].runs == 0
+    let _ = s.on(.ToggleLua("a.lua"))
     assert lua_at(s).len() == 300
 }
 
 test "a Lua script read again in a replay can't see ahead" {
     let s = replaying(waves(400, 300, 5), 250)
     with_lua(mut s, LUA_SMA)
-    let _ = s.on(.ToggleLua)
+    let _ = s.on(.ToggleLua("a.lua"))
     for _ in 0u64..10 { let _ = s.on(.NextBar) }
-    assert s.reload_lua(std.bytes.of_str(LUA_SMA9), "")
+    assert s.reload_lua(one(LUA_SMA9))
     let src = std.bytes.of_str(LUA_SMA9)
     let fresh = charts.script.run(src.view_of(), s.bars)?
     let at = lua_at(s)
@@ -597,111 +619,145 @@ test "a Lua script read again in a replay can't see ahead" {
 
 test "a broken Lua script keeps the last good name while the line is shown" {
     let s = lua_shown(LUA_SMA)
-    assert s.reload_lua(std.bytes.of_str("function bar("), "")
-    assert s.lua_name == "SMA 5" && s.lua is .None && s.lua_on() && s.lua_why.starts_with("syntax")
-    assert s.reload_lua(std.bytes.of_str(LUA_SMA9), "")
-    assert s.lua_name == "SMA 9" && s.lua_why.is_empty() && lua_at(s).len() == 300
+    assert s.reload_lua(one("function bar("))
+    assert s.scripts[0].name == "SMA 5" && !drawn(s) && meant(s) && s.scripts[0].why.starts_with("syntax")
+    assert s.reload_lua(one(LUA_SMA9))
+    assert s.scripts[0].name == "SMA 9" && s.scripts[0].why.is_empty() && lua_at(s).len() == 300
 }
 
 test "a broken Lua script keeps the last good name while the line is hidden" {
     let s = shown(0, 300)
     with_lua(mut s, LUA_SMA)
-    assert s.reload_lua(std.bytes.of_str("while true do end"), "")
-    assert s.lua_name == "SMA 5" && !s.lua_on() && s.lua_runs == 0
+    assert s.reload_lua(one("while true do end"))
+    assert s.scripts[0].name == "SMA 5" && !meant(s) && s.scripts[0].runs == 0
 }
 
-test "a good Lua script without a name is called Lua, even after a broken one" {
+test "a good Lua script without a name goes by its file, even after a broken one" {
     let s = lua_shown(LUA_SMA)
-    assert s.reload_lua(std.bytes.of_str("error(\"no\")"), "")
-    assert s.lua_name == "SMA 5" && s.lua_why.starts_with("runtime")
-    assert s.reload_lua(std.bytes.of_str("function bar(o, h, l, c) return c end"), "")
-    assert s.lua_name == "Lua" && s.lua_why.is_empty() && lua_at(s).len() == 300
+    assert s.reload_lua(one("error(\"no\")"))
+    assert s.scripts[0].name == "SMA 5" && s.scripts[0].why.starts_with("runtime")
+    assert s.reload_lua(one("function bar(o, h, l, c) return c end"))
+    assert s.scripts[0].name == "a" && s.scripts[0].why.is_empty() && lua_at(s).len() == 300
 }
 
-test "a broken first Lua script is called Lua and can still be shown" {
+test "a broken first Lua script goes by its file and can still be shown" {
     let s = shown(0, 300)
-    assert s.lua_source.is_empty() && s.lua_name.is_empty()
-    assert s.reload_lua(std.bytes.of_str("function bar("), "")
-    assert s.lua_name == "Lua" && !s.lua_source.is_empty() && !s.lua_on()
-    let _ = s.on(.ToggleLua)
-    assert s.lua is .None && s.lua_on() && s.lua_why.starts_with("syntax")
+    assert s.reload_lua(found(["My Line.LUA", "function bar("]))
+    assert s.scripts[0].name == "My Line" && !meant(s)
+    let _ = s.on(.ToggleLua("My Line.LUA"))
+    assert !drawn(s) && meant(s) && s.scripts[0].why.starts_with("syntax")
 }
 
 test "a Lua script that loads without bar takes its own name" {
     let s = lua_shown(LUA_SMA)
-    assert s.reload_lua(std.bytes.of_str("name = \"Half\""), "")
-    assert s.lua_name == "Half" && s.lua is .None && s.lua_on()
-    assert s.lua_why == "indicator.lua must define bar(o, h, l, c, v, t)"
+    assert s.reload_lua(one("name = \"Half\""))
+    assert s.scripts[0].name == "Half" && !drawn(s) && meant(s)
+    assert s.scripts[0].why == "the script must define bar(o, h, l, c, v, t)"
 }
 
-test "whether the Lua line is shown is saved only with a script" {
+/// What is saved about Lua lines.
+fn lua_saved(s: State) -> str {
+    for x in s.saves() { if x.0 == "lua" { return x.1.clone() } }
+    ""
+}
+
+test "the Lua lines shown are saved by file, even while a file isn't there" {
     let s = shown(0, 300)
-    assert s.lua_setting() == .None
-    let _ = s.on(.ToggleLua)
-    assert !s.resave && s.lua_setting() == .None
-    with_lua(mut s, LUA_SMA)
-    assert s.lua_setting() == .Some("off")
-    let _ = s.on(.ToggleLua)
-    assert s.resave && s.lua_setting() == .Some("on")
-    s.resave = false
-    let _ = s.on(.ToggleLua)
-    assert s.resave && s.lua_setting() == .Some("off")
+    // Nothing to click: no script goes by that name.
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert !s.resave && lua_saved(s) == "[]"
+    s.lua_on = ["gone.lua"]
+    assert s.reload_lua(found(["a.lua", LUA_SMA, "b.lua", "function bar() return \"up\" end"]))
+    assert !s.resave && !meant(s)
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert s.resave && lua_saved(s) == "[\"gone.lua\",\"a.lua\"]"
     // A broken line that is shown is still shown.
-    with_lua(mut s, "function bar() return \"up\" end")
-    let _ = s.on(.ToggleLua)
-    assert !s.lua_why.is_empty() && s.lua_setting() == .Some("on")
+    let _ = s.on(.ToggleLua("b.lua"))
+    assert !s.scripts[1].why.is_empty() && lua_saved(s) == "[\"gone.lua\",\"a.lua\",\"b.lua\"]"
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert lua_saved(s) == "[\"gone.lua\",\"b.lua\"]"
 }
 
-test "the Lua line comes back when the app opens, as if clicked" {
+test "Lua lines come back when the app opens, as if clicked" {
     let s = shown(0, 300)
-    with_lua(mut s, LUA_SMA)
-    s.restore_lua("on")
-    assert s.lua_on() && s.lua is .Some(_) && !s.resave
+    s.lua_on = ["b.lua"]
+    assert s.reload_lua(found(["a.lua", LUA_SMA, "b.lua", LUA_SMA9]))
+    assert !drawn(s) && s.scripts[0].runs == 0 && s.scripts[1].runs == 1 && !s.resave
     let clicked = shown(0, 300)
-    with_lua(mut clicked, LUA_SMA)
-    let _ = clicked.on(.ToggleLua)
-    assert same_line(lua_at(s), lua_at(clicked)) && lua_at(s).len() == 300
-    // Already shown stays shown.
-    s.restore_lua("on")
-    assert s.lua_on() && s.lua is .Some(_)
-    for word in ["off", "", "yes"] {
-        let t = shown(0, 300)
-        with_lua(mut t, LUA_SMA)
-        t.restore_lua(word)
-        assert !t.lua_on() && t.lua_runs == 0
-    }
-    // Without a script there is nothing to show.
-    let bare = shown(0, 300)
-    bare.restore_lua("on")
-    assert !bare.lua_on() && bare.lua_runs == 0 && !bare.resave
+    let _ = clicked.reload_lua(found(["a.lua", LUA_SMA, "b.lua", LUA_SMA9]))
+    let _ = clicked.on(.ToggleLua("b.lua"))
+    assert same_line(lua_values(s, 1), lua_values(clicked, 1)) && lua_values(s, 1).len() == 300
     // A broken script says why, like a click would.
     let broken = shown(0, 300)
+    broken.lua_on = ["a.lua"]
     with_lua(mut broken, "return {}")
-    broken.restore_lua("on")
-    assert broken.lua_on() && broken.lua is .None && !broken.lua_why.is_empty() && !broken.resave
+    assert meant(broken) && !drawn(broken) && !broken.scripts[0].why.is_empty() && !broken.resave
 }
 
-test "a layout keeps whether the Lua line is shown" {
+test "several Lua scripts each have their own line" {
+    let s = lua_shown(LUA_SMA)
+    let sma = lua_at(s)
+    // In order of name, whatever the order found, and whatever the case.
+    assert s.reload_lua(found(["c.lua", "function bar() return {} end", "a.lua", LUA_SMA, "B.lua", LUA_SMA9]))
+    assert s.scripts.len() == 3 && s.scripts[0].file == "a.lua" && s.scripts[1].file == "B.lua" && s.scripts[2].file == "c.lua"
+    let _ = s.on(.ToggleLua("B.lua"))
+    let _ = s.on(.ToggleLua("c.lua"))
+    let src = std.bytes.of_str(LUA_SMA9)
+    let fresh = charts.script.run(src.view_of(), s.bars)?
+    assert same_line(lua_at(s), sma) && same_line(lua_values(s, 1), fresh.at)
+    // One mistake leaves the others alone.
+    assert s.scripts[2].line is .None && s.scripts[2].why == "bar must return a number or nil" && s.scripts[0].why.is_empty()
+    // A change to one file runs that one only.
+    let (a, b) = (s.scripts[0].runs, s.scripts[1].runs)
+    assert s.reload_lua(found(["a.lua", LUA_SMA, "B.lua", LUA_SMA, "c.lua", "function bar() return {} end"]))
+    assert s.scripts[0].runs == a && s.scripts[1].runs == b + 1 && same_line(lua_values(s, 1), sma)
+    // A closed candle runs them all.
+    s.live(hours(300, 301)[0])
+    assert s.scripts[0].runs == a + 1 && s.scripts[1].runs == b + 2 && lua_at(s).len() == 301 && lua_values(s, 1).len() == 301
+    let _ = s.on(.ToggleLua("a.lua"))
+    assert !drawn(s) && lua_values(s, 1).len() == 301
+}
+
+test "a Lua file that is gone for good takes its line along, and brings it back" {
+    let s = lua_shown(LUA_SMA)
+    let both = found(["a.lua", LUA_SMA, "b.lua", LUA_SMA9])
+    let _ = s.reload_lua(both)
+    let left = found(["b.lua", LUA_SMA9])
+    for _ in 1..GONE_AFTER { assert !s.reload_lua(left) }
+    assert s.scripts.len() == 2 && drawn(s)
+    assert s.reload_lua(left)
+    assert s.scripts.len() == 1 && s.scripts[0].file == "b.lua" && !drawn(s)
+    assert s.reload_lua(both)
+    assert s.scripts.len() == 2 && lua_at(s).len() == 300 && !s.lua_shown(1)
+}
+
+test "Lua files left out are counted" {
+    let s = shown(0, 50)
+    assert s.reload_lua(Scan { skipped: 2 }) && s.lua_skipped == 2
+    assert !s.reload_lua(Scan { skipped: 2 })
+    assert s.reload_lua(Scan {}) && s.lua_skipped == 0
+}
+
+test "a layout keeps which Lua lines are shown" {
     let s = shown(0, 300)
-    with_lua(mut s, LUA_SMA)
-    let _ = s.on(.ToggleLua)
-    let _ = s.on(.LayoutName("With"))
+    let _ = s.reload_lua(found(["a.lua", LUA_SMA, "b.lua", LUA_SMA9]))
+    let _ = s.on(.ToggleLua("a.lua"))
+    let _ = s.on(.LayoutName("A"))
     let _ = s.on(.SaveLayout)
-    assert s.layouts[0].lua == .Some(true)
-    let _ = s.on(.ToggleLua)
-    assert !s.lua_on()
+    assert s.layouts[0].lua == .Some(["a.lua"])
+    let _ = s.on(.ToggleLua("a.lua"))
+    let _ = s.on(.ToggleLua("b.lua"))
     let _ = s.on(.OpenLayout(0))
-    assert s.lua_on() && lua_at(s).len() == 300
-    let _ = s.on(.ToggleLua)
-    let _ = s.on(.LayoutName("Without"))
+    assert lua_at(s).len() == 300 && s.scripts[1].line is .None && !s.lua_shown(1)
+    let _ = s.on(.ToggleLua("a.lua"))
+    let _ = s.on(.LayoutName("None"))
     let _ = s.on(.SaveLayout)
-    assert s.layouts[1].lua == .Some(false)
-    let _ = s.on(.ToggleLua)
-    assert s.lua_on()
+    assert s.layouts[1].lua == .Some([])
+    let _ = s.on(.ToggleLua("b.lua"))
     let _ = s.on(.OpenLayout(1))
-    assert !s.lua_on() && s.lua is .None
+    assert !drawn(s) && s.scripts[1].line is .None && s.lua_on.is_empty()
     assert std.json.decode<Vec<Layout>>(std.json.encode(s.layouts))? == s.layouts
-    // Without a script, a layout says nothing about the line.
+    // Without a script, a layout says nothing about the lines.
     let bare = shown(0, 300)
     let _ = bare.on(.LayoutName("Bare"))
     let _ = bare.on(.SaveLayout)
@@ -716,17 +772,17 @@ test "a layout saved before it kept the Lua line leaves the line as it is" {
     with_lua(mut s, LUA_SMA)
     s.layouts = old.clone()
     let _ = s.on(.OpenLayout(0))
-    assert !s.lua_on()
-    let _ = s.on(.ToggleLua)
+    assert !meant(s)
+    let _ = s.on(.ToggleLua("a.lua"))
     let _ = s.on(.OpenLayout(0))
-    assert s.lua_on() && s.lua is .Some(_)
+    assert meant(s) && drawn(s)
 }
 
 test "a setting that can't be read is never written over" {
     let s = shown(0, 300)
     let names: Vec<str> = []
     for x in s.saves() { names.push(x.0.clone()) }
-    assert names == ["watchlist", "alerts", "indicators", "drawings", "layouts", "paper"]
+    assert names == ["watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua"]
     s.cannot_read("layouts")
     s.cannot_read("paper")
     assert s.trouble == "Can't read saved layouts, paper: not saving changes to them"
@@ -736,5 +792,5 @@ test "a setting that can't be read is never written over" {
     assert s.resave && s.layouts.len() == 1
     let left: Vec<str> = []
     for x in s.saves() { left.push(x.0.clone()) }
-    assert left == ["watchlist", "alerts", "indicators", "drawings"]
+    assert left == ["watchlist", "alerts", "indicators", "drawings", "lua"]
 }
