@@ -393,3 +393,100 @@ test "playing keeps its speed" {
     s.now_ms += 5000
     assert !s.play()
 }
+
+const LUA_SMA: str = r#"
+name = "SMA 5"
+local closes = {}
+function bar(o, h, l, c, v, t)
+  closes[#closes + 1] = c
+  if #closes < 5 then return nil end
+  local sum = 0
+  for i = #closes - 4, #closes do sum = sum + closes[i] end
+  return sum / 5
+end
+"#
+
+fn with_lua(mut s: State, source: str) { s.use_lua(std.bytes.of_str(source)) }
+
+/// The Lua line's values, or none.
+fn lua_at(s: State) -> Vec<[f64; 3]> { if s.lua is .Some(l) { l.at.clone() } else { [] } }
+
+fn same_line(a: [[f64; 3]], b: [[f64; 3]]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i][0].to_bits() != b[i][0].to_bits() { return false } }
+    true
+}
+
+test "the Lua line goes on and off, beside eight indicators" {
+    let s = shown(0, 300)
+    let _ = s.on(.ToggleLua)
+    assert s.lua is .None && !s.lua_on()
+    with_lua(mut s, LUA_SMA)
+    assert s.lua_name == "SMA 5" && s.lua is .None
+    for i in 0u64..8 { let _ = s.on(.AddIndicator(charts.indicators.KINDS[i % 7])) }
+    let _ = s.on(.ToggleLua)
+    assert s.series.len() == MOST_INDICATORS
+    let line = s.lua ?? fail std.Malformed { at: 0 }
+    assert line.name == "SMA 5" && line.at.len() == 300 && line.at[3][0].is_nan() && line.at[299][0] == 1.5
+    let _ = s.on(.ToggleLua)
+    assert s.lua is .None && s.lua_why.is_empty()
+}
+
+test "the Lua line is worked out again only when a candle closes" {
+    let s = shown(0, 300)
+    with_lua(mut s, LUA_SMA)
+    let _ = s.on(.ToggleLua)
+    let runs = s.lua_runs
+    let open = charts.core.Bar { open_ms: 300 * 3_600_000, open: 1.5, high: 4.0, low: 1.0, close: 3.5, volume: 1.0, closed: false }
+    s.live(open)
+    open.close = 2.5
+    s.live(open)
+    assert s.lua_runs == runs && s.bars.len() == 301
+    let line = s.lua ?? fail std.Malformed { at: 0 }
+    assert line.at.len() == 300
+    open.closed = true
+    s.live(open)
+    assert s.lua_runs == runs + 1
+    let now = s.lua ?? fail std.Malformed { at: 0 }
+    assert now.at.len() == 301 && (now.at[300][0] - (1.5 * 4.0 + 2.5) / 5.0).abs() < 1e-12
+    // The same closed candle again changes nothing.
+    s.live(open)
+    assert s.lua_runs == runs + 1
+    // Older candles change all of it.
+    s.take(hours(-50, 0))
+    assert s.lua_runs == runs + 2
+    let all = s.lua ?? fail std.Malformed { at: 0 }
+    assert all.at.len() == 351
+}
+
+test "a broken Lua script is explained and draws nothing" {
+    let s = shown(0, 50)
+    with_lua(mut s, "function bar() return \"up\" end")
+    let _ = s.on(.ToggleLua)
+    assert s.lua is .None && s.lua_on() && s.lua_why == "bar must return a number or nil"
+    let _ = s.on(.ToggleLua)
+    assert !s.lua_on()
+    with_lua(mut s, "function bar() while true do end end")
+    let _ = s.on(.ToggleLua)
+    assert s.lua_why.starts_with("too slow")
+}
+
+test "a Lua line in a replay can't see ahead" {
+    // Two histories that only differ after candle 300.
+    let a = replaying(waves(400, 300, 5), 250)
+    let b = replaying(waves(400, 300, 60), 250)
+    with_lua(mut a, LUA_SMA)
+    with_lua(mut b, LUA_SMA)
+    let _ = a.on(.ToggleLua)
+    let _ = b.on(.ToggleLua)
+    for _ in 251u64..300 {
+        let _ = a.on(.NextBar)
+        let _ = b.on(.NextBar)
+        let (x, y) = (lua_at(a), lua_at(b))
+        let fresh = charts.script.run(a.lua_source.view_of(), a.bars)?
+        assert x.len() == a.bars.len() && same_line(x, y) && same_line(x, fresh.at)
+    }
+    let _ = a.on(.NextBar)
+    let _ = b.on(.NextBar)
+    assert a.bars.len() == 301 && !same_line(lua_at(a), lua_at(b))
+}

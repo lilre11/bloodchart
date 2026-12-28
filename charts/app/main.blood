@@ -1,5 +1,9 @@
-/// `charts [FILE.csv] [--data FILE]`: the window. `--data` picks where candles are saved.
+/// `charts [FILE.csv] [--data FILE] [--lua FILE.lua]`: the window. `--data` picks where candles are
+/// saved. `--lua` picks the Lua indicator, which is otherwise `indicator.lua` in the data folder.
 namespace charts
+
+/// Longest Lua indicator read, in bytes.
+const LUA_MOST: u64 = 65_536
 
 fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     // The title shows in the taskbar, so an alert can be noticed from another program.
@@ -76,7 +80,7 @@ fn read<T: std.Json>(text: str) -> Option<T> {
 }
 
 /// Opens the window and runs until it closes. `opened` turns true once the database works.
-fn run(file: Option<State>, trouble: str, mut opened: bool)
+fn run(file: Option<State>, lua: [u8], trouble: str, mut opened: bool)
     needs { sql.Db, http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, ui.WindowHost } fails { sql.Error } {
     charts.store.prepare()?
     let symbol = charts.store.setting("symbol")? ?? "BTCUSDT"
@@ -90,6 +94,7 @@ fn run(file: Option<State>, trouble: str, mut opened: bool)
     opened = true
     let s = file ?? State { symbol: "" }
     s.trouble = trouble.clone()
+    if lua.len > 0 { s.use_lua(lua.to_vec()) }
     if !s.file { s.want = .Some((symbol, tf)) }
     for name in watched.split(",") { if charts.feed.plain(name) { s.watched.push(name.clone()) } }
     if charts.alerts.read(alerts) is .Some(list) { s.alerts = list }
@@ -186,6 +191,21 @@ fn run(file: Option<State>, trouble: str, mut opened: bool)
     std.sync.Channel.release(move asks)
 }
 
+/// Reads a Lua indicator, or says why it can't. A file that isn't there gives nothing.
+fn read_lua(path: str, mut why: str) -> Vec<u8> needs { std.sys.Fs } {
+    let there = try { std.sys.Fs.exists(path)? } catch { _ => true }
+    if !there {
+        why = "${path} isn't there"
+        return []
+    }
+    try { std.sys.Fs.read_regular_bounded(path, LUA_MOST)?.view_of().to_vec() } catch {
+        _ => {
+            why = "${path} can't be read, or is bigger than $LUA_MOST bytes"
+            []
+        }
+    }
+}
+
 /// Reads a CSV file into a chart, or says why it can't.
 fn open_file(path: str) -> State needs { std.sys.Fs } fails { charts.core.CsvError } {
     let data = try { std.sys.Fs.read_regular_bounded(path, 268_435_456)? } catch { _ => fail charts.core.CsvError { line: 0, why: "the file can't be opened" } }
@@ -201,12 +221,16 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, ui.WindowHost } {
         let args = std.os.args()
         let data = ""
+        let lua_path = ""
         let file: Option<State> = .None
         let i: u64 = 0
         while i < args.len() {
             if args[i] == "--data" && i + 1 < args.len() {
                 i += 1
                 data = args[i].clone()
+            } else if args[i] == "--lua" && i + 1 < args.len() {
+                i += 1
+                lua_path = args[i].clone()
             } else {
                 try { file = .Some(open_file(args[i])?) } catch {
                     charts.core.CsvError { line, why } => {
@@ -217,15 +241,29 @@ pub fn main() -> u8 {
             }
             i += 1
         }
+        let dir = "${std.sys.state_dir() ?? "."}\\BloodCharts"
         if data.is_empty() {
-            let dir = "${std.sys.state_dir() ?? "."}\\BloodCharts"
             try { std.sys.Fs.create_dir(dir)? } catch { _ => {} }
             data = "$dir\\charts.db"
         }
+        let lua_why = ""
+        let lua: Vec<u8> = []
+        if lua_path.is_empty() {
+            lua = read_lua("$dir\\indicator.lua", mut lua_why)
+            // No file there just means no Lua indicator.
+            if lua.is_empty() && lua_why.ends_with("isn't there") { lua_why = "" }
+        } else {
+            lua = read_lua(lua_path, mut lua_why)
+            if !lua_why.is_empty() {
+                std.sys.Stdio.eprintln("--lua: $lua_why")
+                return 1
+            }
+        }
+        let start_why = if lua_why.is_empty() { "" } else { "Lua: $lua_why" }
         let opened = false
         let why = ""
         try {
-            provide { sql.sqlite.Open(data, .{}) } { run(file, "", mut opened)? }
+            provide { sql.sqlite.Open(data, .{}) } { run(file, lua, start_why, mut opened)? }
         } catch {
             sql.Error.Busy => why = "another window is using the saved data"
             e => e.show(mut why)
@@ -233,7 +271,7 @@ pub fn main() -> u8 {
         if opened { return 0 }
         // Another window holds the file, or it is damaged. Work without it rather than not at all.
         try {
-            provide { sql.sqlite.Memory } { run(file, "Not saving: $why", mut opened)? }
+            provide { sql.sqlite.Memory } { run(file, lua, "Not saving: $why", mut opened)? }
             0
         } catch {
             e => {

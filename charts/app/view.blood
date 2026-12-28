@@ -18,6 +18,8 @@ const INKS: [ui.Color; 8] = [
     ui.Color.srgb(66, 182, 245, 1.0), ui.Color.srgb(255, 128, 80, 1.0), ui.Color.srgb(190, 110, 220, 1.0), ui.Color.srgb(240, 220, 90, 1.0),
     ui.Color.srgb(120, 200, 125, 1.0), ui.Color.srgb(240, 105, 150, 1.0), ui.Color.srgb(150, 140, 250, 1.0), ui.Color.srgb(190, 195, 205, 1.0),
 ]
+/// The Lua indicator's line, apart from the built-in ones.
+const LUA_INK: ui.Color = ui.Color.srgb(205, 240, 70, 1.0)
 const SIGNAL: ui.Color = ui.Color.srgb(255, 152, 60, 1.0)
 const CLEAR: ui.Color = ui.Color.srgb(0, 0, 0, 0.0)
 
@@ -65,6 +67,7 @@ fn draw_head(s: State, mut v: ui.View<Msg>) {
         v.button_box("layouts", "Layouts", .Fixed { pt: 64.0 }, .Fixed { pt: 28.0 }, if s.menu == .Layouts { on } else { off }, .Menu(.Layouts))
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
         if !s.trouble.is_empty() { v.text("trouble", s.trouble, bad) }
+        else if s.lua is .None && !s.lua_why.is_empty() { v.text("trouble", "Lua: ${s.lua_why}", bad) }
         else if s.replay.on { v.text("replay", if s.replay.why.is_empty() { "Replay: ${s.replay.all.len() - s.bars.len()} candles to go" } else { s.replay.why }, dim) }
         else { v.text("note", s.note, if s.note.starts_with("Reconnecting") { bad } else { dim }) }
     }
@@ -118,6 +121,7 @@ fn chart_strokes(s: State, sc: charts.chart.Scale, under: [Shown]) -> Vec<charts
         if !kind.over_price() || too_long(s, i) { continue }
         for k in 0..kind.lines() { traces.push(charts.chart.trace(s.series[i].at, k, s.cam, price, w, INKS[i])) }
     }
+    if s.lua is .Some(line) { traces.push(charts.chart.trace(line.at, 0, s.cam, price, w, LUA_INK)) }
     for p in under {
         let kind = s.series[p.i].spec.kind
         traces.push(charts.chart.trace(s.series[p.i].at, 0, s.cam, p.pane, w, INKS[p.i]))
@@ -414,6 +418,14 @@ fn draw_indicators(s: State, mut v: ui.View<Msg>) {
             }
         }
     } else { v.text("full", "That's the most at once: $MOST_INDICATORS", dim) }
+    if !s.lua_source.is_empty() {
+        // Not one of the eight: it is the user's own, and there is only one.
+        let lua_off = v.style(ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(LUA_INK), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+        let lua_on = v.style(ui.Style { bg: .Some(HOVER), radius: 6.0, color: .Some(LUA_INK), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+        v.spacer("before lua", .Fill, .Fixed { pt: 6.0 })
+        v.button_box("lua", "Lua: ${s.lua_name}${if s.lua_on() { "  (shown)" } else { "" }}", .Fill, .Fixed { pt: 30.0 }, if s.lua_on() { lua_on } else { lua_off }, .ToggleLua)
+        if !s.lua_why.is_empty() && s.lua is .None { v.text("lua why", s.lua_why, bad) }
+    }
 }
 
 fn draw_layouts(s: State, mut v: ui.View<Msg>) {

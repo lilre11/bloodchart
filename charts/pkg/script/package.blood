@@ -1,0 +1,9 @@
+/// User indicators written in Lua, run in a fresh sandboxed VM. Pure.
+Package {
+    name: "charts.script"
+    caps: []
+    deps: [
+        Dep { name: "charts.core", caps: [] }
+        Dep { name: "lua", source: .Blood, caps: [] }
+    ]
+}

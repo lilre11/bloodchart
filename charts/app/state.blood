@@ -75,6 +75,8 @@ pub enum Msg {
     PlayPause
     Speed(i64)
     LeaveReplay
+    /// Draws the Lua indicator, or takes it away.
+    ToggleLua
 }
 
 /// Whether older candles can be loaded.
@@ -183,6 +185,19 @@ pub struct State {
     /// The time, set by the main loop.
     pub now_ms: i64 = 0
     pub replay: Replay = Replay {}
+    /// The user's Lua indicator, read once at start. Empty when there is none.
+    pub lua_source: Vec<u8> = []
+    /// The name it gives its line.
+    pub lua_name: str = ""
+    /// Its line, worked out for the closed candles in `bars`, while it is shown.
+    pub lua: Option<charts.script.Line> = .None
+    /// Why it can't be drawn, while it is meant to be shown.
+    pub lua_why: str = ""
+    /// The closed candles the line was worked out for: how many, and the newest one's open time.
+    pub lua_count: u64 = 0
+    pub lua_last_ms: i64 = 0
+    /// How many times the script was run, for tests.
+    pub lua_runs: u64 = 0
 }
 
 pub fn State.side(s: State) -> f64 { if s.w < SIDE_FROM { 0.0 } else { SIDE } }
@@ -229,6 +244,58 @@ fn State.rework(mut s: State) {
     let all: Vec<charts.indicators.Series> = []
     for x in s.series { all.push(charts.indicators.Series.new(x.spec, s.bars)) }
     s.series = move all
+    s.relua(true)
+}
+
+/// Whether the Lua indicator is meant to be shown, even if it failed.
+pub fn State.lua_on(s: State) -> bool { s.lua is .Some(_) || !s.lua_why.is_empty() }
+
+/// The closed candles a Lua line depends on. The newest candle counts only once it has closed.
+fn State.closed_key(s: State) -> (u64, i64) {
+    let n = s.bars.len()
+    let end = if n > 0 && !s.bars[n - 1].closed { n - 1 } else { n }
+    (end, if end > 0 { s.bars[end - 1].open_ms } else { 0 })
+}
+
+/// Runs the Lua indicator again when it is shown and its closed candles changed, or always with
+/// `force`, after candles changed anywhere.
+fn State.relua(mut s: State, force: bool) {
+    if !s.lua_on() { return }
+    let (count, last_ms) = s.closed_key()
+    if !force && count == s.lua_count && last_ms == s.lua_last_ms { return }
+    s.lua_count = count
+    s.lua_last_ms = last_ms
+    s.lua_runs += 1
+    try {
+        s.lua = .Some(charts.script.run(s.lua_source.view_of(), s.bars)?)
+        s.lua_why = ""
+    } catch {
+        charts.script.ScriptError { why } => {
+            s.lua = .None
+            s.lua_why = why
+        }
+    }
+}
+
+/// Takes the user's Lua indicator, without showing it yet.
+pub fn State.use_lua(mut s: State, move source: Vec<u8>) {
+    s.lua_name = charts.script.name(source.view_of())
+    s.lua_source = move source
+    s.lua = .None
+    s.lua_why = ""
+}
+
+/// Shows the Lua indicator, or stops showing it.
+fn State.toggle_lua(mut s: State) {
+    if s.lua_source.is_empty() { return }
+    if s.lua_on() {
+        s.lua = .None
+        s.lua_why = ""
+        return
+    }
+    // Anything but empty, so `relua` runs it.
+    s.lua_why = "starting"
+    s.relua(true)
 }
 
 /// Uses these indicators instead of the ones in use.
@@ -299,6 +366,8 @@ fn State.add(mut s: State, b: charts.core.Bar) {
     let following = s.cam.right >= s.bars.len().to_f64()
     if charts.core.apply_live(mut s.bars, b) && following { s.cam.right += 1.0 }
     for i in 0..s.series.len() { s.series[i].tick(s.bars) }
+    // A change to the open candle alone leaves the line as it is.
+    s.relua(false)
     s.decimals = std.num.max<u64>(s.decimals, charts.core.decimals([b]))
 }
 
@@ -631,6 +700,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.replay.due_ms = s.now_ms
         }
         .LeaveReplay => if s.replay.on { s.leave_replay() }
+        .ToggleLua => s.toggle_lua()
     }
     false
 }

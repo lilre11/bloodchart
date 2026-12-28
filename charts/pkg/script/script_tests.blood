@@ -1,0 +1,123 @@
+namespace charts.script
+
+const SMA20: str = r#"
+name = "SMA 20"
+local closes = {}
+function bar(o, h, l, c, v, t)
+  closes[#closes + 1] = c
+  if #closes < 20 then return nil end
+  local sum = 0
+  for i = #closes - 19, #closes do sum = sum + closes[i] end
+  return sum / 20
+end
+"#
+
+/// Hours whose prices wander the same way for the same `seed`.
+fn wander(n: u64, seed: u64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    let x = seed * 2 + 1
+    let price: f64 = 100.0
+    for i in 0..n {
+        let open = price
+        x = (x * 1103515 + 12345) % 2147483648
+        price = std.num.max<f64>(price + ((x / 1000 % 201).to_f64() - 100.0) / 50.0, 1.0)
+        out.push(charts.core.Bar {
+            open_ms: 1_700_000_000_000 + i.to_i64() * 3_600_000
+            open
+            high: std.num.max<f64>(open, price) + 0.5
+            low: std.num.min<f64>(open, price) - 0.25
+            close: price
+            volume: (x / 3000 % 90).to_f64()
+        })
+    }
+    out
+}
+
+/// The failure message of running `source`, or "" when it worked.
+fn why(source: str, bars: [charts.core.Bar]) -> str {
+    try {
+        let _ = run(std.bytes.of_str(source).view_of(), bars)?
+        ""
+    } catch { ScriptError { why } => why }
+}
+
+test "a Lua SMA 20 matches the built-in one" {
+    let bars = wander(300, 3)
+    let line = run(std.bytes.of_str(SMA20).view_of(), bars)?
+    let sma = charts.indicators.Series.new(charts.indicators.usual(.Sma), bars)
+    assert line.name == "SMA 20" && line.at.len() == bars.len()
+    for i in 0..bars.len() {
+        let (a, b) = (line.at[i][0], sma.at[i][0])
+        if i < 19 { assert a.is_nan() && b.is_nan() }
+        else { assert (a - b).abs() <= 1e-12 * b.abs() }
+        assert line.at[i][1].is_nan() && line.at[i][2].is_nan()
+    }
+}
+
+test "a script that never ends is stopped" {
+    let bars = wander(30, 1)
+    let w = why("function bar(o, h, l, c, v, t) while true do end end", bars)
+    assert w.contains("too slow")
+    // A loop while loading is stopped too.
+    assert why("while true do end", bars).contains("too slow")
+}
+
+test "mistakes are explained" {
+    let bars = wander(30, 1)
+    assert why("function bar(o, h, l, c, v, t) return c +", bars).starts_with("syntax: ")
+    assert why("x = 1", bars) == "indicator.lua must define bar(o, h, l, c, v, t)"
+    assert why("bar = 5", bars) == "indicator.lua must define bar(o, h, l, c, v, t)"
+    assert why("function bar(o, h, l, c, v, t) return \"up\" end", bars) == "bar must return a number or nil"
+    assert why("function bar(o, h, l, c, v, t) return {} end", bars) == "bar must return a number or nil"
+    assert why("function bar(o, h, l, c, v, t) return nil + 1 end", bars).starts_with("runtime: ")
+    assert why("function bar(o, h, l, c, v, t) error(\"no\") end", bars).starts_with("runtime: ")
+}
+
+test "nil leaves a gap, and the name has a fallback" {
+    let bars = wander(10, 2)
+    let line = run(std.bytes.of_str("function bar(o, h, l, c, v, t) if c > o then return c end end").view_of(), bars)?
+    assert line.name == "Lua"
+    for i in 0..bars.len() {
+        if bars[i].close > bars[i].open { assert line.at[i][0] == bars[i].close } else { assert line.at[i][0].is_nan() }
+    }
+    let inf = run(std.bytes.of_str("name = \"  \" function bar() return 1/0 end").view_of(), bars)?
+    assert inf.name == "Lua" && inf.at[0][0].is_nan()
+}
+
+test "only the newest closed candles are seen" {
+    let bars = wander(3000, 4)
+    bars[2999].closed = false
+    let line = run(std.bytes.of_str("local n = 0 function bar(o, h, l, c, v, t) n = n + 1 return n end").view_of(), bars)?
+    assert line.at.len() == 3000
+    for i in 0..1999u64 { assert line.at[i][0].is_nan() }
+    // 1,999 to 2,998 are the 1,000 closed ones; the open one at 2,999 isn't run.
+    assert line.at[1999][0] == 1.0 && line.at[2998][0] == 1000.0
+    assert line.at[2999][0].is_nan()
+    // With all of them closed, the first 2,000 are left out.
+    bars[2999].closed = true
+    let all = run(std.bytes.of_str("local n = 0 function bar() n = n + 1 return n end").view_of(), bars)?
+    for i in 0..2000u64 { assert all.at[i][0].is_nan() }
+    assert all.at[2000][0] == 1.0 && all.at[2999][0] == 1000.0
+}
+
+test "the candle's time comes in Unix seconds" {
+    let bars = wander(3, 0)
+    let line = run(std.bytes.of_str("function bar(o, h, l, c, v, t) return t end").view_of(), bars)?
+    assert line.at[2][0] == (bars[2].open_ms / 1000).to_f64()
+}
+
+test "the same script and candles give the same line, bit for bit" {
+    let bars = wander(1200, 9)
+    let src = "local e = nil function bar(o, h, l, c, v, t) local m = (h + l) / 2 if e == nil then e = m else e = e + (m - e) * 0.1 end return e + math.sin(t) end"
+    let a = run(std.bytes.of_str(src).view_of(), bars)?
+    let b = run(std.bytes.of_str(src).view_of(), bars)?
+    for i in 0..bars.len() { assert a.at[i][0].to_bits() == b.at[i][0].to_bits() }
+}
+
+test "the sandbox has no files or programs" {
+    let bars = wander(2, 0)
+    let line = run(std.bytes.of_str("function bar() if os == nil and io == nil and debug == nil and require == nil and loadstring == nil then return 1 else return 0 end end").view_of(), bars)?
+    assert line.at[0][0] == 1.0
+    let tools = run(std.bytes.of_str("function bar(o, h, l, c) return math.floor(c) + string.len(\"ab\") + #table.concat({\"x\"}) + bit.band(6, 3) end").view_of(), bars)?
+    assert tools.at[0][0] == bars[0].close.floor() + 2.0 + 1.0 + 2.0
+}

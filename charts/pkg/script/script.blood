@@ -1,0 +1,81 @@
+/// A user's indicator, written in Lua. The script defines `bar(o, h, l, c, v, t)`, which is called
+/// once for each closed candle, oldest first, and returns a number to draw or `nil` for a gap.
+namespace charts.script
+
+/// Most closed candles a script sees: the newest ones.
+pub const WINDOW: u64 = 1000
+/// Most Lua steps for loading the script, and for each candle on its own.
+pub const STEPS: u64 = 20_000
+const MEMORY: u64 = 16_777_216
+/// Longest name shown for the line.
+const NAME_LEN: u64 = 40
+
+/// One line over the prices. `at` has a value for every candle, in its first column, as
+/// `charts.chart.trace` reads it. Candles the script didn't see are NaN.
+pub struct Line { pub name: str, pub at: Vec<[f64; 3]> }
+
+/// Why a script gave no line, short and in English.
+@derive(Eq, Show)
+pub struct ScriptError { pub why: str }
+
+/// The message of a Lua failure, with `what` naming the part that hit the step limit.
+fn explain(e: lua.Error, what: str) -> ScriptError {
+    match e.kind {
+        .Syntax => ScriptError { why: "syntax: ${e.message}" }
+        .Runtime | .Host => ScriptError { why: "runtime: ${e.message}" }
+        .Limit => {
+            if std.text.ascii_lower_str(e.message).contains("step") { ScriptError { why: "too slow: $what took more than $STEPS steps" } }
+            else { ScriptError { why: "too big: ${e.message}" } }
+        }
+    }
+}
+
+/// The name the script gives itself in `name`, or "Lua".
+fn name_of(v: lua.Value) -> str {
+    match v {
+        .Str(bytes) => {
+            let text = (std.text.from_utf8_slice(bytes.view_of()) ?? "").trim()
+            if text.is_empty() { return "Lua" }
+            if text.len() <= NAME_LEN { text } else { text[0..text.floor_char_boundary(NAME_LEN)].clone() }
+        }
+        _ => "Lua"
+    }
+}
+
+/// Runs a script over the newest `WINDOW` closed candles in a fresh VM. The same script and
+/// candles always give the same line.
+pub fn run(source: [u8], bars: [charts.core.Bar]) -> Line fails { ScriptError } {
+    let vm = try { lua.Vm.with_limits(lua.Limits { max_steps: STEPS, max_mem_bytes: MEMORY })? } catch { e => fail explain(e, "starting") }
+    try { let _ = vm.eval(source)? } catch { e => fail explain(e, "loading the script") }
+    let defined = try { vm.get_global("bar")? is .Function } catch { _ => false }
+    if !defined { fail ScriptError { why: "indicator.lua must define bar(o, h, l, c, v, t)" } }
+    let name = try { name_of(vm.get_global("name")?) } catch { _ => "Lua" }
+    let none = std.f64.NAN
+    let at: Vec<[f64; 3]> = Vec.with_capacity<[f64; 3]>(bars.len)
+    for _ in 0..bars.len { at.push([none, none, none]) }
+    let end = bars.len
+    // The newest candle may still change, and its value with it.
+    if end > 0 && !bars[end - 1].closed { end -= 1 }
+    let from = if end > WINDOW { end - WINDOW } else { 0 }
+    for i in from..end {
+        let b = bars[i]
+        let args: [lua.Value; 6] = [.Num(b.open), .Num(b.high), .Num(b.low), .Num(b.close), .Num(b.volume), .Num((b.open_ms / 1000).to_f64())]
+        let got = try { vm.call("bar", args)? } catch { e => fail explain(e, "a candle") }
+        match got {
+            // Infinities would wreck the price scale, so they are gaps too.
+            .Num(x) => if x.is_finite() { at[i][0] = x }
+            .Nil => {}
+            _ => fail ScriptError { why: "bar must return a number or nil" }
+        }
+    }
+    Line { name, at }
+}
+
+/// The name a script gives its line, read by loading it once. "Lua" if it has none or can't load.
+pub fn name(source: [u8]) -> str {
+    try {
+        let vm = lua.Vm.with_limits(lua.Limits { max_steps: STEPS, max_mem_bytes: MEMORY })?
+        let _ = vm.eval(source)?
+        name_of(vm.get_global("name")?)
+    } catch { _ => "Lua" }
+}

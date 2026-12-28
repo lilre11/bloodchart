@@ -126,7 +126,7 @@ The seven indicators, separate panes, trendline, horizontal line and Fibonacci d
 ### Phase 4: pick by need
 
 - **Paper trading and bar replay.** Done, see below.
-- **Lua indicators.**
+- **Lua indicators.** Done, see below.
 - **US stocks through Alpaca.** Use a paper-account key and send it through a local relay with audited TLS, not Blood's.
 - **Borsa Istanbul**, once you have a licensed vendor.
 
@@ -261,6 +261,32 @@ The **Paper** tab on the right holds 10,000 pretend USDT. It buys and sells with
 | A sell limit on real SOLUSDT 4h candles | Filled in the first candle that went above it, as listed by Binance. |
 | The real paper account after practice trades | Unchanged. |
 | Tests | 89 of 89 pass. |
+
+## Phase 4: Lua indicators (28 December 2026)
+
+Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candles. `name = "..."` names the line. Put the file next to `charts.db` as `indicator.lua` (`%LOCALAPPDATA%\BloodCharts\indicator.lua`), or open the app with `charts.exe --lua FILE.lua`. It shows up as **Lua: name** at the bottom of the Indicators menu. Examples are in `charts/examples/`.
+
+- **Calls:** once for each closed candle, oldest first, over the newest 1,000. `t` is the open time in Unix seconds, UTC. A number is drawn; `nil`, and also an infinity, leaves a gap.
+- **Sandbox:** Blood's own `lua` package, Lua 5.1, with `math`, `string`, `table` and `bit`, and no `io`, `os`, `debug`, `load*` or `require`. 20,000 steps per candle and 16 MiB of memory.
+- **Fresh every time:** each run starts a new VM, so the same candles always give the same line, bit for bit.
+- **When it runs:** only when the set of closed candles changes: another chart, older candles, a candle closing, the next candle in a replay. Price changes in the open candle don't run it.
+- **No looking ahead in a replay:** it only sees the candles shown, like the built-in indicators.
+- **Mistakes** show in red in the header as `Lua: ...`: a syntax or runtime error, a missing `bar`, a wrong return type, or a candle that takes too many steps. The window doesn't freeze.
+- **Not counted** in the 8 indicators.
+- **Not yet:** more than one script, a pane of its own, reloading the file without a restart, saving it in layouts, and the value under the cursor.
+- **Storage:** none. The file is read once at start, at most 64 KiB.
+
+| Check | Result |
+|---|---|
+| `sma20.lua` on 1,200 sample candles against a separate Python average | 981 values, worst difference 5 parts in 10^16. The first 200 candles are outside the window and the next 19 are gaps. |
+| SMA 20 in Lua against the built-in SMA 20, 300 candles | Same to 1 part in a trillion. |
+| Two histories that differ only after candle 300, replayed | The Lua lines are identical up to that point, and differ after it. |
+| `sma20.lua` over 1,200 candles through `luavalues.exe` | 0.04 s including start-up. A script that spends about 15,000 steps on every candle: 0.14 s. |
+| `while true do end` | Stopped on the first candle, 0.04 s. |
+| Clicking the menu row through the real view in a headless window | The line is added and drawn in its own colour. |
+| Tests | 102 of 102 pass. |
+
+To repeat the check: `blood build charts.luavalues.main -o luavalues.exe`, then `./luavalues.exe SCRIPT.lua CANDLES.csv`.
 
 ## Setup on this PC
 
