@@ -406,6 +406,19 @@ function bar(o, h, l, c, v, t)
 end
 "#
 
+/// The same script with a longer window and its own name.
+const LUA_SMA9: str = r#"
+name = "SMA 9"
+local closes = {}
+function bar(o, h, l, c, v, t)
+  closes[#closes + 1] = c
+  if #closes < 9 then return nil end
+  local sum = 0
+  for i = #closes - 8, #closes do sum = sum + closes[i] end
+  return sum / 9
+end
+"#
+
 fn with_lua(mut s: State, source: str) { s.use_lua(std.bytes.of_str(source)) }
 
 /// The Lua line's values, or none.
@@ -489,4 +502,95 @@ test "a Lua line in a replay can't see ahead" {
     let _ = a.on(.NextBar)
     let _ = b.on(.NextBar)
     assert a.bars.len() == 301 && !same_line(lua_at(a), lua_at(b))
+}
+
+/// A chart of moving prices with the Lua line shown.
+fn lua_shown(source: str) -> State {
+    let s = State { symbol: "BTCUSDT", w: 1174.0, h: 600.0 }
+    s.take(waves(300, 300, 0))
+    with_lua(mut s, source)
+    let _ = s.on(.ToggleLua)
+    s
+}
+
+test "a shown Lua line is worked out again when its file changes" {
+    let s = lua_shown(LUA_SMA)
+    let runs = s.lua_runs
+    let old = lua_at(s)
+    assert s.reload_lua(std.bytes.of_str(LUA_SMA9), "")
+    assert s.lua_runs == runs + 1 && s.lua_on() && s.lua_name == "SMA 9"
+    let src = std.bytes.of_str(LUA_SMA9)
+    let fresh = charts.script.run(src.view_of(), s.bars)?
+    let now = lua_at(s)
+    assert now.len() == 300 && same_line(now, fresh.at) && !same_line(now, old)
+    assert now[7][0].is_nan() && !now[8][0].is_nan()
+}
+
+test "the same Lua script read again changes nothing" {
+    let s = lua_shown(LUA_SMA)
+    let runs = s.lua_runs
+    let old = lua_at(s)
+    assert !s.reload_lua(std.bytes.of_str(LUA_SMA), "")
+    assert s.lua_runs == runs && same_line(lua_at(s), old)
+}
+
+test "a hidden Lua line only takes the new name" {
+    let s = shown(0, 300)
+    with_lua(mut s, LUA_SMA)
+    assert s.reload_lua(std.bytes.of_str(LUA_SMA9), "")
+    assert s.lua_name == "SMA 9" && s.lua is .None && !s.lua_on() && s.lua_runs == 0
+}
+
+test "a broken Lua script read again is explained, and a fixed one brings the line back" {
+    let s = lua_shown(LUA_SMA)
+    assert s.reload_lua(std.bytes.of_str("function bar("), "")
+    assert s.lua is .None && s.lua_on() && s.lua_why.starts_with("syntax")
+    assert s.reload_lua(std.bytes.of_str(LUA_SMA), "")
+    assert s.lua_why.is_empty() && s.lua_name == "SMA 5" && lua_at(s).len() == 300
+}
+
+test "a Lua file that is gone, empty or unreadable keeps the last script" {
+    let s = lua_shown(LUA_SMA)
+    let runs = s.lua_runs
+    assert !s.reload_lua([], "live.lua isn't there")
+    assert !s.reload_lua([], "")
+    assert s.lua_runs == runs && s.lua_name == "SMA 5" && lua_at(s).len() == 300 && s.trouble.is_empty()
+    let bad = "live.lua can't be read, or is bigger than 65536 bytes"
+    assert s.reload_lua([], bad)
+    assert s.trouble == "Lua: $bad" && lua_at(s).len() == 300
+    // Told once: the same trouble doesn't cover a newer one.
+    s.trouble = "Your saved alerts can't be read"
+    assert !s.reload_lua([], bad)
+    assert s.trouble == "Your saved alerts can't be read"
+    // Read fine again, the other trouble stays and nothing is worked out.
+    assert s.reload_lua(std.bytes.of_str(LUA_SMA), "")
+    assert s.trouble == "Your saved alerts can't be read" && s.lua_file_why.is_empty() && s.lua_runs == runs
+    // Its own trouble goes once the file can be read.
+    assert s.reload_lua([], bad)
+    assert s.trouble == "Lua: $bad"
+    assert s.reload_lua(std.bytes.of_str(LUA_SMA), "")
+    assert s.trouble.is_empty() && s.lua_runs == runs
+    assert !s.reload_lua(std.bytes.of_str(LUA_SMA), "")
+}
+
+test "a Lua script that turns up later can be shown" {
+    let s = shown(0, 300)
+    assert s.lua_source.is_empty()
+    assert !s.reload_lua([], "indicator.lua isn't there")
+    assert s.reload_lua(std.bytes.of_str(LUA_SMA), "")
+    assert s.lua_name == "SMA 5" && !s.lua_on() && s.lua_runs == 0
+    let _ = s.on(.ToggleLua)
+    assert lua_at(s).len() == 300
+}
+
+test "a Lua script read again in a replay can't see ahead" {
+    let s = replaying(waves(400, 300, 5), 250)
+    with_lua(mut s, LUA_SMA)
+    let _ = s.on(.ToggleLua)
+    for _ in 0u64..10 { let _ = s.on(.NextBar) }
+    assert s.reload_lua(std.bytes.of_str(LUA_SMA9), "")
+    let src = std.bytes.of_str(LUA_SMA9)
+    let fresh = charts.script.run(src.view_of(), s.bars)?
+    let at = lua_at(s)
+    assert s.replay.on && s.bars.len() == 261 && at.len() == s.bars.len() && same_line(at, fresh.at)
 }

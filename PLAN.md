@@ -273,8 +273,9 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 - **No looking ahead in a replay:** it only sees the candles shown, like the built-in indicators.
 - **Mistakes** show in red in the header as `Lua: ...`: a syntax or runtime error, a missing `bar`, a wrong return type, or a candle that takes too many steps. The window doesn't freeze.
 - **Not counted** in the 8 indicators.
-- **Not yet:** more than one script, a pane of its own, reloading the file without a restart, saving it in layouts, and the value under the cursor.
-- **Storage:** none. The file is read once at start, at most 64 KiB.
+- **Reloading:** the file is read again every second; a change is used at once, a missing or empty file keeps the last script.
+- **Not yet:** more than one script, a pane of its own, saving it in layouts, and the value under the cursor.
+- **Storage:** none. The file is read at start and then once a second, at most 64 KiB.
 
 | Check | Result |
 |---|---|
@@ -284,7 +285,8 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 | `sma20.lua` over 1,200 candles through `luavalues.exe` | 0.04 s including start-up. A script that spends about 15,000 steps on every candle: 0.14 s. |
 | `while true do end` | Stopped on the first candle, 0.04 s. |
 | Clicking the menu row through the real view in a headless window | The line is added and drawn in its own colour. |
-| Tests | 102 of 102 pass. |
+| Reading the file again: a changed, the same, a broken, a missing, an unreadable and a late script, and one in a replay | The line follows the new script at once and matches a fresh run bit for bit; the same text runs nothing; a missing or empty file keeps the last script; a replay still sees only the candles shown. |
+| Tests | 110 of 110 pass. |
 
 To repeat the check: `blood build charts.luavalues.main -o luavalues.exe`, then `./luavalues.exe SCRIPT.lua CANDLES.csv`.
 

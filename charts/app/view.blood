@@ -423,10 +423,13 @@ fn draw_indicators(s: State, mut v: ui.View<Msg>) {
         let lua_off = v.style(ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(LUA_INK), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
         let lua_on = v.style(ui.Style { bg: .Some(HOVER), radius: 6.0, color: .Some(LUA_INK), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
         v.spacer("before lua", .Fill, .Fixed { pt: 6.0 })
-        v.button_box("lua", "Lua: ${s.lua_name}${if s.lua_on() { "  (shown)" } else { "" }}", .Fill, .Fixed { pt: 30.0 }, if s.lua_on() { lua_on } else { lua_off }, .ToggleLua)
+        v.button_box("lua", lua_label(s), .Fill, .Fixed { pt: 30.0 }, if s.lua_on() { lua_on } else { lua_off }, .ToggleLua)
         if !s.lua_why.is_empty() && s.lua is .None { v.text("lua why", s.lua_why, bad) }
     }
 }
+
+/// The Lua indicator's row in the indicators menu.
+fn lua_label(s: State) -> str { "Lua: ${s.lua_name}${if s.lua_on() { "  (shown)" } else { "" }}" }
 
 fn draw_layouts(s: State, mut v: ui.View<Msg>) {
     let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })

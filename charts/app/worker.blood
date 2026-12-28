@@ -4,6 +4,24 @@ namespace charts
 /// Candles read from disk when a chart opens.
 const OPENING: i64 = 3000
 
+/// Longest Lua indicator read, in bytes.
+const LUA_MOST: u64 = 65_536
+
+/// Reads a Lua indicator, or says why it can't. A file that isn't there gives nothing.
+fn read_lua(path: str, mut why: str) -> Vec<u8> needs { std.sys.Fs } {
+    let there = try { std.sys.Fs.exists(path)? } catch { _ => true }
+    if !there {
+        why = "${path} isn't there"
+        return []
+    }
+    try { std.sys.Fs.read_regular_bounded(path, LUA_MOST)?.view_of().to_vec() } catch {
+        _ => {
+            why = "${path} can't be read, or is bigger than $LUA_MOST bytes"
+            []
+        }
+    }
+}
+
 pub enum Ask {
     Open { tag: u64, symbol: str, tf: charts.core.Timeframe }
     Older { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64 }
@@ -11,6 +29,8 @@ pub enum Ask {
     Symbols
     Set { name: str, value: str }
     Book(str)
+    /// The Lua indicator at this path, read again to see whether it changed.
+    ReadLua(str)
 }
 
 pub enum Answer {
@@ -21,6 +41,8 @@ pub enum Answer {
     /// The order book, or why there is none.
     Book { symbol: str, text: str, why: str }
     Trouble(str)
+    /// The Lua indicator as `read_lua` gives it: its text, or why there is none.
+    Lua { source: Vec<u8>, why: str }
 }
 
 fn trouble(out: std.sync.Sink<Answer>, e: sql.Error) {
@@ -40,7 +62,7 @@ fn older(symbol: str, tf: charts.core.Timeframe, before_ms: i64) -> Vec<charts.c
 }
 
 /// Answers requests until `asks` closes. Nothing asked is dropped, so every save reaches the disk.
-pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql.Db, http.Client } {
+pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql.Db, http.Client, std.sys.Fs } {
     loop {
         let next: Option<Ask> = try { .Some(asks.recv()?) } catch { _ => .None }
         let .Some(ask) = move next else { return }
@@ -69,6 +91,11 @@ pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql
                 try { let _ = out.try_send(.Book { symbol: symbol.clone(), text: charts.feed.depth(symbol)?, why: "" }) } catch {
                     charts.feed.FeedError { why } => { let _ = out.try_send(.Book { symbol: symbol.clone(), text: "", why }) }
                 }
+            }
+            .ReadLua(path) => {
+                let why = ""
+                let source = read_lua(path, mut why)
+                let _ = out.try_send(.Lua { source, why })
             }
             .Symbols => {
                 let got: Option<Vec<charts.feed.Symbol>> = try { .Some(charts.feed.symbols()?) } catch { _ => .None }

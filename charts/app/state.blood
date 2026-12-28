@@ -185,7 +185,8 @@ pub struct State {
     /// The time, set by the main loop.
     pub now_ms: i64 = 0
     pub replay: Replay = Replay {}
-    /// The user's Lua indicator, read once at start. Empty when there is none.
+    /// The user's Lua indicator, read at start and again whenever its file changes. Empty when
+    /// there is none.
     pub lua_source: Vec<u8> = []
     /// The name it gives its line.
     pub lua_name: str = ""
@@ -198,6 +199,8 @@ pub struct State {
     pub lua_last_ms: i64 = 0
     /// How many times the script was run, for tests.
     pub lua_runs: u64 = 0
+    /// Why the Lua file couldn't be read last time, so the same trouble is told only once.
+    pub lua_file_why: str = ""
 }
 
 pub fn State.side(s: State) -> f64 { if s.w < SIDE_FROM { 0.0 } else { SIDE } }
@@ -283,6 +286,31 @@ pub fn State.use_lua(mut s: State, move source: Vec<u8>) {
     s.lua_source = move source
     s.lua = .None
     s.lua_why = ""
+}
+
+/// Takes the Lua indicator's file as it was read again: its text, or why it can't be read. A shown
+/// line is worked out again with a changed script and stays shown. A file that isn't there or is
+/// empty keeps the last script, since editors may leave it so for a moment while they save.
+/// Returns whether anything changed.
+pub fn State.reload_lua(mut s: State, move source: Vec<u8>, why: str) -> bool {
+    if !why.is_empty() && !why.ends_with("isn't there") {
+        if why == s.lua_file_why { return false }
+        s.lua_file_why = why.clone()
+        s.trouble = "Lua: $why"
+        return true
+    }
+    if source.is_empty() { return false }
+    let changed = false
+    if !s.lua_file_why.is_empty() || s.trouble.starts_with("Lua: ") {
+        s.lua_file_why = ""
+        if s.trouble.starts_with("Lua: ") { s.trouble = "" }
+        changed = true
+    }
+    if std.bytes.cmp(source.view_of(), s.lua_source.view_of()) == .Equal { return changed }
+    s.lua_name = charts.script.name(source.view_of())
+    s.lua_source = move source
+    s.relua(true)
+    true
 }
 
 /// Shows the Lua indicator, or stops showing it.

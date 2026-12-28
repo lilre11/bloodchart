@@ -90,3 +90,36 @@ test "the Lua line is added from the indicators menu through the real view" {
     for st in chart_strokes(s, sc, panes(s)) { if st.ink == LUA_INK { drawn += 1 } }
     assert drawn > 0
 }
+
+test "a Lua file read again shows its name in the open menu through the real view" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let menu = w.rect_of(ui.key("root").child("main").child("head").child("indicators")) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.menu == .Indicators
+    let row_key = ui.key("root").child("menu").child("panel").child("lua")
+    // No script yet, so no row; it turns up once a file is read.
+    assert w.rect_of(row_key) is .None
+    assert s.reload_lua(std.bytes.of_str("name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end"), "")
+    // The main loop redraws whatever `reload_lua` changed.
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    let row = w.rect_of(row_key) ?? fail std.Malformed { at: 0 }
+    assert lua_label(s) == "Lua: Mid"
+    w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert lua_label(s) == "Lua: Mid  (shown)"
+    // Saved again with another name and formula: the shown row and line follow.
+    assert s.reload_lua(std.bytes.of_str("name = \"Low\" function bar(o, h, l, c) return l end"), "")
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.menu == .Indicators && w.rect_of(row_key) is .Some(_) && lua_label(s) == "Lua: Low  (shown)"
+    let line = s.lua ?? fail std.Malformed { at: 0 }
+    assert line.name == "Low" && line.at[299][0] == 0.5
+}
