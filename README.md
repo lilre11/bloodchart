@@ -6,6 +6,12 @@ A native Windows app for live charts of crypto, stocks, ETFs, commodities and a 
 
 **Early and experimental.** Blood is pre-alpha, and its Windows support is experimental. Don't rely on this app for trading decisions; nothing here is financial advice.
 
+## Download
+
+Get `bloodcharts-windows-x86_64.exe` from the [latest release](https://github.com/lilre11/bloodchart/releases/latest) and open it. There is nothing to install. It needs 64-bit Windows 10 or 11.
+
+The file isn't signed, so Windows may warn that it doesn't know the publisher. To open it anyway, choose **More info**, then **Run anyway**. `SHA256SUMS.txt` in the release has its checksum.
+
 ## What it does
 
 - **Charts:** live candles from 1 minute to 1 week, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk.
@@ -15,7 +21,7 @@ A native Windows app for live charts of crypto, stocks, ETFs, commodities and a 
 - **Watchlist and price alerts.** Alerts only go off while the app is open, but it catches up on the minutes it missed.
 - **Paper trading** with 10,000 pretend USDT: market, limit and stop orders, with fees.
 - **Bar replay** with a practice account.
-- **CSV files:** open one with `charts.exe FILE.csv`.
+- **CSV files:** drag one onto the program, or run `charts.exe FILE.csv`.
 
 ## Stocks, ETFs, gold and currencies
 
@@ -40,6 +46,8 @@ blood test
 blood build charts.main -o charts.exe
 ./charts.exe
 ```
+
+`bash release.sh` builds the download into `dist/`.
 
 Your candles and settings are kept in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file.
 
@@ -69,4 +77,4 @@ end
 
 ## Licence
 
-[MIT](LICENSE). Not affiliated with Binance or TradingView. Binance's data comes under Binance's own terms.
+[MIT](LICENSE). The download also contains parts of Blood; their licences are in `THIRD-PARTY-LICENSES.txt` in each release. Not affiliated with Binance or TradingView. Binance's data comes under Binance's own terms.

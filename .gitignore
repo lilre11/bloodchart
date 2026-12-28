@@ -6,3 +6,4 @@
 !docs/*.png
 *.db*
 /soak/
+/dist/
