@@ -1,4 +1,5 @@
-# Runs a program on its own invisible desktop, drives its window, closes it. Same steps as drive.ps1.
+# Runs a program on its own invisible desktop, drives its window, closes it. Steps, separated by `;`:
+# wait MS, move X Y, click X Y, text WORD, vk KEYCODE, shot FILE.png. Places are in points inside the window.
 param([string]$Exe, [string]$Arguments, [string]$Steps)
 Add-Type -ReferencedAssemblies System.Drawing @"
 using System; using System.Text; using System.Threading; using System.Drawing; using System.Runtime.InteropServices;

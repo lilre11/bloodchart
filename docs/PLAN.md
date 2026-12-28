@@ -10,7 +10,7 @@ A native Windows desktop charting app for one person: fast candlestick charts, l
 
 ### Assumptions
 
-- It is for personal use on this PC, not a product to sell. Selling it would change the data licensing and rule out Blood's TLS for now.
+- It is for personal use, not a product to sell. Selling it would change the data licensing and rule out Blood's TLS for now.
 - Being written in Blood is a requirement. If it weren't, a web app with TradingView's open-source Lightweight Charts would be the quicker and safer route.
 
 ## What Blood gives us today
@@ -30,7 +30,7 @@ A native Windows desktop charting app for one person: fast candlestick charts, l
 
 ## Market data
 
-TLS 1.3 support was tested from this PC on 27 December 2026.
+TLS 1.3 support was tested on 27 December 2026.
 
 | Source | TLS 1.3 | Use |
 |---|---|---|
@@ -147,7 +147,7 @@ The seven indicators, separate panes, trendline, horizontal line and Fibonacci d
 
 ## Phase 0 result (27 December 2026)
 
-Code: `phase0/`. Measured on this PC with Blood 0.0.25 and LLVM 23.1.7.
+The code was a throwaway prototype and has been removed; the Git history still has it. Measured on the author's PC with Blood 0.0.25 and LLVM 23.1.7.
 
 | Check | Result |
 |---|---|
@@ -158,7 +158,7 @@ Code: `phase0/`. Measured on this PC with Blood 0.0.25 and LLVM 23.1.7.
 | Window updates with no input | Works. |
 | Screens at 100% and 125% scaling | Works, including moving between them. |
 | Stream for 30 minutes | Works: 806 updates on one connection, no drops. |
-| Panning and zooming with a real mouse | Smooth, tried by you. |
+| Panning and zooming with a real mouse | Smooth, tried by hand. |
 
 What we learned:
 
@@ -168,7 +168,7 @@ What we learned:
 
 ## Phase 1 result (27 December 2026)
 
-Code: `charts/`. Live updates and reconnecting came over from phase 0, so part of phase 2 is already in.
+Code: `app/` and `pkg/`. Live updates and reconnecting came over from phase 0, so part of phase 2 is already in.
 
 | Check | Result |
 |---|---|
@@ -193,7 +193,7 @@ Added: a watchlist, price alerts, and `record.exe`, which saves live candles wit
 | Alerts crossed while the app was closed | 2 of 2 went off with the right minute. 2 just out of reach kept waiting. |
 | Connection refused for 3 minutes, then silent for 3 minutes | Noticed and reconnected both times. All 1,012 saved candles match Binance, and the alert stream missed no minute. |
 | Tests | 47 of 47 pass. |
-| 24 hours, BTCUSDT and the very quiet RKLBBUSDT | **Not passed yet.** The first run, from 18:57 UTC on 27 December, stopped after 3 hours; its 1,183 saved candles a pair all match Binance. The second started at 17:50 UTC on 28 December. The result goes to `charts/soak/result.txt`. |
+| 24 hours, BTCUSDT and the very quiet RKLBBUSDT | **Not passed yet.** The first run, from 18:57 UTC on 27 December, stopped after 3 hours; its 1,183 saved candles a pair all match Binance. The second started at 17:50 UTC on 28 December. Its result will be added here. |
 
 Compare any recording with Binance: `python tools/compare.py FILE`. The app or recorder using that file must be closed first.
 
@@ -264,7 +264,7 @@ The **Paper** tab on the right holds 10,000 pretend USDT. It buys and sells with
 
 ## Phase 4: Lua indicators (28 December 2026)
 
-Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candles. `name = "..."` names the line. Put the file next to `charts.db` (`%LOCALAPPDATA%\BloodCharts\`) under any name that ends in `.lua`, or open the app with `charts.exe --lua FILE.lua`, once for each file. Every script gets a row, **Lua: name**, at the bottom of the Indicators menu. Examples are in `charts/examples/`.
+Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candles. `name = "..."` names the line. Put the file next to `charts.db` (`%LOCALAPPDATA%\BloodCharts\`) under any name that ends in `.lua`, or open the app with `charts.exe --lua FILE.lua`, once for each file. Every script gets a row, **Lua: name**, at the bottom of the Indicators menu. Examples are in `examples/`.
 
 - **Calls:** once for each closed candle, oldest first, over the newest 1,000. `t` is the open time in Unix seconds, UTC. A number is drawn; `nil`, and also an infinity, leaves a gap.
 - **Sandbox:** Blood's own `lua` package, Lua 5.1, with `math`, `string`, `table` and `bit`, and no `io`, `os`, `debug`, `load*` or `require`. 20,000 steps per candle and 16 MiB of memory.
@@ -297,6 +297,6 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 
 To repeat the check: `blood build charts.luavalues.main -o luavalues.exe`, then `./luavalues.exe SCRIPT.lua CANDLES.csv`.
 
-## Setup on this PC
+## Setup
 
-LLVM is in `C:\Users\EmreY\tools\llvm-23.1.7` and Blood in `C:\Users\EmreY\tools\blood-0.0.25`. Neither is on the system `PATH`. In Git Bash, `. ./env.sh` sets both up for that window. Then, in `charts/`: `blood test`, and `blood build charts.main -o charts.exe`.
+See the [README](../README.md#build-it).

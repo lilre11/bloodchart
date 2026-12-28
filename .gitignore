@@ -3,4 +3,6 @@
 *.pdb
 *.lib
 *.png
+!docs/*.png
 *.db*
+/soak/
