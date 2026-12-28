@@ -1,0 +1,6 @@
+/// SMA, EMA, Bollinger Bands, VWAP, RSI, MACD and ATR. Pure.
+Package {
+    name: "charts.indicators"
+    caps: []
+    deps: [Dep { name: "charts.core", caps: [] }]
+}

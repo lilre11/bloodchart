@@ -1,0 +1,232 @@
+/// Each value depends on the candles up to its own. Values that can't be known yet are NaN.
+namespace charts.indicators
+
+const DAY_MS: i64 = 86_400_000
+/// Longest length allowed.
+pub const LONGEST: u64 = 500
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Kind { Sma, Ema, Bollinger, Vwap, Rsi, Macd, Atr }
+
+pub const KINDS: [Kind; 7] = [.Sma, .Ema, .Bollinger, .Vwap, .Rsi, .Macd, .Atr]
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Sma => "SMA"
+        .Ema => "EMA"
+        .Bollinger => "Bollinger Bands"
+        .Vwap => "VWAP"
+        .Rsi => "RSI"
+        .Macd => "MACD"
+        .Atr => "ATR"
+    }
+}
+
+/// Whether it is drawn over the candles, in prices, rather than in a pane of its own.
+pub fn Kind.over_price(k: Kind) -> bool {
+    match k {
+        .Sma | .Ema | .Bollinger | .Vwap => true
+        .Rsi | .Macd | .Atr => false
+    }
+}
+
+/// An indicator and its settings. `a` is the length; MACD uses `a`, `b` and `c` for its fast, slow
+/// and signal lengths. `width` is how many deviations wide Bollinger Bands are.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Spec {
+    pub kind: Kind
+    pub a: u64 = 0
+    pub b: u64 = 0
+    pub c: u64 = 0
+    pub width: f64 = 0.0
+}
+
+/// The usual settings.
+pub fn usual(kind: Kind) -> Spec {
+    match kind {
+        .Sma | .Ema => Spec { kind, a: 20 }
+        .Bollinger => Spec { kind, a: 20, width: 2.0 }
+        .Vwap => Spec { kind }
+        .Rsi | .Atr => Spec { kind, a: 14 }
+        .Macd => Spec { kind, a: 12, b: 26, c: 9 }
+    }
+}
+
+/// The settings as people write them: "20", "20 2" or "12 26 9".
+pub fn Spec.text(s: Spec) -> str {
+    match s.kind {
+        .Vwap => ""
+        .Macd => "${s.a} ${s.b} ${s.c}"
+        .Bollinger => {
+            let out = "${s.a} "
+            std.text.push_f64_trimmed(mut out, s.width, 2)
+            out
+        }
+        _ => "${s.a}"
+    }
+}
+
+fn length(text: str) -> Option<u64> {
+    let n = std.num.parse_u64(text) ?? 0
+    if n >= 1 && n <= LONGEST { .Some(n) } else { .None }
+}
+
+/// Reads settings written like `Spec.text` writes them, or `None` if they make no sense.
+pub fn parse(kind: Kind, text: str) -> Option<Spec> {
+    let parts: Vec<str> = []
+    for p in text.replace(",", " ").split(" ") { if !p.is_empty() { parts.push(p.clone()) } }
+    match kind {
+        .Vwap => if parts.is_empty() { .Some(usual(kind)) } else { .None }
+        .Macd => {
+            if parts.len() != 3 { return .None }
+            let a = length(parts[0])?
+            let b = length(parts[1])?
+            let c = length(parts[2])?
+            if a < b { .Some(Spec { kind, a, b, c }) } else { .None }
+        }
+        .Bollinger => {
+            if parts.len() != 2 { return .None }
+            let a = length(parts[0])?
+            let width = std.num.parse_f64(parts[1]) ?? 0.0
+            if width >= 0.1 && width <= 10.0 { .Some(Spec { kind, a, width }) } else { .None }
+        }
+        _ => {
+            if parts.len() != 1 { return .None }
+            .Some(Spec { kind, a: length(parts[0])? })
+        }
+    }
+}
+
+/// An average that remembers only its last value. It starts as the plain mean of its first `n`.
+@derive(Copy, Show)
+struct Smooth { n: u64, weight: f64, seen: u64 = 0, sum: f64 = 0.0, value: f64 = std.f64.NAN }
+
+/// The usual exponential average: weight 2 / (n + 1).
+fn ema(n: u64) -> Smooth { Smooth { n, weight: 2.0 / (n.to_f64() + 1.0) } }
+
+/// Wilder's average, used by RSI and ATR: weight 1 / n.
+fn wilder(n: u64) -> Smooth { Smooth { n, weight: 1.0 / n.to_f64() } }
+
+fn Smooth.push(mut s: Smooth, x: f64) -> f64 {
+    if s.seen < s.n {
+        s.seen += 1
+        s.sum += x
+        if s.seen == s.n { s.value = s.sum / s.n.to_f64() }
+    } else { s.value += (x - s.value) * s.weight }
+    s.value
+}
+
+/// What an indicator carries from one candle to the next.
+@derive(Copy, Show)
+struct Carry { x: Smooth, y: Smooth, z: Smooth, money: f64 = 0.0, volume: f64 = 0.0, day_known: bool = false }
+
+fn start(s: Spec) -> Carry {
+    match s.kind {
+        .Rsi => Carry { x: wilder(s.a), y: wilder(s.a), z: ema(1) }
+        .Atr => Carry { x: wilder(s.a), y: ema(1), z: ema(1) }
+        .Macd => Carry { x: ema(s.a), y: ema(s.b), z: ema(s.c) }
+        _ => Carry { x: ema(std.num.max<u64>(s.a, 1)), y: ema(1), z: ema(1) }
+    }
+}
+
+/// The mean of the last `n` closes up to candle `i`.
+fn mean(bars: [charts.core.Bar], i: u64, n: u64) -> f64 {
+    let sum: f64 = 0.0
+    for b in bars[i + 1 - n..i + 1] { sum += b.close }
+    sum / n.to_f64()
+}
+
+/// The values at candle `i`, given what was carried up to it.
+fn step(s: Spec, mut c: Carry, bars: [charts.core.Bar], i: u64) -> [f64; 3] {
+    let none = std.f64.NAN
+    let b = bars[i]
+    match s.kind {
+        // Averaged afresh each time: a running sum would drift, and spoil the deviation.
+        .Sma => if i + 1 < s.a { [none, none, none] } else { [mean(bars, i, s.a), none, none] }
+        .Bollinger => {
+            if i + 1 < s.a { return [none, none, none] }
+            let mid = mean(bars, i, s.a)
+            let sum: f64 = 0.0
+            for x in bars[i + 1 - s.a..i + 1] { sum += (x.close - mid) * (x.close - mid) }
+            let off = (sum / s.a.to_f64()).sqrt() * s.width
+            [mid, mid + off, mid - off]
+        }
+        .Ema => [c.x.push(b.close), none, none]
+        .Vwap => {
+            let new_day = if i == 0 { b.open_ms % DAY_MS == 0 } else { b.open_ms / DAY_MS != bars[i - 1].open_ms / DAY_MS }
+            if new_day {
+                c.money = 0.0
+                c.volume = 0.0
+                c.day_known = true
+            }
+            c.money += (b.high + b.low + b.close) / 3.0 * b.volume
+            c.volume += b.volume
+            // The first day may be cut off, and its average would be wrong.
+            [if c.day_known && c.volume > 0.0 { c.money / c.volume } else { none }, none, none]
+        }
+        .Rsi => {
+            if i == 0 { return [none, none, none] }
+            let move_ = b.close - bars[i - 1].close
+            let up = c.x.push(std.num.max<f64>(move_, 0.0))
+            let down = c.y.push(std.num.max<f64>(-move_, 0.0))
+            let all = up + down
+            [if all.is_nan() { none } else if all == 0.0 { 50.0 } else { up / all * 100.0 }, none, none]
+        }
+        .Macd => {
+            let fast = c.x.push(b.close)
+            let slow = c.y.push(b.close)
+            let line = fast - slow
+            if line.is_nan() { return [none, none, none] }
+            let signal = c.z.push(line)
+            [line, signal, line - signal]
+        }
+        .Atr => {
+            let range = b.high - b.low
+            if i > 0 {
+                let before = bars[i - 1].close
+                range = std.num.max<f64>(range, std.num.max<f64>((b.high - before).abs(), (b.low - before).abs()))
+            }
+            [c.x.push(range), none, none]
+        }
+    }
+}
+
+/// An indicator worked out for a run of candles. `at[i]` belongs to candle `i`: Bollinger Bands hold
+/// middle, upper and lower; MACD holds line, signal and histogram; the rest use only the first.
+pub struct Series {
+    pub spec: Spec
+    pub at: Vec<[f64; 3]>
+    /// Carried up to, but not including, the last candle, which can still change.
+    priv before: Carry
+}
+
+pub fn Series.new(spec: Spec, bars: [charts.core.Bar]) -> Series {
+    let s = Series { spec, at: Vec.with_capacity<[f64; 3]>(bars.len), before: start(spec) }
+    for i in 0..bars.len { s.add(bars, i) }
+    s
+}
+
+fn Series.add(mut s: Series, bars: [charts.core.Bar], i: u64) {
+    if i > 0 { let _ = step(s.spec, mut s.before, bars, i - 1) }
+    let c = s.before
+    s.at.push(step(s.spec, mut c, bars, i))
+}
+
+/// Follows a change to the last candle, or one candle added after it. Costs the same however many
+/// candles there are.
+pub fn Series.tick(mut s: Series, bars: [charts.core.Bar]) {
+    let n = s.at.len()
+    if bars.len == n + 1 { s.add(bars, n) }
+    else if bars.len == n && n > 0 {
+        let c = s.before
+        s.at[n - 1] = step(s.spec, mut c, bars, n - 1)
+    }
+}
+
+/// How many of the three values it uses.
+pub fn Kind.lines(k: Kind) -> u64 {
+    match k {
+        .Bollinger | .Macd => 3
+        _ => 1
+    }
+}

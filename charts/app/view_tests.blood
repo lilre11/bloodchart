@@ -1,0 +1,67 @@
+namespace charts
+
+fn paint(s: State, mut v: ui.View<Msg>) { draw(ui.app.MAIN, s, mut v) }
+fn react(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let _ = s.on(move m)
+    cmds
+}
+
+/// The x of a place in the plot, as the window counts it.
+fn over(x: f32) -> f32 { TOOLS.to_f32() + x }
+
+test "hovering, drawing and typing reach the chart through the real view" {
+    let s = shown(0, 300)
+    for kind in charts.indicators.KINDS { let _ = s.on(.AddIndicator(kind)) }
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    // Over the price chart, where indicator lines cover everything, and over a pane.
+    for y in [100.0f32, 500.0] {
+        w.input_with(mut s, ui.Input.Move { x: over(400.0), y }, paint, react)
+        let _ = w.step_with(s, mut sh, text, paint)
+        assert s.at == .Some((400.0, y - HEADER))
+    }
+    // A trendline follows the mouse after its first click.
+    w.input_with(mut s, ui.Input.Move { x: 32.0, y: 67.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Down { x: 32.0, y: 67.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: 32.0, y: 67.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.tool == .Some(.Line)
+    w.input_with(mut s, ui.Input.Down { x: over(200.0), y: 90.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: over(200.0), y: 90.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    w.input_with(mut s, ui.Input.Move { x: over(300.0), y: 150.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    let half = making(s) ?? fail std.Malformed { at: 0 }
+    assert half.b.ms > half.a.ms && half.b.price < half.a.price
+    w.input_with(mut s, ui.Input.Down { x: over(300.0), y: 150.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: over(300.0), y: 150.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.drawings.len() == 1 && s.drawings[0].b == half.b && s.picked is .Some(_)
+    w.input_with(mut s, ui.Input.Key { key: .Delete, mods: ui.Mods {} }, paint, react)
+    assert s.drawings.is_empty()
+}
+
+test "a click picks where a replay starts, and keys drive it" {
+    let s = shown(0, 300)
+    s.note = "Live"
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = s.on(.PickReplay)
+    let _ = w.step_with(s, mut sh, text, paint)
+    let want = s.cam.pick(400.0, s.plot_w(), 300) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Move { x: over(400.0), y: 200.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    w.input_with(mut s, ui.Input.Down { x: over(400.0), y: 200.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: over(400.0), y: 200.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.replay.on && s.bars.len() == want + 1
+    w.input_with(mut s, ui.Input.Key { key: .Right, mods: ui.Mods {} }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.bars.len() == want + 2
+    w.input_with(mut s, ui.Input.Key { key: .Space, mods: ui.Mods {} }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.replay.playing
+}

@@ -1,0 +1,9 @@
+/// Public Binance market data: symbols, history and live candles. No keys, no orders.
+Package {
+    name: "charts.feed"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "charts.core", caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

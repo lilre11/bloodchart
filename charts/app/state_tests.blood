@@ -1,0 +1,395 @@
+namespace charts
+
+fn hours(from: i64, to: i64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    for h in from..to { out.push(charts.core.Bar { open_ms: h * 3_600_000, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 1.0 }) }
+    out
+}
+
+fn shown(from: i64, to: i64) -> State {
+    let s = State { symbol: "BTCUSDT", w: 1174.0, h: 600.0 }
+    s.take(hours(from, to))
+    s
+}
+
+test "loading older candles doesn't move the view" {
+    let s = shown(500, 1000)
+    s.cam.right = 200.25
+    let before = s.bars[200].open_ms
+    s.take(hours(100, 500))
+    assert s.bars.len() == 900
+    assert s.bars[s.cam.right.floor().to_u64()].open_ms == before
+    assert (s.cam.right - 600.25).abs() < 0.0001
+}
+
+test "the newest candle stays in view while it is in view" {
+    let s = shown(0, 500)
+    let room = s.cam.right - 500.0
+    s.take(hours(499, 510))
+    assert (s.cam.right - 510.0 - room).abs() < 0.0001
+    s.live(hours(510, 511)[0])
+    assert (s.cam.right - 511.0 - room).abs() < 0.0001
+    s.cam.right = 100.0
+    s.live(hours(511, 512)[0])
+    assert s.cam.right == 100.0 && s.bars.len() == 512
+}
+
+test "candles from long ago are dropped, not joined over a hole" {
+    let s = shown(0, 500)
+    s.take(hours(30_000, 30_100))
+    assert s.bars.len() == 100 && s.older == .Ready
+}
+
+test "older candles are asked for near the left edge only" {
+    let s = shown(0, 1000)
+    assert !s.needs_older()
+    s.cam.right = 150.0
+    assert s.needs_older()
+    s.older = .Asked
+    assert !s.needs_older()
+}
+
+test "search picks with the keyboard and opens the pair" {
+    let s = shown(0, 10)
+    s.symbols = [charts.feed.Symbol { name: "BTCUSDT", turnover: 2.0 }, charts.feed.Symbol { name: "ETHUSDT", turnover: 1.0 }]
+    assert s.on(.OpenFind)
+    let _ = s.on(.Find("usdt"))
+    let _ = s.on(.Step(-1))
+    assert s.pick == 1
+    let _ = s.on(.Choose(1))
+    assert s.want == .Some(("ETHUSDT", charts.core.Timeframe.H1))
+    assert s.find is .None
+}
+
+test "choosing with no match does nothing" {
+    let s = shown(0, 10)
+    let _ = s.on(.OpenFind)
+    let _ = s.on(.Step(1))
+    let _ = s.on(.Choose(0))
+    assert s.want is .None && s.find is .Some(_)
+}
+
+fn at_price(high: f64, close: f64, hour_minute: i64) -> charts.core.Bar {
+    charts.core.Bar { open_ms: hour_minute * 60_000, open: close, high, low: close, close, volume: 1.0 }
+}
+
+test "an alert waits on the side the price is on, then goes off once" {
+    let s = shown(0, 10)
+    let _ = s.on(.AlertText(" 5.5 "))
+    let _ = s.on(.AlertEnter)
+    let _ = s.on(.AlertText("1"))
+    let _ = s.on(.AlertEnter)
+    assert s.alerts.len() == 2 && s.alerts[0].above && !s.alerts[1].above
+    assert s.relist && s.resave && s.alert_text == ""
+    s.minute("ETHUSDT", at_price(9.0, 9.0, 1))
+    s.minute("BTCUSDT", at_price(9.0, 2.0, 1))
+    assert s.fired() == 0
+    s.minute("BTCUSDT", at_price(6.0, 2.0, 2))
+    assert s.fired() == 1 && s.alerts[0].fired_ms == 120_000
+    let _ = s.on(.DropAlert(s.alerts[0].id))
+    assert s.alerts.len() == 1 && s.fired() == 0
+}
+
+test "a bad alert price is explained, not added" {
+    let s = shown(0, 10)
+    for text in ["", "abc", "-5", "1,5"] {
+        let _ = s.on(.AlertText(text.clone()))
+        let _ = s.on(.AlertEnter)
+        assert s.alerts.is_empty() && !s.alert_why.is_empty()
+    }
+}
+
+test "minutes start from the alert furthest behind" {
+    let s = shown(0, 10)
+    s.alerts = [
+        charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 1.0, above: true }
+        charts.alerts.Alert { id: 2, symbol: "BTCUSDT", price: 1.0, above: true, from_ms: 600_000 }
+        charts.alerts.Alert { id: 3, symbol: "BTCUSDT", price: 1.0, above: true, from_ms: 300_000 }
+        charts.alerts.Alert { id: 4, symbol: "ETHUSDT", price: 1.0, above: true, from_ms: 60_000, fired_ms: 9 }
+    ]
+    assert s.watch_list().minutes == [charts.feed.Since { symbol: "BTCUSDT", from_ms: 300_000 }]
+}
+
+test "a pair is watched once" {
+    let s = shown(0, 10)
+    let _ = s.on(.Watch)
+    let _ = s.on(.Watch)
+    assert s.watched == ["BTCUSDT"]
+    let _ = s.on(.Unwatch(0))
+    let _ = s.on(.Unwatch(0))
+    assert s.watched.is_empty()
+}
+
+test "indicators follow new candles and older ones" {
+    let s = shown(100, 400)
+    let _ = s.on(.AddIndicator(.Ema))
+    let _ = s.on(.AddIndicator(.Rsi))
+    s.live(hours(400, 401)[0])
+    assert s.series[0].at.len() == 401 - 100 && s.panes() == 1
+    s.take(hours(50, 100))
+    assert s.series[0].at.len() == s.bars.len() && s.series[1].at.len() == s.bars.len()
+    let _ = s.on(.Settings { i: 0, text: "9" })
+    assert s.specs()[0].a == 9
+    // Half-typed settings stay in the box, and the last good ones stay in use.
+    let _ = s.on(.Settings { i: 0, text: "" })
+    assert s.specs()[0].a == 9 && s.settings[0] == ""
+    let _ = s.on(.DropIndicator(0))
+    assert s.specs() == [charts.indicators.usual(.Rsi)] && s.settings.len() == 1
+}
+
+test "panes leave room for the price chart" {
+    let s = shown(0, 300)
+    for _ in 0..12 { let _ = s.on(.AddIndicator(.Atr)) }
+    assert s.panes() == MOST_INDICATORS
+    assert s.plot_h() >= s.area_h() * 0.4
+}
+
+test "a drawing is made with two clicks, dragged and deleted" {
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Line))
+    let _ = s.on(.Grab { x: 200.0, y: 100.0, clicks: 1 })
+    let _ = s.on(.Drop)
+    assert s.drawings.is_empty() && s.first is .Some(_)
+    let _ = s.on(.Grab { x: 400.0, y: 200.0, clicks: 2 })
+    let _ = s.on(.Drop)
+    assert s.drawings.len() == 1 && s.tool is .None && s.resave
+    let was = s.drawings[0].clone()
+    let right = s.cam.right
+    let _ = s.on(.Grab { x: 300.0, y: 150.0, clicks: 1 })
+    let _ = s.on(.Move { x: 300.0 + (10.0 * s.cam.per_bar).to_f32(), y: 150.0 })
+    let _ = s.on(.Drop)
+    let now = s.drawings[0].clone()
+    assert now.a.ms == was.a.ms + 10 * 3_600_000 && now.b.ms == was.b.ms + 10 * 3_600_000
+    assert now.a.price == was.a.price && s.cam.right == right
+    let _ = s.on(.DropDrawing)
+    assert s.drawings.is_empty()
+}
+
+test "drawings on another pair can't be touched" {
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Level))
+    let _ = s.on(.Grab { x: 200.0, y: 100.0, clicks: 1 })
+    let _ = s.on(.Escape)
+    s.drawings[0].symbol = "ETHUSDT"
+    let _ = s.on(.Grab { x: 200.0, y: 100.0, clicks: 1 })
+    assert s.picked is .None && s.held is .Some(_)
+}
+
+test "a layout brings back the pair, timeframe and indicators" {
+    let s = shown(0, 300)
+    let _ = s.on(.AddIndicator(.Macd))
+    let _ = s.on(.SaveLayout)
+    assert s.layouts.is_empty() && !s.layout_why.is_empty()
+    let _ = s.on(.LayoutName(" Swing "))
+    let _ = s.on(.SaveLayout)
+    assert s.layouts.len() == 1 && s.layouts[0].name == "Swing"
+    let _ = s.on(.DropIndicator(0))
+    s.symbol = "ETHUSDT"
+    let _ = s.on(.OpenLayout(0))
+    assert s.specs() == [charts.indicators.usual(.Macd)]
+    assert s.want == .Some(("BTCUSDT", charts.core.Timeframe.H1))
+    // Saving under the same name replaces it.
+    let _ = s.on(.LayoutName("Swing"))
+    let _ = s.on(.SaveLayout)
+    assert s.layouts.len() == 1 && s.layouts[0].symbol == "ETHUSDT"
+    assert std.json.decode<Vec<Layout>>(std.json.encode(s.layouts))? == s.layouts
+}
+
+/// Hours around 1.5 USDT with live prices, and time and money to trade.
+fn trading() -> State {
+    let s = shown(0, 10)
+    s.note = "Live"
+    s.now_ms = 330_000
+    s
+}
+
+const BOOK: str = "{\"bids\":[[\"1.5\",\"100000\"]],\"asks\":[[\"1.6\",\"100000\"]]}"
+
+test "a market order waits for its own pair's order book" {
+    let s = trading()
+    let _ = s.on(.TicketSize("160.16"))
+    let _ = s.on(.Trade(.Buy))
+    assert s.need_book && s.paper.trades.is_empty()
+    s.book("ETHUSDT", BOOK, "")
+    assert s.paper.trades.is_empty() && s.deal is .Some(_)
+    s.book("BTCUSDT", BOOK, "")
+    assert s.paper.trades.len() == 1 && s.paper.held("BTCUSDT") == decimal.Decimal.from_u64(100)
+    assert s.deal is .None && s.ticket.size == "" && s.relist && s.resave
+    // A coin that isn't in the watchlist still needs a price.
+    assert s.watch_list().symbols.contains("BTCUSDT")
+    s.book("BTCUSDT", BOOK, "")
+    assert s.paper.trades.len() == 1
+}
+
+test "a waiting paper order gets its minutes, fills once and says so" {
+    let s = trading()
+    let _ = s.on(.TicketKind(.Limit))
+    let _ = s.on(.TicketSize("50%"))
+    let _ = s.on(.TicketPrice("1.25"))
+    let _ = s.on(.Trade(.Buy))
+    assert s.paper.orders.len() == 1
+    assert s.watch_list().minutes == [charts.feed.Since { symbol: "BTCUSDT", from_ms: 360_000 }]
+    s.minute("BTCUSDT", at_price(9.0, 1.0, 4))
+    s.minute("ETHUSDT", at_price(9.0, 1.0, 7))
+    assert s.fills.is_empty()
+    s.minute("BTCUSDT", at_price(9.0, 1.0, 7))
+    s.minute("BTCUSDT", at_price(9.0, 1.0, 7))
+    assert s.fills.len() == 1 && s.paper.trades.len() == 1 && s.watch_list().minutes.is_empty()
+}
+
+test "a paper order that can't be placed says why" {
+    let s = trading()
+    for size in ["", "abc", "20000"] {
+        let _ = s.on(.TicketKind(.Limit))
+        let _ = s.on(.TicketPrice("1.25"))
+        let _ = s.on(.TicketSize(size.clone()))
+        let _ = s.on(.Trade(.Buy))
+        assert !s.ticket.why.is_empty() && s.paper.orders.is_empty()
+    }
+    let _ = s.on(.TicketKind(.Market))
+    let _ = s.on(.TicketSize("100"))
+    let _ = s.on(.Trade(.Buy))
+    s.book("BTCUSDT", "", "no connection to Binance")
+    assert s.ticket.why == "No order book: no connection to Binance" && s.deal is .None
+    s.note = "Reconnecting: x"
+    let _ = s.on(.Trade(.Buy))
+    assert s.deal is .None
+    s.note = "Live"
+    s.symbol = "ETHBTC"
+    let _ = s.on(.Trade(.Buy))
+    assert s.deal is .None
+}
+
+test "starting over takes two presses" {
+    let s = trading()
+    let _ = s.on(.TicketSize("160.16"))
+    let _ = s.on(.Trade(.Buy))
+    s.book("BTCUSDT", BOOK, "")
+    let _ = s.on(.StartOver)
+    assert s.paper.trades.len() == 1 && s.sure
+    let _ = s.on(.StartOver)
+    assert s.paper == charts.paper.fresh() && !s.sure
+}
+
+/// Hours whose prices rise and fall, the same for the same `seed` until `turn`.
+fn waves(n: i64, turn: i64, seed: i64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    let price: f64 = 100.0
+    for h in 0..n {
+        let x = if h < turn { h * 7919 % 41 } else { (h * 7919 + seed) % 97 }
+        let next = std.num.max<f64>(price + (x.to_f64() - 20.0) / 10.0, 5.0)
+        out.push(charts.core.Bar { open_ms: h * 3_600_000, open: price, high: std.num.max<f64>(price, next) + 0.7, low: std.num.min<f64>(price, next) - 0.7, close: next, volume: 1.0 + x.to_f64() })
+        price = next
+    }
+    out
+}
+
+/// A chart of these candles, replaying from candle `i`.
+fn replaying(bars: [charts.core.Bar], i: u64) -> State {
+    let s = State { symbol: "BTCUSDT", w: 1174.0, h: 600.0, note: "Live" }
+    for kind in charts.indicators.KINDS { let _ = s.on(.AddIndicator(kind)) }
+    s.take(bars)
+    s.start_replay(i)
+    s
+}
+
+test "a replay can't see ahead" {
+    // Two histories that only differ after candle 300.
+    let a = replaying(waves(400, 300, 5), 250)
+    let b = replaying(waves(400, 300, 60), 250)
+    for _ in 251u64..300 {
+        assert a.bars == b.bars && a.bars.len() < 300
+        for k in 0..a.series.len() {
+            let fresh = charts.indicators.Series.new(a.series[k].spec, a.bars)
+            for i in 0..a.bars.len() {
+                for line in 0..3u64 {
+                    let (x, y, z) = (a.series[k].at[i][line], b.series[k].at[i][line], fresh.at[i][line])
+                    assert (x == y && x == z) || (x.is_nan() && y.is_nan() && z.is_nan())
+                }
+            }
+        }
+        let (p, q) = (a.scale() ?? fail std.Malformed { at: 0 }, b.scale() ?? fail std.Malformed { at: 0 })
+        assert p.top == q.top && p.bottom == q.bottom
+        let _ = a.on(.NextBar)
+        let _ = b.on(.NextBar)
+    }
+}
+
+test "a replay ends on the candles it began with" {
+    let bars = waves(120, 120, 0)
+    let s = replaying(bars, 100)
+    for _ in 0..50u64 { let _ = s.on(.NextBar) }
+    assert s.bars == bars && s.replay.why == "No more candles"
+    let _ = s.on(.PlayPause)
+    assert !s.replay.playing
+}
+
+test "the present carries on behind a replay" {
+    let s = replaying(waves(120, 120, 0), 60)
+    let _ = s.on(.TicketSize("1000"))
+    let _ = s.on(.Trade(.Buy))
+    assert s.replay.account.trades.len() == 1 && s.paper == charts.paper.fresh() && !s.need_book
+    s.live(hours(500, 501)[0])
+    s.take(hours(118, 130))
+    assert s.bars.len() == 61 && s.replay.all.len() == 120
+    // Real alerts and paper orders still get their minutes.
+    s.alerts.push(charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 5.0, above: true, from_ms: 60_000 })
+    s.paper.place("BTCUSDT", .Buy, .Limit, .Money(decimal.Decimal.from_u64(100)), decimal.Decimal.from_u64(2), decimal.Decimal.from_u64(3), 0)?
+    s.minute("BTCUSDT", at_price(9.0, 1.0, 5))
+    assert s.fired() == 1 && s.paper.trades.len() == 1 && s.replay.account.trades.len() == 1
+    // Another chart can't be opened by accident.
+    let _ = s.on(.Frame(.M5))
+    assert s.want is .None && s.replay.on && !s.replay.why.is_empty()
+    let _ = s.on(.LeaveReplay)
+    assert !s.replay.on && s.want == .Some(("BTCUSDT", charts.core.Timeframe.H1)) && s.paper.trades.len() == 1
+}
+
+test "older candles join a replay on the left" {
+    let bars = waves(300, 300, 0)
+    let s = replaying(bars[200..300], 40)
+    let right = s.cam.right
+    s.take(bars[0..200])
+    assert s.bars == bars[0..241] && s.replay.all == bars && (s.cam.right - right - 200.0).abs() < 0.0001
+    let _ = s.on(.NextBar)
+    assert s.bars == bars[0..242]
+}
+
+test "practice orders see the whole next candle and nothing before it" {
+    let bars = waves(120, 120, 0)
+    let s = replaying(bars, 60)
+    let last = bars[60].close
+    let _ = s.on(.TicketSize("1000"))
+    let _ = s.on(.Trade(.Buy))
+    // The market order got the closing price.
+    let t = s.replay.account.trades[0].clone()
+    assert (charts.paper.each(t.money, t.amount).to_f64() - last).abs() < 0.0001 && t.ms == 61 * 3_600_000
+    // A target just under the next candle's high fills in that candle.
+    let _ = s.on(.TicketKind(.Limit))
+    let _ = s.on(.TicketSize("100%"))
+    let _ = s.on(.TicketPrice("${charts.paper.exact(std.num.max<f64>(bars[61].high - 0.01, last + 0.01))}"))
+    let _ = s.on(.Trade(.Sell))
+    assert s.ticket.why == "" && s.replay.account.orders.len() == 1
+    let _ = s.on(.NextBar)
+    assert s.replay.account.trades.len() == 2 && s.replay.account.holdings.is_empty() && s.fills.len() == 1
+    let _ = s.on(.StartOver)
+    let _ = s.on(.StartOver)
+    assert s.replay.account == charts.paper.fresh()
+}
+
+test "playing keeps its speed" {
+    let s = replaying(waves(120, 120, 0), 20)
+    s.now_ms = 1_000_000
+    let _ = s.on(.Speed(10))
+    let _ = s.on(.PlayPause)
+    let before = s.bars.len()
+    for _ in 0..200u64 {
+        s.now_ms += 16
+        let _ = s.play()
+    }
+    // 3.2 seconds, checked every 16 ms.
+    let shown = s.bars.len() - before
+    assert shown >= 27 && shown <= 33
+    let _ = s.on(.PlayPause)
+    s.now_ms += 5000
+    assert !s.play()
+}

@@ -1,0 +1,109 @@
+namespace charts.core
+
+/// One candle. `open_ms` is its UTC open time. `closed` is false while it can still change.
+@derive(Copy, Eq, Show)
+pub struct Bar {
+    pub open_ms: i64
+    pub open: f64
+    pub high: f64
+    pub low: f64
+    pub close: f64
+    pub volume: f64
+    pub closed: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub enum Timeframe { M1, M5, M15, M30, H1, H4, D1, W1 }
+
+pub const TIMEFRAMES: [Timeframe; 8] = [.M1, .M5, .M15, .M30, .H1, .H4, .D1, .W1]
+
+/// The name shown to people, sent to Binance and stored on disk.
+pub fn Timeframe.code(t: Timeframe) -> str {
+    match t {
+        .M1 => "1m"
+        .M5 => "5m"
+        .M15 => "15m"
+        .M30 => "30m"
+        .H1 => "1h"
+        .H4 => "4h"
+        .D1 => "1d"
+        .W1 => "1w"
+    }
+}
+
+pub fn Timeframe.ms(t: Timeframe) -> i64 {
+    match t {
+        .M1 => 60_000
+        .M5 => 300_000
+        .M15 => 900_000
+        .M30 => 1_800_000
+        .H1 => 3_600_000
+        .H4 => 14_400_000
+        .D1 => 86_400_000
+        .W1 => 604_800_000
+    }
+}
+
+pub fn timeframe(code: str) -> Option<Timeframe> {
+    for t in TIMEFRAMES { if t.code() == code { return .Some(t) } }
+    .None
+}
+
+/// Joins two runs of candles, each in time order. `fresh` wins where both have a candle.
+pub fn union(have: [Bar], fresh: [Bar]) -> Vec<Bar> {
+    let out: Vec<Bar> = Vec.with_capacity<Bar>(have.len + fresh.len)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < have.len || j < fresh.len {
+        if j == fresh.len || (i < have.len && have[i].open_ms < fresh[j].open_ms) {
+            out.push(have[i])
+            i += 1
+        } else {
+            if i < have.len && have[i].open_ms == fresh[j].open_ms { i += 1 }
+            out.push(fresh[j])
+            j += 1
+        }
+    }
+    out
+}
+
+/// Whether `later` carries straight on from `earlier`, with no missing candle between them.
+pub fn joins(earlier: [Bar], later: [Bar], step_ms: i64) -> bool {
+    earlier.len > 0 && later.len > 0 && later[0].open_ms <= earlier[earlier.len - 1].open_ms + step_ms
+}
+
+/// The newest candles that have no gap between them.
+pub fn unbroken_tail(bars: [Bar], step_ms: i64) -> [Bar] from { bars } {
+    let from = bars.len
+    while from > 0 && (from == bars.len || bars[from].open_ms - bars[from - 1].open_ms == step_ms) { from -= 1 }
+    bars[from..bars.len]
+}
+
+/// Applies a live candle: it replaces the one it updates or goes on the end. Old ones are ignored.
+/// Returns whether it was added.
+pub fn apply_live(mut bars: Vec<Bar>, b: Bar) -> bool {
+    let n = bars.len()
+    if n > 0 && b.open_ms < bars[n - 1].open_ms { return false }
+    if n > 0 && b.open_ms == bars[n - 1].open_ms {
+        bars[n - 1] = b
+        return false
+    }
+    bars.push(b)
+    true
+}
+
+/// How many decimals these prices use, up to 8.
+pub fn decimals(bars: [Bar]) -> u64 {
+    let d: u64 = 0
+    let unit: f64 = 1.0
+    let from = if bars.len > 200 { bars.len - 200 } else { 0 }
+    for b in bars[from..bars.len] {
+        for p in [b.open, b.high, b.low, b.close] {
+            while d < 8 && ((p * unit).round() - p * unit).abs() > 0.000001 * std.num.max<f64>(p * unit, 1.0) / 1000.0 {
+                d += 1
+                unit *= 10.0
+            }
+        }
+    }
+    d
+}

@@ -1,0 +1,60 @@
+/// `values FILE SYMBOL TIMEFRAME`: prints saved candles with every indicator's values, for
+/// `tools/indicators.py` to check against pandas.
+namespace charts.values
+
+const SPECS: [charts.indicators.Spec; 11] = [
+    charts.indicators.Spec { kind: .Sma, a: 20 }
+    charts.indicators.Spec { kind: .Sma, a: 200 }
+    charts.indicators.Spec { kind: .Ema, a: 20 }
+    charts.indicators.Spec { kind: .Ema, a: 200 }
+    charts.indicators.Spec { kind: .Bollinger, a: 20, width: 2.0 }
+    charts.indicators.Spec { kind: .Vwap }
+    charts.indicators.Spec { kind: .Rsi, a: 14 }
+    charts.indicators.Spec { kind: .Rsi, a: 2 }
+    charts.indicators.Spec { kind: .Macd, a: 12, b: 26, c: 9 }
+    charts.indicators.Spec { kind: .Macd, a: 5, b: 35, c: 5 }
+    charts.indicators.Spec { kind: .Atr, a: 14 }
+]
+
+fn run(symbol: str, tf: charts.core.Timeframe) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let out = ""
+    let bars = charts.store.load(symbol, tf, std.i64.MAX, 1_000_000)?
+    let all: Vec<charts.indicators.Series> = []
+    let head = "open_ms,open,high,low,close,volume"
+    for spec in SPECS {
+        for k in 0..spec.kind.lines() { head.push(",${spec.kind.name()} ${spec.text()}/$k") }
+        // Half in one go, half one candle at a time, as in the app.
+        let s = charts.indicators.Series.new(spec, bars[0..bars.len() / 2])
+        for i in bars.len() / 2..bars.len() { s.tick(bars[0..i + 1]) }
+        all.push(move s)
+    }
+    out.push("$head\n")
+    for i in 0..bars.len() {
+        let b = bars[i]
+        let line = "${b.open_ms},${b.open},${b.high},${b.low},${b.close},${b.volume}"
+        for s in all { for k in 0..s.spec.kind.lines() { line.push(",${s.at[i][k]}") } }
+        out.push("$line\n")
+    }
+    try { std.sys.Stdio.write_out(out)? } catch { _ => {} }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 {
+            std.sys.Stdio.eprintln("usage: values FILE SYMBOL TIMEFRAME")
+            return 2
+        }
+        try {
+            provide { sql.sqlite.Open(args[0], .{}) } { run(args[1], charts.core.timeframe(args[2]) ?? .H1)? }
+            0
+        } catch {
+            e => {
+                let why = ""
+                e.show(mut why)
+                std.sys.Stdio.eprintln("failed: $why")
+                1
+            }
+        }
+    }
+}

@@ -1,0 +1,246 @@
+/// `charts [FILE.csv] [--data FILE]`: the window. `--data` picks where candles are saved.
+namespace charts
+
+fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    // The title shows in the taskbar, so an alert can be noticed from another program.
+    let fired = s.fired()
+    let mark = if fired > 0 { "($fired alert${if fired > 1 { "s" } else { "" }}) " } else { "" }
+    sh.window_with(ui.app.MAIN, if s.file { "$mark${s.symbol} - Blood Charts" } else { "$mark${s.symbol} ${s.tf.code()}${if s.replay.on { " replay" } else { "" }} - Blood Charts" }, ui.app.WindowSpec.standard(1200.0, 720.0))
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.on(move msg) { cmds.focus(find_id()) }
+}
+
+/// Applies everything the feed and the worker sent. Returns whether the picture changed.
+fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>) -> bool {
+    let changed = false
+    while answers.try_recv() is .Ok(a) {
+        changed = true
+        match a {
+            .Stored { tag, bars } => {
+                if tag != s.tag { continue }
+                s.take(bars)
+                let have: Option<i64> = if bars.len() > 0 { .Some(bars[bars.len() - 1].open_ms) } else { .None }
+                let _ = targets.try_send(charts.feed.Target { tag, symbol: s.symbol.clone(), tf: s.tf, have_ms: have })
+            }
+            .Older { tag, bars } => {
+                if tag != s.tag { continue }
+                s.older = if bars.is_empty() { .NoMore } else { .Ready }
+                s.take(bars)
+            }
+            .OlderFailed { tag } => if tag == s.tag { s.older = .Failed }
+            .Symbols(list) => s.symbols = list
+            .Book { symbol, text, why } => s.book(symbol, text, why)
+            .Trouble(why) => s.trouble = why
+        }
+    }
+    while events.try_recv() is .Ok(e) {
+        if e.tag != s.tag { continue }
+        changed = true
+        match e.news {
+            .Page(bars) => {
+                // The stream opens before the first page loads, so a page means it is up.
+                s.note = "Live"
+                s.take(bars)
+                let _ = asks.try_send(.Save { symbol: s.symbol.clone(), tf: s.tf, bars })
+            }
+            .Live(b) => {
+                s.live(b)
+                if b.closed { let _ = asks.try_send(.Save { symbol: s.symbol.clone(), tf: s.tf, bars: [b] }) }
+            }
+            .Down(why) => s.note = "Reconnecting: $why"
+        }
+    }
+    changed
+}
+
+/// Applies new quotes and minutes. Returns whether the picture changed.
+fn drain_watch(mut s: State, prices: std.sync.Channel<charts.feed.WatchNews>) -> bool {
+    let changed = false
+    while prices.try_recv() is .Ok(news) {
+        changed = true
+        match news {
+            .Up => s.watch_down = ""
+            .Quote(q) => s.quote(q)
+            .Minute { symbol, bar } => s.minute(symbol, bar)
+            .Down(why) => s.watch_down = why
+        }
+    }
+    changed
+}
+
+/// Reads saved text, or gives `None` when it is damaged.
+fn read<T: std.Json>(text: str) -> Option<T> {
+    try { .Some(std.json.decode<T>(text)?) } catch { _ => .None }
+}
+
+/// Opens the window and runs until it closes. `opened` turns true once the database works.
+fn run(file: Option<State>, trouble: str, mut opened: bool)
+    needs { sql.Db, http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, ui.WindowHost } fails { sql.Error } {
+    charts.store.prepare()?
+    let symbol = charts.store.setting("symbol")? ?? "BTCUSDT"
+    let tf = charts.core.timeframe(charts.store.setting("timeframe")? ?? "1h") ?? .H1
+    let watched = charts.store.setting("watchlist")? ?? "BTCUSDT,ETHUSDT,SOLUSDT"
+    let alerts = charts.store.setting("alerts")? ?? "[]"
+    let indicators = charts.store.setting("indicators")? ?? "[]"
+    let drawings = charts.store.setting("drawings")? ?? "[]"
+    let layouts = charts.store.setting("layouts")? ?? "[]"
+    let paper = charts.store.setting("paper")? ?? ""
+    opened = true
+    let s = file ?? State { symbol: "" }
+    s.trouble = trouble.clone()
+    if !s.file { s.want = .Some((symbol, tf)) }
+    for name in watched.split(",") { if charts.feed.plain(name) { s.watched.push(name.clone()) } }
+    if charts.alerts.read(alerts) is .Some(list) { s.alerts = list }
+    else { s.trouble = "Your saved alerts can't be read" }
+    if read<Vec<charts.indicators.Spec>>(indicators) is .Some(list) { s.use_indicators(list) }
+    else { s.trouble = "Your saved indicators can't be read" }
+    if read<Vec<charts.chart.Drawing>>(drawings) is .Some(list) { s.drawings = list }
+    else { s.trouble = "Your saved drawings can't be read" }
+    if read<Vec<Layout>>(layouts) is .Some(list) { s.layouts = list }
+    else { s.trouble = "Your saved layouts can't be read" }
+    if !paper.is_empty() {
+        if read<charts.paper.Account>(paper) is .Some(a) { s.paper = a }
+        else { s.trouble = "Your saved paper account can't be read" }
+    }
+    s.relist = true
+    let events: std.sync.Channel<charts.feed.Event> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
+    let targets: std.sync.Channel<charts.feed.Target> = std.sync.Channel.unbounded()
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    let lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
+    let prices: std.sync.Channel<charts.feed.WatchNews> = std.sync.Channel.unbounded()
+    let quotes = prices.sink()
+    let news = events.sink()
+    let replies = answers.sink()
+    scope {
+        let worker = fork { work(asks, replies) }
+        let feed = fork { charts.feed.follow(targets, news) }
+        let watch = fork { charts.feed.watch(lists, quotes) }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        r.set_idle_wait_ms(16)
+        let listed = false
+        while r.next(mut s, shell, draw, update) {
+            s.now_ms = std.sys.Clock.wall().ns / 1_000_000
+            let changed = drain(mut s, events, answers, targets, asks)
+            if drain_watch(mut s, prices) { changed = true }
+            if s.play() { changed = true }
+            if s.relist {
+                s.relist = false
+                let _ = lists.try_send(s.watch_list())
+            }
+            if s.resave {
+                s.resave = false
+                let _ = asks.try_send(.Set { name: "watchlist", value: std.text.join(s.watched, ",") })
+                let _ = asks.try_send(.Set { name: "alerts", value: charts.alerts.write(s.alerts) })
+                let _ = asks.try_send(.Set { name: "indicators", value: std.json.encode(s.specs()) })
+                let _ = asks.try_send(.Set { name: "drawings", value: std.json.encode(s.drawings) })
+                let _ = asks.try_send(.Set { name: "layouts", value: std.json.encode(s.layouts) })
+                let _ = asks.try_send(.Set { name: "paper", value: std.json.encode(s.paper) })
+                changed = true
+            }
+            if r.window(ui.app.MAIN) is .Some(info) {
+                if s.w != info.w.to_f64() || s.h != info.h.to_f64() {
+                    s.w = info.w.to_f64()
+                    s.h = info.h.to_f64()
+                    changed = true
+                }
+            }
+            let asked: Option<(str, charts.core.Timeframe)> = std.mem.replace(mut s.want, .None)
+            if asked is .Some(want) {
+                s.file = false
+                s.open(want.0, want.1)
+                let _ = asks.try_send(.Open { tag: s.tag, symbol: want.0.clone(), tf: want.1 })
+                changed = true
+            }
+            if s.need_book {
+                s.need_book = false
+                if s.deal is .Some(deal) { let _ = asks.try_send(.Book(deal.symbol.clone())) }
+            }
+            if !listed {
+                listed = true
+                let _ = asks.try_send(.Symbols)
+            }
+            if s.needs_older() {
+                s.older = .Asked
+                let _ = asks.try_send(.Older { tag: s.tag, symbol: s.symbol.clone(), tf: s.tf, before_ms: s.bars[0].open_ms })
+            }
+            if changed { r.invalidate_all() }
+        }
+        r.close()
+        // Let the worker finish its saves, then stop the feeds, which never end by themselves.
+        std.sync.Channel.close(asks)
+        std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.cancel(move feed)
+        std.tasks.Task.cancel(move watch)
+    }
+    std.sync.Sink.release(move quotes)
+    std.sync.Channel.release(move prices)
+    std.sync.Channel.release(move lists)
+    std.sync.Sink.release(move news)
+    std.sync.Sink.release(move replies)
+    std.sync.Channel.release(move events)
+    std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move targets)
+    std.sync.Channel.release(move asks)
+}
+
+/// Reads a CSV file into a chart, or says why it can't.
+fn open_file(path: str) -> State needs { std.sys.Fs } fails { charts.core.CsvError } {
+    let data = try { std.sys.Fs.read_regular_bounded(path, 268_435_456)? } catch { _ => fail charts.core.CsvError { line: 0, why: "the file can't be opened" } }
+    let bars = charts.core.parse_csv(data.view_of())?
+    let step: i64 = if bars.len() > 1 { bars[1].open_ms - bars[0].open_ms } else { DAY_MS }
+    for i in 1..bars.len() { step = std.num.min<i64>(step, bars[i].open_ms - bars[i - 1].open_ms) }
+    let s = State { symbol: try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() }, file: true, step_ms: step, note: "${bars.len()} candles from a file" }
+    s.take(bars)
+    s
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, ui.WindowHost } {
+        let args = std.os.args()
+        let data = ""
+        let file: Option<State> = .None
+        let i: u64 = 0
+        while i < args.len() {
+            if args[i] == "--data" && i + 1 < args.len() {
+                i += 1
+                data = args[i].clone()
+            } else {
+                try { file = .Some(open_file(args[i])?) } catch {
+                    charts.core.CsvError { line, why } => {
+                        std.sys.Stdio.eprintln("${args[i]}: ${if line > 0 { "line $line: " } else { "" }}$why")
+                        return 1
+                    }
+                }
+            }
+            i += 1
+        }
+        if data.is_empty() {
+            let dir = "${std.sys.state_dir() ?? "."}\\BloodCharts"
+            try { std.sys.Fs.create_dir(dir)? } catch { _ => {} }
+            data = "$dir\\charts.db"
+        }
+        let opened = false
+        let why = ""
+        try {
+            provide { sql.sqlite.Open(data, .{}) } { run(file, "", mut opened)? }
+        } catch {
+            sql.Error.Busy => why = "another window is using the saved data"
+            e => e.show(mut why)
+        }
+        if opened { return 0 }
+        // Another window holds the file, or it is damaged. Work without it rather than not at all.
+        try {
+            provide { sql.sqlite.Memory } { run(file, "Not saving: $why", mut opened)? }
+            0
+        } catch {
+            e => {
+                e.show(mut why)
+                std.sys.Stdio.eprintln("Can't start: $why")
+                1
+            }
+        }
+    }
+}

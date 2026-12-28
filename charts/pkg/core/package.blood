@@ -1,0 +1,6 @@
+/// Candles, timeframes, merging and CSV. Pure: no host access.
+Package {
+    name: "charts.core"
+    caps: []
+    deps: [Dep { name: "csv", source: .Blood }]
+}

@@ -1,0 +1,46 @@
+namespace charts.store
+
+@derive(sql.Row)
+struct Row { open_ms: i64, open: f64, high: f64, low: f64, close: f64, volume: f64 }
+
+/// Creates or updates the tables. Call once after opening the database.
+pub fn prepare() needs { sql.Db } fails { sql.Error } {
+    let steps: Vec<sql.Migration> = [
+        sql.Migration { version: 1, name: "candles", up: "CREATE TABLE candles(symbol TEXT NOT NULL, timeframe TEXT NOT NULL, open_ms INTEGER NOT NULL, open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL, volume REAL NOT NULL, PRIMARY KEY(symbol, timeframe, open_ms)) WITHOUT ROWID" }
+        sql.Migration { version: 2, name: "settings", up: "CREATE TABLE settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID" }
+    ]
+    let _ = sql.migrate(steps)?
+}
+
+/// Saves the closed candles, replacing any saved before. All or nothing.
+pub fn save(symbol: str, tf: charts.core.Timeframe, bars: [charts.core.Bar]) needs { sql.Db } fails { sql.Error } {
+    let code = tf.code()
+    sql.tx_write(|mut tx: sql.Tx| {
+        for b in bars {
+            if !b.closed { continue }
+            let _ = tx.exec(sql"INSERT OR REPLACE INTO candles(symbol, timeframe, open_ms, open, high, low, close, volume) VALUES($symbol, $code, ${b.open_ms}, ${b.open}, ${b.high}, ${b.low}, ${b.close}, ${b.volume})")?
+        }
+    })?
+}
+
+/// Up to `limit` saved candles that open before `before_ms`, the newest ones, in time order.
+pub fn load(symbol: str, tf: charts.core.Timeframe, before_ms: i64, limit: i64) -> Vec<charts.core.Bar> needs { sql.Db } fails { sql.Error } {
+    let code = tf.code()
+    let rows = sql"SELECT open_ms, open, high, low, close, volume FROM candles WHERE symbol = $symbol AND timeframe = $code AND open_ms < $before_ms ORDER BY open_ms DESC LIMIT $limit".query_as<Row>()?
+    let out: Vec<charts.core.Bar> = Vec.with_capacity<charts.core.Bar>(rows.len())
+    let i = rows.len()
+    while i > 0 {
+        i -= 1
+        let r = rows[i]
+        out.push(charts.core.Bar { open_ms: r.open_ms, open: r.open, high: r.high, low: r.low, close: r.close, volume: r.volume })
+    }
+    out
+}
+
+pub fn setting(name: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT value FROM settings WHERE name = $name".scalar_opt<str>()?
+}
+
+pub fn set_setting(name: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT OR REPLACE INTO settings(name, value) VALUES($name, $value)".exec()?
+}

@@ -1,0 +1,152 @@
+/// `window live|bench|timer SECONDS` (0 seconds: until closed).
+namespace phase0.window
+
+@derive(Copy)
+enum Msg { Zoom { dy: f32, x: f32 }, Grab(f32), Move(f32), Drop, Tick }
+
+struct State {
+    bars: Vec<phase0.Bar>
+    cam: phase0.Camera
+    width: f64 = 0.0
+    held: Option<f32> = .None
+    status: str
+    ticks: u64 = 0
+    timer: bool = false
+}
+
+const HEADER: f32 = 32.0
+
+fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "Blood chart: Phase 0", ui.app.WindowSpec.standard(1000.0, 600.0))
+    if s.timer { sh.every("tick", std.time.millis(100), .Tick) }
+}
+
+fn draw(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+    let size = v.vp()
+    let h = std.num.max<f32>(size.h - HEADER, 1.0)
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(19, 23, 34, 1.0)), color: .Some(ui.Color.srgb(209, 212, 220, 1.0)) })
+    let plot = v.style(ui.Style { clip_children: true })
+    v.col("root", ui.Box { h: .Fill, style: bg }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: HEADER }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.text("status", s.status.clone(), ui.StyleId.none())
+        }
+        v.col("plot", ui.Box { h: .Fixed { pt: h }, style: plot }) { mut v =>
+            let tris: Vec<ui.engine.TriInst> = []
+            phase0.candles(s.bars, s.cam, size.w.to_f64(), h.to_f64(), mut tris)
+            v.tris(tris)
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dy, .. } => .Send(Msg.Zoom { dy, x: e.x })
+                .Down { .. } => .Send(Msg.Grab(e.x))
+                .Move => if s.held is .Some(_) { .Send(Msg.Move(e.x)) } else { .Pass }
+                .Up { .. } | .Cancel => .Send(Msg.Drop)
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Zoom { dy, x } => s.cam.zoom((dy.to_f64() * -0.002).exp(), x.to_f64(), s.width)
+        .Grab(x) => s.held = .Some(x)
+        .Move(x) => {
+            if s.held is .Some(from) {
+                s.cam.right -= (x - from).to_f64() / s.cam.per_bar
+                s.held = .Some(x)
+            }
+        }
+        .Drop => s.held = .None
+        .Tick => s.ticks += 1
+    }
+}
+
+fn ms(ns: u64) -> f64 { ns.to_f64() / 1000000.0 }
+
+/// Applies every waiting feed event. Returns whether anything changed.
+fn drain(ch: std.sync.Channel<phase0.FeedEvent>, mut s: State) -> bool {
+    let changed = false
+    while ch.try_recv() is .Ok(ev) {
+        changed = true
+        match ev {
+            .History(h) => {
+                let follow = s.cam.right >= s.bars.len().to_f64()
+                phase0.splice(mut s.bars, h)
+                if follow { s.cam.right = s.bars.len().to_f64() + 3.0 }
+                s.status = "BTCUSDT 1m: connected"
+            }
+            .Down(why) => s.status = "BTCUSDT 1m: reconnecting ($why)"
+            .Tick(b) => {
+                let n = s.bars.len()
+                phase0.merge(mut s.bars, b)
+                // Follow the newest bar only if it was already in view.
+                if s.bars.len() > n && s.cam.right >= n.to_f64() { s.cam.right += 1.0 }
+                s.ticks += 1
+                s.status = "BTCUSDT 1m  ${b.close}  (${s.ticks} live updates)"
+            }
+        }
+    }
+    changed
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, ui.WindowHost } {
+        let args = std.os.args()
+        let mode = if args.len() > 0 { args[0].clone() } else { "live" }
+        let secs = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 0 }
+        let bench = mode == "bench"
+        let live = mode == "live"
+        let now_ms = std.time.wall_ns() / 1000000
+        let s = State {
+            bars: if live { [] } else { phase0.fake_bars(5000, now_ms - now_ms % 60000) }
+            cam: phase0.Camera { right: if live { 0.0 } else { 5000.0 } }
+            status: if live { "BTCUSDT 1m: connecting" } else { mode.clone() }
+            timer: mode == "timer"
+        }
+        let ch: std.sync.Channel<phase0.FeedEvent> = std.sync.Channel.new(0)
+        let out = ch.sink()
+        let frames: Vec<u64> = []
+        scope {
+            let feed = fork { if live { phase0.run_feed(phase0.stream.URL, out, 0) } }
+            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            defer r.close()
+            r.set_idle_wait_ms(if s.timer { 1000 } else { 16 })
+            let start = std.perf.now_ns()
+            let last = start
+            while r.next(mut s, shell, draw, update) {
+                let now = std.perf.now_ns()
+                if secs > 0 && now - start > secs * 1000000000 { break }
+                if r.window(ui.app.MAIN) is .Some(info) {
+                    if s.width != info.w.to_f64() { std.sys.Stdio.eprintln("window ${info.w} x ${info.h} at scale ${info.scale}") }
+                    s.width = info.w.to_f64()
+                }
+                if bench {
+                    frames.push(now - last)
+                    let t = (now - start).to_f64() / 1000000000.0
+                    s.cam.right = 3000.0 + (t * 1.5).sin() * 1900.0
+                    s.cam.per_bar = 6.0 + (t * 0.9).sin() * 5.8
+                    r.invalidate_all()
+                    // The next frame is already due, so don't wait for input first.
+                    r.wake_now()
+                } else if drain(ch, mut s) {
+                    r.invalidate_all()
+                }
+                last = now
+            }
+            std.tasks.Task.cancel(move feed)
+        }
+        std.sync.Sink.release(move out)
+        std.sync.Channel.release(move ch)
+        if bench && frames.len() > 10 {
+            frames.sort()
+            let n = frames.len()
+            let late: u64 = 0
+            for f in frames { if f > 16700000 { late += 1 } }
+            std.sys.Stdio.eprintln("frames=$n median=${ms(frames[n / 2])} p99=${ms(frames[n * 99 / 100])} second worst=${ms(frames[n - 2])} worst=${ms(frames[n - 1])} ms, over 16.7 ms: $late")
+        } else {
+            std.sys.Stdio.eprintln("updates=${s.ticks}")
+        }
+        0
+    }
+}

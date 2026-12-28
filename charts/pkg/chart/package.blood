@@ -1,0 +1,9 @@
+/// Chart geometry: bars in, triangles and labels out. Pure: no window, no host access.
+Package {
+    name: "charts.chart"
+    caps: []
+    deps: [
+        Dep { name: "charts.core", caps: [] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

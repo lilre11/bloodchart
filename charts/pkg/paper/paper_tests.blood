@@ -1,0 +1,176 @@
+namespace charts.paper
+
+/// Half a minute into minute 5.
+const T5: i64 = 330_000
+
+fn d(text: str) -> decimal.Decimal { try { decimal.Decimal.parse(text)? } catch { _ => decimal.Decimal.MIN } }
+fn level(price: str, amount: str) -> Level { Level { price: d(price), amount: d(amount) } }
+fn book() -> Book { Book { bids: [level("99", "2"), level("98", "10")], asks: [level("100", "2"), level("101", "10")] } }
+
+fn minute(m: i64, open: f64, high: f64, low: f64, close: f64) -> charts.core.Bar {
+    charts.core.Bar { open_ms: m * 60_000, open, high, low, close, volume: 1.0 }
+}
+
+/// An account that bought 5 coins at 100 for 500.5 with the fee.
+fn holding_five() -> Account fails { Refused } {
+    let a = new_account(d("10000"))
+    a.market("XUSDT", .Buy, .Money(d("500.5")), Book { bids: [], asks: [level("100", "50")] }, 1)?
+    a
+}
+
+test "a market buy walks the book and pays the fee" {
+    let a = new_account(d("10000"))
+    // 505.505 is 505 and its fee: 2 coins at 100, then 305 at 101.
+    a.market("XUSDT", .Buy, .Money(d("505.505")), book(), 7)?
+    assert a.held("XUSDT") == d("5.01980198")
+    let t = a.trades[0].clone()
+    assert t.money == d("504.99999998") && t.fee == d("0.50499999") && t.ms == 7
+    assert a.cash == d("9494.49500003")
+}
+
+test "a market sale walks the book down" {
+    let a = holding_five()?
+    assert a.held("XUSDT") == d("5") && a.cash == d("9499.5")
+    a.market("XUSDT", .Sell, .Share(decimal.Decimal.ONE), book(), 9)?
+    // 2 at 99 and 3 at 98 make 492, less 0.492.
+    assert a.cash == d("9991.008") && a.gained == d("-8.992")
+    assert a.holdings.is_empty() && a.trades[1].gained == d("-8.992")
+}
+
+test "what can't be done is refused and changes nothing" {
+    let a = holding_five()?
+    let before = a.clone()
+    let tries: [(Side, Size); 5] = [(.Buy, .Money(d("9500"))), (.Buy, .Money(d("4.99"))), (.Buy, .Money(d("5000"))), (.Sell, .Money(d("600"))), (.Sell, .Money(d("0.0000001")))]
+    for t in tries {
+        let refused = try { a.market("XUSDT", t.0, t.1, book(), 1)?; false } catch { Refused { .. } => true }
+        assert refused && a == before
+    }
+    let none = try { a.market("YUSDT", .Sell, .Share(decimal.Decimal.ONE), book(), 1)?; false } catch { Refused { .. } => true }
+    assert none
+}
+
+test "limits and stops go on their own side of the price" {
+    let a = holding_five()?
+    let cases: [(Side, Kind, str, bool); 8] = [
+        (.Buy, .Limit, "99", true), (.Buy, .Limit, "101", false), (.Buy, .Stop, "101", true), (.Buy, .Stop, "99", false),
+        (.Sell, .Limit, "101", true), (.Sell, .Limit, "99", false), (.Sell, .Stop, "99", true), (.Sell, .Stop, "101", false),
+    ]
+    for c in cases {
+        let ok = try { a.place("XUSDT", c.0, c.1, .Money(d("50")), d(c.2), d("100"), T5)?; true } catch { Refused { .. } => false }
+        assert ok == c.3
+    }
+}
+
+test "a limit needs the price to go past it" {
+    let a = new_account(d("1000"))
+    a.place("XUSDT", .Buy, .Limit, .Share(decimal.Decimal.ONE), d("90"), d("100"), T5)?
+    assert a.free().lt(d("0.01"))
+    assert a.minute("XUSDT", minute(5, 100.0, 100.0, 50.0, 95.0)).is_empty()
+    assert a.minute("XUSDT", minute(6, 95.0, 96.0, 90.0, 95.0)).is_empty()
+    assert a.minute("YUSDT", minute(7, 95.0, 96.0, 80.0, 95.0)).is_empty()
+    assert a.minute("XUSDT", minute(7, 95.0, 96.0, 89.99, 95.0)).len() == 1
+    assert a.trades[0].money == times(a.held("XUSDT"), d("90")) && a.orders.is_empty()
+    assert !a.cash.is_negative() && a.cash.lt(d("0.01"))
+}
+
+test "a stop fills at the open when the price jumps over it" {
+    let a = holding_five()?
+    a.place("XUSDT", .Sell, .Stop, .Share(decimal.Decimal.ONE), d("95"), d("100"), T5)?
+    let _ = a.minute("XUSDT", minute(5, 100.0, 100.0, 99.0, 99.0))
+    let _ = a.minute("XUSDT", minute(6, 80.0, 99.0, 79.0, 85.0))
+    assert a.trades[1].money == d("400") && a.holdings.is_empty()
+}
+
+test "a stop goes before a target in the same minute, and takes it along" {
+    let a = holding_five()?
+    a.place("XUSDT", .Sell, .Limit, .Share(decimal.Decimal.ONE), d("110"), d("100"), T5)?
+    a.place("XUSDT", .Sell, .Stop, .Share(decimal.Decimal.ONE), d("90"), d("100"), T5)?
+    let _ = a.minute("XUSDT", minute(5, 100.0, 100.0, 100.0, 100.0))
+    assert a.minute("XUSDT", minute(6, 100.0, 120.0, 85.0, 100.0)).len() == 1
+    assert a.trades.len() == 2 && a.trades[1].money == d("450")
+    assert a.orders.is_empty() && a.holdings.is_empty()
+}
+
+test "a stop buy that jumps out of reach is cancelled" {
+    let a = new_account(d("1000"))
+    a.place("XUSDT", .Buy, .Stop, .Share(decimal.Decimal.ONE), d("110"), d("100"), T5)?
+    let _ = a.minute("XUSDT", minute(5, 100.0, 100.0, 100.0, 100.0))
+    assert a.minute("XUSDT", minute(6, 150.0, 151.0, 149.0, 150.0)).len() == 1
+    assert a.trades.is_empty() && a.orders.is_empty() && a.cash == d("1000")
+}
+
+test "sizes read as money or a share" {
+    assert parse_size("250") == .Some(.Money(d("250"))) && parse_size(" 1 000.5 ") == .Some(.Money(d("1000.5")))
+    assert parse_size("25%") == .Some(.Share(d("0.25"))) && parse_size("100 %") == .Some(.Share(decimal.Decimal.ONE))
+    for bad in ["", "0", "-5", "abc", "101%", "0%", "%", "1,5", "99999999999999"] { assert parse_size(bad) is .None }
+}
+
+test "the book reads as Binance sends it" {
+    let b = parse_book("{\"lastUpdateId\":1,\"bids\":[[\"99.5\",\"2.0\"]],\"asks\":[[\"100.0\",\"0.00001\"],[\"101\",\"3\"]]}") ?? fail std.Malformed { at: 0 }
+    assert b.bids == [level("99.5", "2")] && b.asks.len() == 2 && b.asks[0].amount == d("0.00001")
+    assert parse_book("{\"code\":-1121}") is .None
+}
+
+test "whatever happens, the books balance" {
+    for seed in 0u64..60 {
+        let a = new_account(d("10000"))
+        let x = seed * 7919 + 17
+        let price: f64 = 100.0
+        for m in 1i64..120 {
+            x = (x * 1103515 + 12345) % 2147483648
+            let r = x / 1000
+            let symbol = if r % 3 == 0 { "XUSDT" } else { "YUSDT" }
+            let side = if r % 2 == 0 { Side.Buy } else { Side.Sell }
+            let size = if r % 5 == 0 { Size.Share(small(r % 100 + 1, 2)) } else { Size.Money(small(r % 300_000 + 1, 2)) }
+            let p = exact(price)
+            let off = exact(price * (1.0 + ((r / 7 % 41).to_f64() - 20.0) / 400.0))
+            try {
+                if r % 7 < 3 {
+                    a.market(symbol, side, size, Book { bids: [Level { price: p, amount: d("7.123") }, Level { price: times(p, d("0.99")), amount: d("40") }], asks: [Level { price: times(p, d("1.001")), amount: d("3.3") }, Level { price: times(p, d("1.02")), amount: d("60") }] }, m)?
+                } else { a.place(symbol, side, if r % 7 < 5 { .Limit } else { .Stop }, size, off, p, m * 60_000 + 30_000)? }
+            } catch { Refused { .. } => {} }
+            let next = std.num.max<f64>(price + ((r / 11 % 101).to_f64() - 50.0) / 12.0, 5.0)
+            let bar = minute(m, price + 0.3, std.num.max<f64>(price, next) + 1.0, std.num.min<f64>(price, next) - 1.0, next)
+            let _ = a.minute("XUSDT", bar)
+            let _ = a.minute("YUSDT", bar)
+            price = next
+            // Cash plus what the coins cost is always the start plus what sales gained.
+            let sum = a.cash
+            for h in a.holdings {
+                assert h.amount.gt(decimal.Decimal.ZERO) && !h.cost.is_negative()
+                sum = plus(sum, h.cost)
+            }
+            assert sum == plus(a.start, a.gained)
+            assert !a.cash.is_negative() && !a.free().is_negative()
+            for o in a.orders { if o.side == .Sell { assert a.held(o.symbol).gt(decimal.Decimal.ZERO) } }
+        }
+        assert a.trades.len() > 10
+        assert std.json.decode<Account>(std.json.encode(a))? == a
+    }
+}
+
+test "candles from before the order can't fill it" {
+    let a = new_account(d("1000"))
+    a.place("XUSDT", .Buy, .Limit, .Share(decimal.Decimal.ONE), d("90"), d("100"), T5)?
+    for m in 1i64..5 { assert a.minute("XUSDT", minute(m, 80.0, 81.0, 79.0, 80.0)).is_empty() }
+    // The minute it was placed in counts by its last price.
+    assert a.minute("XUSDT", minute(5, 80.0, 100.0, 79.0, 99.0)).is_empty()
+    assert a.minute("XUSDT", minute(5, 80.0, 100.0, 79.0, 89.0)).len() == 1
+}
+
+test "coins worth a tiny fraction of a cent keep exact books" {
+    let a = new_account(d("10000"))
+    let book = Book { bids: [level("0.00000411", "99999999999")], asks: [level("0.00000412", "99999999999")] }
+    a.market("PEPEUSDT", .Buy, .Share(decimal.Decimal.ONE), book, 1)?
+    assert a.held("PEPEUSDT").gt(d("2400000000")) && a.cash.lt(d("0.001"))
+    for _ in 0..5u64 { a.market("PEPEUSDT", .Sell, .Share(d("0.33")), book, 1)? }
+    assert plus(a.cash, a.holdings[0].cost) == plus(a.start, a.gained)
+    a.market("PEPEUSDT", .Sell, .Share(decimal.Decimal.ONE), book, 1)?
+    assert a.holdings.is_empty() && a.cash == plus(a.start, a.gained)
+    // Two fees of 0.1% and a spread of 0.24%.
+    assert a.cash.gt(d("9955")) && a.cash.lt(d("9957"))
+}
+
+test "amounts show without a stray minus" {
+    assert show(d("-0.001"), 2) == "0.00" && show(d("-1.239"), 2) == "-1.23" && show(d("1.999"), 2) == "1.99"
+}

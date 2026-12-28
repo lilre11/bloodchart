@@ -1,0 +1,158 @@
+namespace charts.feed
+
+const REST: str = "https://api.binance.com/api/v3"
+const LIVE: str = "wss://stream.binance.com:9443/ws"
+
+/// Candles per page; Binance's maximum.
+const PAGE: u64 = 1000
+
+/// Longest gap to fill when a chart opens, in pages.
+const MAX_PAGES: u64 = 20
+
+/// Longest gap to fill, in candles. After a longer one, drop what you hold and load it by scrolling.
+pub const MAX_GAP: u64 = PAGE * MAX_PAGES
+
+/// A stream that says nothing for this long is dead. Binance pings every 20 s.
+const STALE_MS: u64 = 45_000
+
+/// Why a download failed, in words for the screen.
+@derive(Eq, Show)
+pub struct FeedError { pub why: str }
+
+fn get(url: str) -> str needs { http.Client } fails { FeedError } {
+    try {
+        let page = http.Client.execute(http.ClientRequest.get(url))?.filter_status_ok()?
+        page.text()?
+    } catch {
+        e => {
+            let why = ""
+            e.show(mut why)
+            fail FeedError { why: why.replace("GET $url: ", "") }
+        }
+    }
+}
+
+/// The newest candles, or those that open before `before_ms`. Empty when there are none.
+pub fn history(symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>) -> Vec<charts.core.Bar> needs { http.Client } fails { FeedError } {
+    let end = if before_ms is .Some(t) { "&endTime=${t - 1}" } else { "" }
+    let text = get("$REST/klines?symbol=$symbol&interval=${tf.code()}&limit=$PAGE$end")?
+    try { parse_history(text, before_ms is .None)? } catch { _ => fail FeedError { why: "Binance sent candles that can't be read" } }
+}
+
+/// Every pair that trades now.
+pub fn symbols() -> Vec<Symbol> needs { http.Client } fails { FeedError } {
+    let text = get("$REST/ticker/24hr?type=MINI&symbolStatus=TRADING")?
+    try { parse_symbols(text)? } catch { _ => fail FeedError { why: "Binance sent a symbol list that can't be read" } }
+}
+
+/// The order book as Binance sends it: the best 1,000 offers on each side.
+pub fn depth(symbol: str) -> str needs { http.Client } fails { FeedError } { get("$REST/depth?symbol=$symbol&limit=1000")? }
+
+/// How often a waiting stream looks for a new target.
+const LOOK_MS: u64 = 250
+
+/// A chart to keep up to date. `have_ms` is the newest candle you already hold; everything after it
+/// is downloaded first. `tag` comes back on every event, so late ones can be told apart.
+pub struct Target { pub tag: u64, pub symbol: str, pub tf: charts.core.Timeframe, pub have_ms: Option<i64> }
+
+/// What the feed reports. `Page` may repeat or correct candles you already have.
+pub enum News { Page(Vec<charts.core.Bar>), Live(charts.core.Bar), Down(str) }
+
+pub struct Event { pub tag: u64, pub news: News }
+
+/// Whether `b` can follow a chart that ends with `last` without a download in between.
+fn follows(last: charts.core.Bar, b: charts.core.Bar, step_ms: i64) -> bool {
+    b.open_ms == last.open_ms || (last.closed && b.open_ms == last.open_ms + step_ms)
+}
+
+/// Downloads the newest page, then older ones until they meet `t.have_ms`. Returns the last candle.
+fn catch_up(t: Target, out: std.sync.Sink<Event>) -> charts.core.Bar needs { http.Client } fails { FeedError } {
+    let page = history(t.symbol, t.tf, .None)?
+    if page.is_empty() { fail FeedError { why: "Binance has no candles for ${t.symbol}" } }
+    let last = page[page.len() - 1]
+    let first = page[0].open_ms
+    let _ = out.try_send(Event { tag: t.tag, news: .Page(move page) })
+    if t.have_ms is .Some(have) {
+        let pages: u64 = 1
+        while first > have + t.tf.ms() && pages < MAX_PAGES {
+            let older = history(t.symbol, t.tf, .Some(first))?
+            if older.is_empty() { break }
+            first = older[0].open_ms
+            let _ = out.try_send(Event { tag: t.tag, news: .Page(move older) })
+            pages += 1
+        }
+    }
+    last
+}
+
+/// Everyday failures in plain words. Anything else keeps its details.
+fn broken(e: http.WsConnError) -> FeedError {
+    let why = ""
+    match e {
+        .Transport(.Timeout) => why = "Binance isn't answering"
+        .Transport(.NoAddress { .. }) | .Transport(.Network { .. }) | .Transport(.Short) | .Transport(.Tls { err: .Truncated { .. } }) => why = "no connection to Binance"
+        _ => e.show(mut why)
+    }
+    FeedError { why }
+}
+
+/// Runs one connection until a new target is waiting. Otherwise it only ends by failing.
+fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
+    let url = "$LIVE/${std.text.ascii_lower_str(t.symbol)}@kline_${t.tf.code()}"
+    let conn = try { http.WsConn.connect(url, [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
+    defer conn.abort()
+    // The stream is already open and buffering, so nothing is missed while history loads.
+    let last = catch_up(t, out)?
+    let quiet: u64 = 0
+    while targets.len() == 0 {
+        t.have_ms = .Some(last.open_ms)
+        let event = try { conn.next_event(http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch {
+            http.WsConnError.Transport(http.FetchError.Timeout {}) => {
+                quiet += LOOK_MS
+                if quiet >= STALE_MS { fail FeedError { why: "Binance went quiet" } }
+                continue
+            }
+            e => fail broken(e)
+        }
+        quiet = 0
+        match event {
+            .Some(.Message(.Text(text))) => {
+                let .Some(b) = parse_live(text) else { continue }
+                // A quiet minute sends nothing, not even its close. Download what was skipped.
+                if b.open_ms > last.open_ms && !follows(last, b, t.tf.ms()) { last = catch_up(t, out)? }
+                if b.open_ms < last.open_ms { continue }
+                last = b
+                let _ = out.try_send(Event { tag: t.tag, news: .Live(b) })
+            }
+            .Some(.Closed(_)) | .None => fail FeedError { why: "closed by Binance" }
+            _ => {}
+        }
+    }
+}
+
+/// Keeps one chart at a time up to date: always the newest target sent. Reconnects by itself, and
+/// ends when its task is cancelled.
+pub fn follow(targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } {
+    let first: Option<Target> = try { .Some(targets.recv()?) } catch { _ => .None }
+    let .Some(t) = move first else { return }
+    let wait: u64 = 1000
+    loop {
+        while targets.try_recv() is .Ok(newer) {
+            t = newer.clone()
+            wait = 1000
+        }
+        let before = t.have_ms
+        let why = try { session(mut t, targets, out)?; "" } catch { FeedError { why } => why }
+        if targets.len() > 0 { continue }
+        let _ = out.try_send(Event { tag: t.tag, news: .Down(why) })
+        // Back off while it keeps failing, so a refusal isn't hammered. A new target ends the wait.
+        wait = if t.have_ms == before { std.num.min<u64>(wait * 2, 30_000) } else { 1000 }
+        match targets.recv_timeout(wait * 1_000_000) {
+            .Ok(newer) => t = newer.clone()
+            .Err(.Timeout) => {}
+            .Err(_) => return
+        }
+    }
+}

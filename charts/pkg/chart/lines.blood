@@ -1,0 +1,144 @@
+/// Indicator lines: values in, strokes out.
+namespace charts.chart
+
+/// Most strokes for indicator lines. Blood's Windows renderer draws 4,096 a frame and silently drops
+/// the rest; this leaves room for drawings.
+pub const MOST_STROKES: u64 = 3200
+
+/// A straight stroke. It shows only between the heights `top` and `bottom`.
+@derive(Copy)
+pub struct Stroke {
+    pub x0: f64
+    pub y0: f64
+    pub x1: f64
+    pub y1: f64
+    pub ink: ui.Color
+    pub width: f64 = 1.5
+    pub top: f64
+    pub bottom: f64
+}
+
+/// Where a value shows in a pane that starts at `top`.
+@derive(Copy, Show)
+pub struct Pane { pub scale: Scale, pub top: f64 }
+
+/// A line to draw: unbroken runs of points, and where they may show.
+pub struct Trace { pub runs: Vec<Vec<(f64, f64)>>, pub ink: ui.Color, pub top: f64, pub bottom: f64 }
+
+/// Follows value `k` of each bar through the visible part of the plot, breaking where it is NaN. It
+/// takes at most one point per point of width.
+pub fn trace(at: [[f64; 3]], k: u64, cam: Camera, pane: Pane, w: f64, ink: ui.Color) -> Trace {
+    let out = Trace { runs: [], ink, top: pane.top, bottom: pane.top + pane.scale.h }
+    let (lo, hi) = cam.span(w, at.len)
+    if lo >= hi { return out }
+    let step: u64 = if cam.per_bar >= 1.0 { 1 } else { (1.0 / cam.per_bar).ceil().to_u64() }
+    // One step further on both sides, so the line runs off the edges.
+    let i = lo - lo % step
+    i = if i >= step { i - step } else { 0 }
+    let end = std.num.min<u64>(hi + step, at.len)
+    let run: Vec<(f64, f64)> = []
+    while i < end {
+        let j = std.num.min<u64>(i + step, at.len) - 1
+        let value = at[j][k]
+        if value.is_nan() {
+            if !run.is_empty() { out.runs.push(std.mem.replace(mut run, [])) }
+        } else { run.push((cam.x(j.to_f64() + 0.5, w), pane.top + pane.scale.y(value))) }
+        i += step
+    }
+    if !run.is_empty() { out.runs.push(run) }
+    out
+}
+
+/// Drops points that lie within `slack` of a line through the ones kept. Points run left to right.
+fn simplify(points: [(f64, f64)], slack: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if points.len == 0 { return out }
+    out.push(points[0])
+    let from = points[0]
+    // The slopes from `from` that pass within `slack` of every point since.
+    let (low, high) = (-std.f64.INFINITY, std.f64.INFINITY)
+    for i in 1..points.len {
+        let p = points[i]
+        let slope = (p.1 - from.1) / (p.0 - from.0)
+        if slope < low || slope > high {
+            from = points[i - 1]
+            out.push(from)
+            low = -std.f64.INFINITY
+            high = std.f64.INFINITY
+        }
+        let wide = p.0 - from.0
+        low = std.num.max<f64>(low, (p.1 - slack - from.1) / wide)
+        high = std.num.min<f64>(high, (p.1 + slack - from.1) / wide)
+    }
+    if points.len > 1 { out.push(points[points.len - 1]) }
+    out
+}
+
+/// Turns lines into at most `most` strokes. They are simplified by a quarter of a point, which can't
+/// be seen, and by more only when there are too many.
+pub fn strokes(traces: [Trace], most: u64) -> Vec<Stroke> {
+    let slack: f64 = 0.25
+    loop {
+        let out: Vec<Stroke> = []
+        for t in traces {
+            for run in t.runs {
+                let points = simplify(run, slack)
+                for i in 1..points.len() {
+                    let (a, b) = (points[i - 1], points[i])
+                    if (a.1 < t.top && b.1 < t.top) || (a.1 > t.bottom && b.1 > t.bottom) { continue }
+                    out.push(Stroke { x0: a.0, y0: a.1, x1: b.0, y1: b.1, ink: t.ink, top: t.top, bottom: t.bottom })
+                }
+            }
+        }
+        if out.len() <= most { return out }
+        // Past any height it would be a few flat lines, so this ends.
+        slack *= 1.5
+    }
+}
+
+/// Fits the first `lines` values of the visible bars, or `None` when there are none. MACD must show 0.
+pub fn fit_values(at: [[f64; 3]], lines: u64, zero: bool, cam: Camera, w: f64, h: f64) -> Option<Scale> {
+    let (lo, hi) = cam.span(w, at.len)
+    let (top, bottom) = if zero { (0.0f64, 0.0f64) } else { (-std.f64.INFINITY, std.f64.INFINITY) }
+    let any = false
+    for i in lo..hi {
+        for k in 0..lines {
+            let v = at[i][k]
+            if v.is_nan() { continue }
+            any = true
+            top = std.num.max<f64>(top, v)
+            bottom = std.num.min<f64>(bottom, v)
+        }
+    }
+    if !any || h < 1.0 { return .None }
+    let room = if top > bottom { top - bottom } else { std.num.max<f64>(top.abs() * 0.001, 0.00000001) }
+    .Some(Scale { top: top + room * 0.1, bottom: bottom - room * 0.1, h })
+}
+
+/// Adds a histogram of value `k`, merged like the candles, keeping the value furthest from 0.
+pub fn histogram(at: [[f64; 3]], k: u64, cam: Camera, pane: Pane, w: f64, extra: u64, mut out: Vec<ui.PaintRect>) {
+    let (lo, hi) = cam.span(w, at.len)
+    if lo >= hi { return }
+    let step = merged(cam.per_bar, w, extra)
+    let width = cam.per_bar * step.to_f64()
+    let gap = if width >= 3.0 { width * 0.15 } else { 0.0 }
+    let zero = pane.top + pane.scale.y(0.0)
+    let i = lo - lo % step
+    while i < hi {
+        let v: f64 = 0.0
+        for j in i..std.num.min<u64>(i + step, at.len) { if at[j][k].abs() > v.abs() { v = at[j][k] } }
+        if v != 0.0 {
+            let y = pane.top + pane.scale.y(v)
+            let x = cam.x(i.to_f64(), w)
+            quad(mut out, x + gap, std.num.min<f64>(y, zero), x + width - gap, std.num.max<f64>(y, zero), if v > 0.0 { UP_SOFT } else { DOWN_SOFT })
+        }
+        i += step
+    }
+}
+
+/// Decimals that tell these labels apart, at least `least`.
+pub fn places(ticks: [f64], least: u64) -> u64 {
+    let n = least
+    if ticks.len > 1 { while n < 8 && (ticks[1] - ticks[0]) * std.f64.pow(10.0, n.to_f64()) < 0.999 { n += 1 } }
+    n
+}

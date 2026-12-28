@@ -1,0 +1,313 @@
+/// Pretend money, real prices. Holds one currency, USDT, and buys and sells coins for it: no
+/// borrowing and no selling what isn't held. Where the real result can't be known, it assumes the
+/// worse one.
+namespace charts.paper
+
+/// Binance's standard fee, 0.1% of every trade.
+fn fee_rate() -> decimal.Decimal { small(1, 3) }
+/// Smallest buy, as at Binance.
+fn least_buy() -> decimal.Decimal { decimal.Decimal.from_u64(5) }
+/// Trades kept in the list. Older ones only count in the totals.
+pub const MOST_TRADES: u64 = 500
+pub const MOST_ORDERS: u64 = 40
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Side { Buy, Sell }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Kind { Market, Limit, Stop }
+
+/// Coins held. `cost` is what was paid for them, fees included.
+@derive(Eq, Show, std.Json)
+pub struct Holding { pub symbol: str, pub amount: decimal.Decimal, pub cost: decimal.Decimal }
+
+/// A limit or stop order that is waiting.
+@derive(Eq, Show, std.Json)
+pub struct Order {
+    pub id: u64
+    pub symbol: str
+    pub side: Side
+    pub kind: Kind
+    pub amount: decimal.Decimal
+    pub price: decimal.Decimal
+    /// The first minute not fully checked yet. The one before it counts by its last price only.
+    pub from_ms: i64
+}
+
+/// `money` is before the fee. `gained` is what a sale made over the cost of what it sold, after fees.
+@derive(Eq, Show, std.Json)
+pub struct Trade { pub ms: i64, pub symbol: str, pub side: Side, pub kind: Kind, pub amount: decimal.Decimal, pub money: decimal.Decimal, pub fee: decimal.Decimal, pub gained: decimal.Decimal }
+
+@derive(Eq, Show, std.Json)
+pub struct Account {
+    pub start: decimal.Decimal
+    pub cash: decimal.Decimal
+    /// Gained and lost by all sales so far.
+    pub gained: decimal.Decimal
+    pub next_id: u64 = 1
+    pub holdings: Vec<Holding> = []
+    pub orders: Vec<Order> = []
+    pub trades: Vec<Trade> = []
+}
+
+/// Why an order can't be placed, in words for the screen.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+/// How much to trade: money, or a share of what is free (1 is all of it).
+@derive(Copy, Eq, Show)
+pub enum Size { Money(decimal.Decimal), Share(decimal.Decimal) }
+
+@derive(Copy, Eq, Show)
+pub struct Level { pub price: decimal.Decimal, pub amount: decimal.Decimal }
+
+/// Offers waiting at the exchange, best first.
+pub struct Book { pub bids: Vec<Level>, pub asks: Vec<Level> }
+
+/// An order book with more than anyone needs at one price.
+pub fn flat_book(price: decimal.Decimal) -> Book {
+    let all = Level { price, amount: decimal.Decimal.from_u64(1_000_000_000_000) }
+    Book { bids: [all], asks: [all] }
+}
+
+/// `n` divided by ten `places` times.
+fn small(n: u64, places: u8) -> decimal.Decimal { try { decimal.Decimal.from_u64_scale(n, places)? } catch { _ => decimal.Decimal.ZERO } }
+
+// Money and amounts keep 8 decimals, and the rest is cut off. Nothing here gets near the limit of
+// 28 digits, so none of these ever saturate.
+fn plus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_add(b) }
+fn minus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_sub(b) }
+fn times(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_mul(b).trunc_dp(8) }
+
+fn over(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal {
+    try { a.div_with(b, .TowardZero)?.trunc_dp(8) } catch { _ => decimal.Decimal.ZERO }
+}
+
+/// A price from the chart.
+pub fn exact(x: f64) -> decimal.Decimal {
+    try { decimal.Decimal.parse(std.text.fmt_f64_fixed(x, 8))?.normalize() } catch { _ => decimal.Decimal.ZERO }
+}
+
+/// Reads "250", "1 000.5" or "25%". Gives `None` for anything that isn't above 0, or is absurd.
+pub fn parse_size(text: str) -> Option<Size> {
+    let t = text.trim().replace(" ", "")
+    let share = t.ends_with("%")
+    let n = try { decimal.Decimal.parse(if share { t.replace("%", "") } else { t.clone() })? } catch { _ => return .None }
+    if !n.is_positive() || n.is_zero() { return .None }
+    if share { return if n.le(decimal.Decimal.ONE_HUNDRED) { .Some(.Share(over(n, decimal.Decimal.ONE_HUNDRED))) } else { .None } }
+    if n.le(decimal.Decimal.from_u64(1_000_000_000)) { .Some(.Money(n)) } else { .None }
+}
+
+pub fn new_account(start: decimal.Decimal) -> Account { Account { start, cash: start, gained: decimal.Decimal.ZERO } }
+
+/// What a buy at this price takes from the account, fee included.
+fn with_fee(amount: decimal.Decimal, price: decimal.Decimal) -> decimal.Decimal {
+    let money = times(amount, price)
+    plus(money, times(money, fee_rate()))
+}
+
+/// Cash not set aside for waiting buys.
+pub fn Account.free(a: Account) -> decimal.Decimal {
+    let left = a.cash
+    for o in a.orders { if o.side == .Buy { left = minus(left, with_fee(o.amount, o.price)) } }
+    left
+}
+
+pub fn Account.held(a: Account, symbol: str) -> decimal.Decimal {
+    for h in a.holdings { if h.symbol == symbol { return h.amount } }
+    decimal.Decimal.ZERO
+}
+
+/// The money to spend on a buy before its fee, or the reason it can't be done.
+fn Account.budget(a: Account, size: Size) -> decimal.Decimal fails { Refused } {
+    let free = a.free()
+    let all = match size { .Money(m) => m, .Share(s) => times(free, s) }
+    if all.gt(free) { fail Refused { why: "You have ${show(free, 2)} USDT free" } }
+    if all.lt(least_buy()) { fail Refused { why: "The smallest buy is 5 USDT" } }
+    over(all, plus(decimal.Decimal.ONE, fee_rate()))
+}
+
+/// The coins to sell at about `price`, or the reason it can't be done.
+fn Account.portion(a: Account, symbol: str, size: Size, price: decimal.Decimal) -> decimal.Decimal fails { Refused } {
+    let held = a.held(symbol)
+    if held.is_zero() { fail Refused { why: "You have no $symbol to sell" } }
+    let amount = match size { .Money(m) => over(m, price), .Share(s) => times(held, s) }
+    if amount.gt(held) { fail Refused { why: "You hold ${show(times(held, price), 2)} USDT worth" } }
+    if amount.is_zero() { fail Refused { why: "That's too little to sell" } }
+    amount
+}
+
+/// Buys or sells now, taking the best offers in the book one after another.
+pub fn Account.market(mut a: Account, symbol: str, side: Side, size: Size, book: Book, now_ms: i64) fails { Refused } {
+    let levels = if side == .Buy { book.asks.clone() } else { book.bids.clone() }
+    if levels.is_empty() { fail Refused { why: "Nobody is trading $symbol right now" } }
+    let (amount, money) = (decimal.Decimal.ZERO, decimal.Decimal.ZERO)
+    // Buys count down money, sales count down coins.
+    let left = if side == .Buy { a.budget(size)? } else { a.portion(symbol, size, levels[0].price)? }
+    let done = false
+    for l in levels {
+        let most = if side == .Buy { over(left, l.price) } else { left }
+        let part = most.min(l.amount)
+        amount = plus(amount, part)
+        money = plus(money, times(part, l.price))
+        if most.le(l.amount) {
+            done = true
+            break
+        }
+        left = minus(left, if side == .Buy { times(part, l.price) } else { part })
+    }
+    if !done { fail Refused { why: "That's more than the order book holds" } }
+    if amount.is_zero() { fail Refused { why: "That's too little to trade" } }
+    a.settle(symbol, side, .Market, amount, money, now_ms)
+}
+
+/// Places a limit or stop order. `last` is the latest price. The order starts at `now_ms`, so older
+/// candles that arrive late can't fill it.
+pub fn Account.place(mut a: Account, symbol: str, side: Side, kind: Kind, size: Size, price: decimal.Decimal, last: decimal.Decimal, now_ms: i64) fails { Refused } {
+    if !price.is_positive() || price.is_zero() { fail Refused { why: "Write a price like 1234.5" } }
+    if a.orders.len() >= MOST_ORDERS { fail Refused { why: "That's the most waiting orders: $MOST_ORDERS" } }
+    // A limit waits for a better price, a stop for a worse one.
+    let below = (side == .Buy) == (kind == .Limit)
+    if (below && price.ge(last)) || (!below && price.le(last)) {
+        fail Refused { why: "A ${side.word()} ${kind.word()} goes ${if below { "below" } else { "above" }} the price, ${last.normalize()}" }
+    }
+    let amount = if side == .Buy { over(a.budget(size)?, price) } else { a.portion(symbol, size, price)? }
+    if amount.is_zero() { fail Refused { why: "That's too little to trade" } }
+    a.orders.push(Order { id: a.next_id, symbol: symbol.clone(), side, kind, amount, price, from_ms: now_ms - now_ms % 60_000 + 60_000 })
+    a.next_id += 1
+}
+
+pub fn Account.cancel(mut a: Account, id: u64) {
+    let left: Vec<Order> = []
+    for o in a.orders { if o.id != id { left.push(o.clone()) } }
+    a.orders = left
+}
+
+/// Checks waiting orders against one 1-minute candle. Returns what happened, in words.
+///
+/// A limit fills at its own price, once the price has gone past it: reaching it isn't enough, as
+/// others may be first in line. A stop fills at its own price, or at the minute's open if that is
+/// worse. When a stop and a limit could both fill in one minute, the stop goes first.
+pub fn Account.minute(mut a: Account, symbol: str, bar: charts.core.Bar) -> Vec<str> {
+    let news: Vec<str> = []
+    let hits: Vec<Order> = []
+    for i in 0..a.orders.len() {
+        if a.orders[i].symbol != symbol { continue }
+        let whole = bar.open_ms >= a.orders[i].from_ms
+        let .Some((high, low)) = charts.alerts.reach(mut a.orders[i].from_ms, bar) else { continue }
+        let o = a.orders[i].clone()
+        let buy = o.side == .Buy
+        if o.kind == .Limit {
+            if (buy && exact(low).lt(o.price)) || (!buy && exact(high).gt(o.price)) { hits.push(o) }
+        } else if (buy && exact(high).ge(o.price)) || (!buy && exact(low).le(o.price)) {
+            let first = exact(if whole { bar.open } else { bar.close })
+            o.price = if buy { o.price.max(first) } else { o.price.min(first) }
+            hits.push(o)
+        }
+    }
+    for kind in [Kind.Stop, Kind.Limit] {
+        for o in hits {
+            // An earlier fill may have removed it.
+            if o.kind != kind || !a.waiting(o.id) { continue }
+            a.cancel(o.id)
+            let what = "${o.side.word()} ${o.kind.word()}"
+            let amount = if o.side == .Sell { o.amount.min(a.held(symbol)) } else { o.amount }
+            if o.side == .Buy && with_fee(amount, o.price).gt(a.free()) {
+                news.push("$symbol $what cancelled: the price jumped past what you could pay")
+                continue
+            }
+            a.settle(symbol, o.side, o.kind, amount, times(amount, o.price), bar.open_ms)
+            news.push("$symbol $what filled: ${amount.normalize()} at ${o.price.normalize()}")
+        }
+    }
+    news
+}
+
+fn Account.waiting(a: Account, id: u64) -> bool {
+    for o in a.orders { if o.id == id { return true } }
+    false
+}
+
+/// Books a trade. `money` is before the fee.
+fn Account.settle(mut a: Account, symbol: str, side: Side, kind: Kind, amount: decimal.Decimal, money: decimal.Decimal, ms: i64) {
+    let fee = times(money, fee_rate())
+    let at = a.holdings.len()
+    for i in 0..a.holdings.len() { if a.holdings[i].symbol == symbol { at = i } }
+    let gained = decimal.Decimal.ZERO
+    if side == .Buy {
+        let paid = plus(money, fee)
+        a.cash = minus(a.cash, paid)
+        if at == a.holdings.len() { a.holdings.push(Holding { symbol: symbol.clone(), amount, cost: paid }) }
+        else {
+            a.holdings[at].amount = plus(a.holdings[at].amount, amount)
+            a.holdings[at].cost = plus(a.holdings[at].cost, paid)
+        }
+    } else {
+        let h = a.holdings[at].clone()
+        // The last sale takes all of the cost that is left, so nothing is lost to rounding.
+        let all = amount.ge(h.amount)
+        let cost = if all { h.cost } else { try { h.cost.saturating_mul(amount).div_with(h.amount, .TowardZero)?.trunc_dp(8) } catch { _ => decimal.Decimal.ZERO } }
+        let got = minus(money, fee)
+        gained = minus(got, cost)
+        a.cash = plus(a.cash, got)
+        a.gained = plus(a.gained, gained)
+        a.holdings[at].amount = minus(h.amount, amount)
+        a.holdings[at].cost = minus(h.cost, cost)
+        if all {
+            let left: Vec<Holding> = []
+            for x in a.holdings { if x.symbol != symbol { left.push(x.clone()) } }
+            a.holdings = left
+            // Nothing is left for the other sales, such as the target next to a stop.
+            let orders: Vec<Order> = []
+            for o in a.orders { if o.symbol != symbol || o.side == .Buy { orders.push(o.clone()) } }
+            a.orders = orders
+        }
+    }
+    a.trades.push(Trade { ms, symbol: symbol.clone(), side, kind, amount, money, fee, gained })
+    if a.trades.len() > MOST_TRADES { a.trades = a.trades[a.trades.len() - MOST_TRADES..a.trades.len()].to_vec() }
+}
+
+pub fn Side.word(s: Side) -> str { match s { .Buy => "buy", .Sell => "sell" } }
+pub fn Kind.word(k: Kind) -> str { match k { .Market => "market", .Limit => "limit", .Stop => "stop" } }
+
+/// Money with a fixed number of decimals, cut off rather than rounded up.
+pub fn show(x: decimal.Decimal, places: u8) -> str {
+    let cut = x.trunc_dp(places)
+    std.text.fmt_f64_fixed(if cut.is_zero() { 0.0 } else { cut.to_f64() }, places.to_u64())
+}
+
+/// What the coins are worth at the last price, or what they cost when there is no price yet.
+pub fn Holding.value(h: Holding, last: Option<f64>) -> decimal.Decimal {
+    if last is .Some(p) { times(h.amount, exact(p)) } else { h.cost }
+}
+
+/// The price a trade got, or a holding cost, for each coin.
+pub fn each(money: decimal.Decimal, amount: decimal.Decimal) -> decimal.Decimal { over(money, amount).normalize() }
+
+/// The account a new user gets.
+pub fn fresh() -> Account { new_account(decimal.Decimal.from_u64(10_000)) }
+
+/// Reads a price, or gives `None` for anything that isn't above 0.
+pub fn parse_price(text: str) -> Option<decimal.Decimal> {
+    if parse_size(text) is .Some(.Money(p)) { .Some(p.trunc_dp(8)) } else { .None }
+}
+
+/// Reads Binance's order book.
+pub fn parse_book(text: str) -> Option<Book> {
+    try {
+        let doc = std.json.Doc.parse(text)?
+        .Some(Book { bids: levels(doc.root().get("bids") ?? fail std.Malformed { at: 0 })?, asks: levels(doc.root().get("asks") ?? fail std.Malformed { at: 0 })? })
+    } catch { _ => .None }
+}
+
+fn levels(rows: std.json.DocNode) -> Vec<Level> fails { std.Malformed, std.Overflow } {
+    let out: Vec<Level> = []
+    if !rows.is_array() { fail std.Malformed { at: 0 } }
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) {
+        let price = (row.at(0) ?? fail std.Malformed { at: 0 }).as_str() ?? ""
+        let amount = (row.at(1) ?? fail std.Malformed { at: 0 }).as_str() ?? ""
+        out.push(Level { price: decimal.Decimal.parse(price)?, amount: decimal.Decimal.parse(amount)? })
+    }
+    out
+}

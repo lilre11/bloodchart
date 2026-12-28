@@ -1,0 +1,88 @@
+/// Drawings on the price chart. They are tied to times and prices, so they stay put on every timeframe.
+namespace charts.chart
+
+/// Fibonacci levels, from the second point back to the first.
+pub const LEVELS: [f64; 7] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0]
+/// How near the mouse must be to a drawing, in points.
+const REACH: f64 = 6.0
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Shape { Line, Level, Fib }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Point { pub ms: i64, pub price: f64 }
+
+/// A trendline or Fibonacci levels from `a` to `b`, or a horizontal line at the price of `a`.
+@derive(Eq, Show, std.Json)
+pub struct Drawing { pub id: u64, pub symbol: str, pub shape: Shape, pub a: Point, pub b: Point }
+
+/// What the mouse holds: one end, or all of it.
+@derive(Copy, Eq, Show)
+pub enum Grip { A, B, Whole }
+
+/// The bar position of a time. Times outside the bars go on at the same pace.
+pub fn place(bars: [charts.core.Bar], step_ms: i64, ms: i64) -> f64 {
+    let step = step_ms.to_f64()
+    if bars.len == 0 { return 0.0 }
+    if ms < bars[0].open_ms { return (ms - bars[0].open_ms).to_f64() / step }
+    let (lo, hi) = (0u64, bars.len)
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if bars[mid].open_ms <= ms { lo = mid } else { hi = mid }
+    }
+    let into = (ms - bars[lo].open_ms).to_f64() / step
+    // A time in a hole between bars belongs to the end of the bar before it.
+    lo.to_f64() + if lo + 1 < bars.len { std.num.min<f64>(into, 0.999) } else { into }
+}
+
+/// The time at a bar position.
+pub fn when(bars: [charts.core.Bar], step_ms: i64, at: f64) -> i64 {
+    if bars.len == 0 { return 0 }
+    let i = std.num.clamp<f64>(at.floor(), 0.0, bars.len.to_f64() - 1.0)
+    bars[i.to_u64()].open_ms + ((at - i) * step_ms.to_f64()).round().to_i64()
+}
+
+/// Its lines on screen, each with the price it marks. A horizontal line runs the whole width.
+pub fn Drawing.lines(d: Drawing, bars: [charts.core.Bar], step_ms: i64, cam: Camera, sc: Scale, w: f64) -> Vec<((f64, f64), (f64, f64), f64)> {
+    let a = (cam.x(place(bars, step_ms, d.a.ms), w), sc.y(d.a.price))
+    let b = (cam.x(place(bars, step_ms, d.b.ms), w), sc.y(d.b.price))
+    match d.shape {
+        .Line => [(a, b, d.b.price)]
+        .Level => [((0.0, a.1), (w, a.1), d.a.price)]
+        .Fib => {
+            let out: Vec<((f64, f64), (f64, f64), f64)> = []
+            for l in LEVELS {
+                let price = d.b.price + (d.a.price - d.b.price) * l
+                out.push(((std.num.min<f64>(a.0, b.0), sc.y(price)), (std.num.max<f64>(a.0, b.0), sc.y(price)), price))
+            }
+            out
+        }
+    }
+}
+
+/// Its ends on screen, for the handles.
+pub fn Drawing.ends(d: Drawing, bars: [charts.core.Bar], step_ms: i64, cam: Camera, sc: Scale, w: f64) -> Vec<(f64, f64)> {
+    if d.shape == .Level { return [(w / 2.0, sc.y(d.a.price))] }
+    [(cam.x(place(bars, step_ms, d.a.ms), w), sc.y(d.a.price)), (cam.x(place(bars, step_ms, d.b.ms), w), sc.y(d.b.price))]
+}
+
+/// How far `p` is from the line between `a` and `b`.
+fn away(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let long = dx * dx + dy * dy
+    let t = if long > 0.0 { std.num.clamp<f64>(((p.0 - a.0) * dx + (p.1 - a.1) * dy) / long, 0.0, 1.0) } else { 0.0 }
+    let (ex, ey) = (p.0 - a.0 - t * dx, p.1 - a.1 - t * dy)
+    (ex * ex + ey * ey).sqrt()
+}
+
+/// What the mouse would take hold of at `p`, if anything.
+pub fn Drawing.hit(d: Drawing, p: (f64, f64), bars: [charts.core.Bar], step_ms: i64, cam: Camera, sc: Scale, w: f64) -> Option<Grip> {
+    if d.shape != .Level {
+        let ends = d.ends(bars, step_ms, cam, sc, w)
+        // The second end first: it is on top when both are in one place.
+        if away(p, ends[1], ends[1]) <= REACH + 2.0 { return .Some(.B) }
+        if away(p, ends[0], ends[0]) <= REACH + 2.0 { return .Some(.A) }
+    }
+    for l in d.lines(bars, step_ms, cam, sc, w) { if away(p, l.0, l.1) <= REACH { return .Some(.Whole) } }
+    .None
+}

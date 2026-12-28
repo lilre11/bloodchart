@@ -1,0 +1,48 @@
+namespace charts.alerts
+
+const MINUTE: i64 = 60_000
+
+/// Goes off once, when the price reaches `price` from the side it was on.
+@derive(Eq, Show, std.Json)
+pub struct Alert {
+    pub id: u64
+    pub symbol: str
+    pub price: f64
+    /// True waits for a rise to `price`, false for a fall.
+    pub above: bool
+    /// The first minute not fully checked yet; 0 until the first candle arrives.
+    pub from_ms: i64 = 0
+    /// The minute it went off, or 0.
+    pub fired_ms: i64 = 0
+}
+
+/// The highest and lowest price that count in one 1-minute candle, or `None` for one already checked.
+/// `from_ms` is the first minute not fully checked yet; 0 means none has been seen.
+///
+/// A whole minute counts by its high and low, so a spike between two updates isn't missed. The
+/// minute the wait began in counts by its last price only: its high may be older than the wait.
+pub fn reach(mut from_ms: i64, minute: charts.core.Bar) -> Option<(f64, f64)> {
+    if from_ms == 0 { from_ms = minute.open_ms + MINUTE }
+    if minute.open_ms < from_ms - MINUTE { return .None }
+    if minute.open_ms < from_ms { return .Some((minute.close, minute.close)) }
+    if minute.closed { from_ms = minute.open_ms + MINUTE }
+    .Some((minute.high, minute.low))
+}
+
+/// Checks one 1-minute candle. Returns whether the alert goes off now.
+pub fn Alert.check(mut a: Alert, minute: charts.core.Bar) -> bool {
+    if a.fired_ms != 0 { return false }
+    let .Some((high, low)) = reach(mut a.from_ms, minute) else { return false }
+    if (a.above && high >= a.price) || (!a.above && low <= a.price) {
+        a.fired_ms = minute.open_ms
+        return true
+    }
+    false
+}
+
+/// Alerts as text for storage, and back. Text that can't be read gives `None`.
+pub fn write(alerts: Vec<Alert>) -> str { std.json.encode(alerts) }
+
+pub fn read(text: str) -> Option<Vec<Alert>> {
+    try { .Some(std.json.decode<Vec<Alert>>(text)?) } catch { _ => .None }
+}

@@ -1,0 +1,107 @@
+/// Pure chart geometry: which bars are visible, and the triangles that draw them.
+namespace phase0
+
+const UP: ui.Color = ui.Color.srgb(38, 166, 154, 1.0)
+const DOWN: ui.Color = ui.Color.srgb(239, 83, 80, 1.0)
+
+/// `right` is the bar index at the right edge; `per_bar` is the width of one bar in points.
+@derive(Copy)
+pub struct Camera { right: f64, per_bar: f64 = 6.0 }
+
+/// Zooms by `factor`, keeping the bar under `x` (of a chart `w` wide) where it is.
+pub fn Camera.zoom(mut c: Camera, factor: f64, x: f64, w: f64) {
+    let under = c.right - (w - x) / c.per_bar
+    c.per_bar = std.num.clamp<f64>(c.per_bar * factor, 0.05, 80.0)
+    c.right = under + (w - x) / c.per_bar
+}
+
+/// First and one-past-last bar visible in a chart `w` wide, out of `n`.
+pub fn Camera.span(c: Camera, w: f64, n: u64) -> (u64, u64) {
+    let max = n.to_f64()
+    let hi = std.num.clamp<f64>(c.right.ceil(), 0.0, max)
+    let lo = std.num.clamp<f64>((c.right - w / c.per_bar).floor(), 0.0, hi)
+    (lo.to_u64(), hi.to_u64())
+}
+
+fn quad(mut out: Vec<ui.engine.TriInst>, x0: f64, y0: f64, x1: f64, y1: f64, ink: ui.Color) {
+    let (a, b, c, d) = (x0.to_f32(), y0.to_f32(), x1.to_f32(), y1.to_f32())
+    out.push(ui.engine.tri_solid(a, b, c, b, c, d, ink, 1.0, ui.engine.NO_CLIP, 0))
+    out.push(ui.engine.tri_solid(a, b, c, d, a, d, ink, 1.0, ui.engine.NO_CLIP, 0))
+}
+
+/// Fills `out` with the visible candles. Bars narrower than a point are merged per column,
+/// keeping each column's high and low.
+pub fn candles(bars: [Bar], cam: Camera, w: f64, h: f64, mut out: Vec<ui.engine.TriInst>) {
+    out.clear()
+    let (lo, hi) = cam.span(w, bars.len)
+    if lo >= hi || h <= 0.0 { return }
+    let top = bars[lo].high
+    let bottom = bars[lo].low
+    for i in lo..hi {
+        top = std.num.max<f64>(top, bars[i].high)
+        bottom = std.num.min<f64>(bottom, bars[i].low)
+    }
+    let scale = h / std.num.max<f64>(top - bottom, 0.00000001)
+    let step: u64 = if cam.per_bar >= 1.0 { 1 } else { (1.0 / cam.per_bar).ceil().to_u64() }
+    let width = cam.per_bar * step.to_f64()
+    // Columns start at multiples of `step`, so panning doesn't regroup them.
+    let i = lo - lo % step
+    while i < hi {
+        let end = std.num.min<u64>(i + step, bars.len)
+        let b = bars[i]
+        for j in i + 1..end {
+            b.high = std.num.max<f64>(b.high, bars[j].high)
+            b.low = std.num.min<f64>(b.low, bars[j].low)
+            b.close = bars[j].close
+        }
+        let x = w - (cam.right - i.to_f64()) * cam.per_bar
+        let ink = if b.close >= b.open { UP } else { DOWN }
+        let mid = x + width / 2.0
+        quad(mut out, mid - 0.5, (top - b.high) * scale, mid + 0.5, (top - b.low) * scale, ink)
+        if width >= 3.0 {
+            let y0 = (top - std.num.max<f64>(b.open, b.close)) * scale
+            let y1 = (top - std.num.min<f64>(b.open, b.close)) * scale
+            quad(mut out, x + width * 0.15, y0, x + width * 0.85, std.num.max<f64>(y1, y0 + 1.0), ink)
+        }
+        i += step
+    }
+}
+
+/// `n` made-up one-minute candles ending at `end_ms`, the same every time.
+pub fn fake_bars(n: u64, end_ms: i64) -> Vec<Bar> {
+    let out: Vec<Bar> = []
+    let seed: u64 = 12345
+    let price: f64 = 50000.0
+    for i in 0..n {
+        let r: [f64; 3] = [0.0, 0.0, 0.0]
+        for k in 0..3u64 {
+            seed = (seed * 48271) % 2147483647
+            r[k] = seed.to_f64() / 2147483647.0
+        }
+        let open = price
+        price += (r[0] - 0.5) * 80.0
+        out.push(Bar {
+            open_ms: end_ms - (n - i).to_i64() * 60000
+            open
+            high: std.num.max<f64>(open, price) + r[1] * 30.0
+            low: std.num.min<f64>(open, price) - r[2] * 30.0
+            close: price
+            closed: true
+        })
+    }
+    out
+}
+
+/// Replaces the last bar when `b` is the same candle, or appends it when it's newer.
+pub fn merge(mut bars: Vec<Bar>, b: Bar) {
+    let n = bars.len()
+    if n > 0 && bars[n - 1].open_ms == b.open_ms { bars[n - 1] = b }
+    else if n == 0 || b.open_ms > bars[n - 1].open_ms { bars.push(b) }
+}
+
+/// Joins freshly loaded history onto what we have: `fresh` wins where they overlap.
+pub fn splice(mut bars: Vec<Bar>, fresh: [Bar]) {
+    if fresh.len == 0 { return }
+    while bars.len() > 0 && bars[bars.len() - 1].open_ms >= fresh[0].open_ms { let _ = bars.pop() ?? fresh[0] }
+    for b in fresh { bars.push(b) }
+}

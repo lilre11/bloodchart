@@ -1,0 +1,80 @@
+namespace charts.core
+
+/// Why a CSV file can't be read. `line` 1 is the header.
+@derive(Eq, Show)
+pub struct CsvError { pub line: u64, pub why: str }
+
+fn column(names: [str], wanted: [str]) -> Option<u64> {
+    for i in 0..names.len {
+        for w in wanted { if names[i] == w { return .Some(i) } }
+    }
+    .None
+}
+
+/// Reads a time as UTC milliseconds: `2026-12-27`, `2026-12-27 14:30[:00]`, or Unix seconds or
+/// milliseconds.
+pub fn parse_time(text: str) -> Option<i64> {
+    let t = text.trim()
+    if t.contains("-") {
+        let day = if t.len() > 10 { t[0..10].clone() } else { t.clone() }
+        let clock = if t.len() > 11 { t[11..t.len()].clone() } else { "00:00:00" }
+        let full = if clock.len() == 5 { "${day}T${clock}:00Z" } else if clock.ends_with("Z") { "${day}T${clock}" } else { "${day}T${clock}Z" }
+        try { .Some(std.time.parse_rfc3339(full)?.ns / 1_000_000) } catch { _ => .None }
+    } else {
+        let n = std.num.parse_i64(t) ?? return .None
+        .Some(if n < 100_000_000_000 { n * 1000 } else { n })
+    }
+}
+
+fn price(cell: str, line: u64) -> f64 fails { CsvError } {
+    std.num.parse_f64(cell.trim()) ?? fail CsvError { line, why: "`$cell` isn't a price; write it like 1234.56" }
+}
+
+/// Reads candles from CSV with a header row. Needs a time or date column and open, high, low and
+/// close; volume is optional. Rows may be in any order.
+pub fn parse_csv(data: [u8]) -> Vec<Bar> fails { CsvError } {
+    let opts = csv.Options.rfc4180()
+    let cur = csv.Cursor.new(csv.bom_len(data), 1)
+    let rec = csv.OwnedRecord.new()
+    let names: Vec<str> = []
+    let cols: Option<([u64; 5], Option<u64>)> = .None
+    let out: Vec<Bar> = []
+    let line: u64 = 0
+    loop {
+        let got = try { cur.next_record(data, opts, mut rec)?.is_some() } catch { _ => fail CsvError { line: line + 1, why: "not valid CSV" } }
+        if !got { break }
+        line += 1
+        let cells: Vec<str> = []
+        for i in 0..rec.len() { cells.push(std.text.from_utf8_slice(rec.field(i)) ?? "") }
+        if cells.len() == 0 || (cells.len() == 1 && cells[0].trim().is_empty()) { continue }
+        let .Some((need, vol)) = cols else {
+            for c in cells { names.push(std.text.ascii_lower_str(c.trim())) }
+            let need: [u64; 5] = [0, 0, 0, 0, 0]
+            let wanted: [[str; 3]; 5] = [["time", "date", "timestamp"], ["open", "open", "open"], ["high", "high", "high"], ["low", "low", "low"], ["close", "close", "close"]]
+            for i in 0..5u64 {
+                need[i] = column(names, wanted[i]) ?? fail CsvError { line, why: "no `${wanted[i][0]}` column in the header" }
+            }
+            cols = .Some((need, column(names, ["volume", "vol"])))
+            continue
+        }
+        for i in need { if i >= cells.len() { fail CsvError { line, why: "too few columns" } } }
+        let b = Bar {
+            open_ms: parse_time(cells[need[0]]) ?? fail CsvError { line, why: "`${cells[need[0]]}` isn't a date; write it like 2026-12-27" }
+            open: price(cells[need[1]], line)?
+            high: price(cells[need[2]], line)?
+            low: price(cells[need[3]], line)?
+            close: price(cells[need[4]], line)?
+            volume: if vol is .Some(i) && i < cells.len() { std.num.parse_f64(cells[i].trim()) ?? 0.0 } else { 0.0 }
+        }
+        if !(b.low <= b.open && b.low <= b.close && b.high >= b.open && b.high >= b.close) {
+            fail CsvError { line, why: "the high or low doesn't contain the open and close" }
+        }
+        out.push(b)
+    }
+    if out.is_empty() { fail CsvError { line, why: "no candles in the file" } }
+    out.sort_by({ a, b => a.open_ms.cmp(b.open_ms) })
+    for i in 1..out.len() {
+        if out[i].open_ms == out[i - 1].open_ms { fail CsvError { line, why: "two candles have the same time" } }
+    }
+    out
+}

@@ -1,0 +1,267 @@
+# Plan: a TradingView alternative in Blood
+
+Written 27 December 2026 against Blood 0.0.25 ([anomalyco/blood](https://github.com/anomalyco/blood)).
+
+## Goal
+
+A native Windows desktop charting app for one person: fast candlestick charts, live prices, indicators, drawings, alerts and paper trading. Crypto comes first, because its data is free, live and public.
+
+**Not in version 1:** real orders, accounts, social features, a hosted service, a browser version, Pine Script compatibility.
+
+### Assumptions
+
+- It is for personal use on this PC, not a product to sell. Selling it would change the data licensing and rule out Blood's TLS for now.
+- Being written in Blood is a requirement. If it weren't, a web app with TradingView's open-source Lightweight Charts would be the quicker and safer route.
+
+## What Blood gives us today
+
+| Need | State | Effect on the plan |
+|---|---|---|
+| Windows | Experimental. A release zip exists. | Prove it first (phase 0). |
+| GPU window | `pkg/ui` uses Direct3D 12 on Windows. | Use it. |
+| Chart drawing | The Windows renderer draws at most 4,096 triangles and 4,096 rectangles a frame and silently drops the rest. | Draw candles as rectangles, and merge them to stay under 3,400. |
+| Timers | [Issue 8482](https://github.com/anomalyco/blood/issues/8482): on Windows (0.0.24), `ui.app.run` with `Cmds.after` never fires. Still open. | Live updates may freeze. Test in phase 0. |
+| Browser UI | [Issue 2360](https://github.com/anomalyco/blood/issues/2360): `ui.web` silently skips `tris`. | No browser version through `ui.web`. |
+| Live data | `pkg/http` has a WebSocket client with `wss://`. | Use it. |
+| TLS | Version 1.3 only, and unaudited. | Public data only. No exchange keys, no orders. |
+| Storage | `bsqlite`, a SQLite written in Blood. | Use it for candles and settings. |
+| Scripting | `pkg/lua`: sandboxed Lua 5.1 with step limits, marked early. | Use it for custom indicators. |
+| Stability | Pre-alpha, no backward compatibility, four releases from 24 to 27 December. | Pin 0.0.25. Upgrade only between phases. |
+
+## Market data
+
+TLS 1.3 support was tested from this PC on 27 December 2026.
+
+| Source | TLS 1.3 | Use |
+|---|---|---|
+| Binance `api.binance.com`, `stream.binance.com:9443` | Yes | **First source.** History returned data without a key. |
+| Binance `data-api.binance.vision`, `data-stream.binance.vision` | **No** | Blood can't connect to these. |
+| Kraken, Coinbase, Bybit | Yes | Second crypto source. |
+| Alpaca (US stocks) | Yes | Phase 4. The free plan streams 30 symbols and needs a key. |
+| Borsa Istanbul | n/a | Distributed through licensed vendors, including delayed and end-of-day data. CSV import until you pick a vendor. |
+
+We don't connect to TradingView's own data feed. It isn't a public API, and using it could put your account at risk.
+
+## Architecture
+
+One workspace. Everything that can be pure is pure, so it can be tested without a window or a network and reused if the UI has to change.
+
+```text
+     Binance / CSV
+          |
+        feed  ------>  store (bsqlite)
+          |
+        core  ------>  indicators, alerts, paper
+          |
+        chart (bars in, rectangles and labels out)
+          |
+         app  (pkg/ui window)
+```
+
+| Package | Job | Host access |
+|---|---|---|
+| `core` | Bars, symbols, timeframes, column storage, resampling | none |
+| `indicators` | SMA, EMA, RSI, MACD, Bollinger Bands, ATR, VWAP | none |
+| `chart` | Zoom and pan, price and time axes, crosshair, hit testing, geometry | none |
+| `alerts` | Price-crossing rules | none |
+| `paper` | Simulated orders, positions, profit and loss | none |
+| `feed` | Binance history and live prices | network, files, clock |
+| `store` | Candles, watchlists, drawings, settings | database |
+| `app` | Window, panels, input, wiring | everything |
+
+### Design decisions
+
+1. **`Feed` stays plain functions.** The plan was to make it a Blood service once replay gave it a second source. Replay turned out not to need one: it shows the first part of the candles the chart already has.
+2. **No gaps between history and live.** Open the stream first and hold its messages, fetch history, then merge by candle open time. Repeat after every reconnect.
+3. **Indicators update one bar at a time.** A new tick must not recompute the whole series. A property test checks that the incremental and full results match.
+4. **Draw only what is visible.** A candle is up to 3 rectangles: volume, wick and body. When there are too many for the pixels or the renderer, merge neighbours and keep each high and low.
+5. **`f64` for charts, `pkg/decimal` for paper-trading money.**
+6. **Time is stored in UTC** and converted only for display.
+7. **Lua, not a Pine clone.** Pine is a whole language with its own runtime. Lua already exists here and can be limited.
+8. **No third-party Blood packages in version 1.** Each one can break on every Blood release.
+
+## Phases
+
+Each phase ends with something that runs. Don't start the next until its check passes.
+
+### Phase 0: can Blood do this on Windows?
+
+Small throwaway programs, no architecture:
+
+1. Install the toolchain, then build and run `blood new hello`.
+2. Open a window with 5,000 made-up candles through `View.tris`, and pan and zoom.
+3. Print live BTCUSDT candles from Binance over `wss://` for 30 minutes.
+4. Update the open window from the network task.
+
+**Pass:** panning holds 60 frames per second on the integrated GPU, the stream survives a forced disconnect, and the window repaints on new data without mouse movement.
+
+**If it fails:**
+
+| Failure | Do this |
+|---|---|
+| Timers or repainting | Try `ui.run` or wake the window another way. Otherwise wait for the fix. |
+| WebSocket or TLS | Run a small local relay that handles TLS, with Blood connecting to localhost. |
+| Windows graphics | Keep `core`, `indicators` and `chart` in Blood, compile them to WebAssembly, and draw with a small custom JavaScript page, not `ui.web`. |
+
+### Phase 1: a chart worth looking at
+
+`core`, `chart`, `store`, and CSV and Binance history. Candles, volume, axes, crosshair, zoom and pan, timeframes from 1 minute to 1 week, symbol search.
+
+**Check:** the same symbol and day match Binance's own open, high, low and close exactly. A restart loads from disk.
+
+### Phase 2: live
+
+Streaming, reconnecting, a watchlist and price alerts with an in-app notice. Windows notifications wait, because Blood [doesn't have them yet](https://github.com/anomalyco/blood/issues/350).
+
+**Check:** run for 24 hours, then compare stored 1-minute candles with a fresh download. No missing or different closed candles.
+
+### Phase 3: analysis
+
+The seven indicators, separate panes, trendline, horizontal line and Fibonacci drawings, saved layouts.
+
+**Check:** indicator values match an independent library on the same data.
+
+**This is the first version that replaces TradingView for daily crypto use.**
+
+### Phase 4: pick by need
+
+- **Paper trading and bar replay.** Done, see below.
+- **Lua indicators.**
+- **US stocks through Alpaca.** Use a paper-account key and send it through a local relay with audited TLS, not Blood's.
+- **Borsa Istanbul**, once you have a licensed vendor.
+
+## Main risks
+
+| Risk | Response |
+|---|---|
+| A Blood release breaks the code | Pin the version, use few packages, upgrade between phases with `blood rewrite`. |
+| Compiler bugs, including unsafe programs it wrongly accepts | Small packages, many tests, minimal examples to report upstream. |
+| Blood stalls as a project | The pure packages hold the logic and can be ported. |
+| Wrong prices or indicators lead to a bad trade | The checks in phases 1 to 3. No real orders from this app. |
+
+## Existing projects
+
+- [bloodcharts](https://github.com/dsebban/bloodcharts) (Apache-2.0) draws Lightweight Charts images in Blood. It isn't interactive, but is a useful reference for how charts should look.
+- [hemocharts](https://github.com/fcaravaca/hemocharts) (MIT) has candlesticks but renders to SVG, Canvas and WebGL, not to a native window.
+- [BloodView](https://github.com/haeli05/BloodView) is close to this idea, for Mac only. Its licence (MITNC-1.0) gives Anthropic no rights, but section 2(c) lets independent users work on it with the tools they choose. A fork must keep the same licence. We decided to build our own instead, so none of its code is used.
+
+## Phase 0 result (27 December 2026)
+
+Code: `phase0/`. Measured on this PC with Blood 0.0.25 and LLVM 23.1.7.
+
+| Check | Result |
+|---|---|
+| Build, test and run on Windows | Works. |
+| 5,000 candles, automatic pan and zoom, integrated GPU, 144 Hz screen | Median frame 5.6 ms, 99% under 8.6 ms. One 494 ms frame in 1,696; the next slowest was 16.2 ms. |
+| Live candles over `wss://`, history over HTTPS | Works. 1,000 candles load, then live updates. |
+| Reconnect after a cut | 4 of 4. The program cut its own connection; a real network failure is not tested. |
+| Window updates with no input | Works. |
+| Screens at 100% and 125% scaling | Works, including moving between them. |
+| Stream for 30 minutes | Works: 806 updates on one connection, no drops. |
+| Panning and zooming with a real mouse | Smooth, tried by you. |
+
+What we learned:
+
+- Drive the window with `ui.app.Runner`, not `ui.app.run`. `Shell.every` timers fire (46 in 5 s at 100 ms). We don't use `Cmds.after`, which issue 8482 is about.
+- Call `Runner.wake_now()` when the next frame is already due. Without it the loop waits for input first and drops to about 32 frames per second.
+- The live loop checks for new prices every 16 ms. That is fine for now; a proper wake-up from the feed would use less power.
+
+## Phase 1 result (27 December 2026)
+
+Code: `charts/`. Live updates and reconnecting came over from phase 0, so part of phase 2 is already in.
+
+| Check | Result |
+|---|---|
+| Saved candles against a fresh Binance download | 9,469 candles, two pairs, four timeframes: none missing, none different. |
+| Restart loads from disk | Works. Tested with a pair Binance doesn't know, so it could only come from disk. |
+| A hole of almost three days in saved candles | Filled when the chart opened. |
+| 200,000 candles, automatic pan and zoom | Median frame 5.6 ms, 99% under 6.5 ms. One 495 ms frame in 2,062, probably startup. |
+| Tests | 35 of 35 pass. |
+
+Not tested: a real network failure, a clock change in a real time zone, and CSV files from a real broker.
+
+## Phase 2 result (27 December 2026)
+
+Added: a watchlist, price alerts, and `record.exe`, which saves live candles without a window.
+
+- **Alerts** go off once. They check each minute's high and low, and catch up on minutes missed while the app was closed or offline (up to 20,000 minutes, about two weeks). They only go off while the app runs.
+- **One gap:** in the minute an alert is made, only the prices the app receives count, because that minute's high may be older than the alert. A spike between two updates, or during a dropout, can be missed in that one minute.
+- **Storage:** the watchlist and alerts are two rows in the existing `settings` table. No new tables.
+
+| Check | Result |
+|---|---|
+| Alerts crossed while the app was closed | 2 of 2 went off with the right minute. 2 just out of reach kept waiting. |
+| Connection refused for 3 minutes, then silent for 3 minutes | Noticed and reconnected both times. All 1,012 saved candles match Binance, and the alert stream missed no minute. |
+| Tests | 47 of 47 pass. |
+| 24 hours, BTCUSDT and the very quiet RKLBBUSDT | **Running** since 18:57 UTC on 27 December. The result goes to `charts/soak/result.txt`. |
+
+Compare any recording with Binance: `python tools/compare.py FILE`. The app or recorder using that file must be closed first.
+
+## Phase 3 result (27 December 2026)
+
+Added: SMA, EMA, Bollinger Bands, VWAP, RSI, MACD and ATR; a pane each for RSI, MACD and ATR; trendlines, horizontal lines and Fibonacci levels; named layouts.
+
+- **Definitions:** EMA, RSI, MACD and ATR start from a plain average. RSI and ATR use Wilder's smoothing. Bollinger Bands use the population deviation. VWAP starts over at midnight UTC, and is hidden for a first day that is cut off and on daily and weekly candles.
+- **Live updates** rework only the last candle. A test checks that this gives exactly the same values as working everything out again.
+- **Lines** use the renderer's stroke budget (4,096 a frame), separate from candles. They are simplified by a quarter of a point, which can't be seen, and by more only when there are too many.
+- **Drawings** are tied to a time and a price, so they stay put on every timeframe. They belong to their pair.
+- **Layouts** keep the pair, timeframe and indicators, not the drawings.
+- **Limits:** 8 indicators at once, 60 drawings a pair, 30 layouts.
+- **Storage:** three more rows in `settings`. No new tables.
+
+| Check | Result |
+|---|---|
+| Indicator values against pandas | 11 settings, 17 lines, 6,326 real candles in three sets: all match to 1 part in a trillion. |
+| 200,000 candles, 8 indicators, automatic pan and zoom | Median frame 6.1 ms, 99% under 11.3 ms. One 675 ms frame in 1,906, probably startup. |
+| Hovering, drawing and deleting | Tested through the real view in a headless window. |
+| Layouts and drawings after a restart | Come back. |
+| Tests | 64 of 64 pass. |
+
+pandas did the averages and deviations, but the formulas around them in `tools/indicators.py` were written for this check. Values haven't been compared with TradingView's own.
+
+To repeat the check: `blood build charts.values.main -o values.exe`, then `./values.exe FILE SYMBOL TIMEFRAME | python tools/indicators.py`.
+
+## Phase 4: paper trading (28 December 2026)
+
+The **Paper** tab on the right holds 10,000 pretend USDT. It buys and sells with market, limit and stop orders at live Binance prices. Nothing is sent to an exchange, and the app has no code that could.
+
+- **Money** uses Blood's own `decimal` package, in the pure package `charts.paper`. Amounts keep 8 decimals, and the rest is cut off.
+- **Fee:** 0.1% of every trade.
+- **Market orders** take the best offers from the real order book, one after another. An order bigger than the 1,000 offers on that side is refused.
+- **Limit orders** fill at their own price, but only once the price has gone past it.
+- **Stop orders** fill at their own price, or at the minute's open if that is worse. A stop buy that jumps out of reach is cancelled.
+- **Same minute:** when a stop and a limit could both fill, the stop goes first.
+- **While the app is closed**, orders wait. On the next start they are checked against every minute missed, up to about 13 days.
+- **Not simulated:** borrowing, short selling, pairs not priced in USDT, Binance's price and amount steps, and the effect of your own order on the price.
+- **Limits:** 40 waiting orders, and the last 500 trades are kept.
+- **Storage:** one more row in `settings`. No new tables.
+
+| Check | Result |
+|---|---|
+| 30 orders caught up over three days of real candles (4,321 minutes) | 19 filled. Every fill, fee, gain and the cash match a separate Python calculation to the last digit. |
+| One order filled while the app was closed | Matches the same calculation. |
+| Random trading, 60 accounts over 119 minutes each | Cash plus the cost of what is held always equals the start plus what sales gained. |
+| Tests | 82 of 82 pass. |
+
+## Phase 4: bar replay (28 December 2026)
+
+**Replay**, at the bottom left, hides everything after the candle you click. **Next** (→) shows one more candle, and **Play** (Space) shows 1, 3 or 10 a second.
+
+- **No looking ahead:** the chart only holds the candles shown so far, so indicators, the price scale and orders can't use later ones.
+- **Practice account:** each replay starts with its own 10,000 pretend USDT, which is gone when the replay ends. The real paper account, its waiting orders and the alerts carry on with live prices.
+- **Market orders** get the closing price of the newest candle shown, because there is no order book for the past. The fee is still 0.1%.
+- **Limit and stop orders** follow the same rules as in paper trading, but on the chart's own candles. On long candles the order of events inside one isn't known, so a stop goes before a target.
+- **Other charts** can't be opened during a replay, because that would throw the practice account away.
+- **Files** can be replayed, but not traded.
+- **Drawings** made on later candles are still drawn.
+
+| Check | Result |
+|---|---|
+| Two histories that differ only after candle 300, replayed side by side | Candles, all seven indicators and the price scale are identical up to that point. |
+| A sell limit on real SOLUSDT 4h candles | Filled in the first candle that went above it, as listed by Binance. |
+| The real paper account after practice trades | Unchanged. |
+| Tests | 89 of 89 pass. |
+
+## Setup on this PC
+
+LLVM is in `C:\Users\EmreY\tools\llvm-23.1.7` and Blood in `C:\Users\EmreY\tools\blood-0.0.25`. Neither is on the system `PATH`. In Git Bash, `. ./env.sh` sets both up for that window. Then, in `charts/`: `blood test`, and `blood build charts.main -o charts.exe`.

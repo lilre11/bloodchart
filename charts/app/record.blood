@@ -1,0 +1,84 @@
+/// `record SECONDS SYMBOL TIMEFRAME FILE`: saves live candles without a window, through the same feed
+/// and store as the app. For checking that nothing goes missing over a long run.
+namespace charts.record
+
+fn log(text: str) needs { std.sys.Stdio, std.sys.Clock } {
+    std.sys.Stdio.eprintln("${std.time.format_rfc3339(std.sys.Clock.wall())}  $text")
+}
+
+fn run(secs: u64, symbol: str, tf: charts.core.Timeframe)
+    needs { sql.Db, http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
+    charts.store.prepare()?
+    let have = charts.store.load(symbol, tf, std.i64.MAX, 1)?
+    let events: std.sync.Channel<charts.feed.Event> = std.sync.Channel.unbounded()
+    let targets: std.sync.Channel<charts.feed.Target> = std.sync.Channel.unbounded()
+    let out = events.sink()
+    let last: Option<i64> = if have.len() > 0 { .Some(have[0].open_ms) } else { .None }
+    let _ = targets.try_send(charts.feed.Target { tag: 1, symbol: symbol.clone(), tf, have_ms: last })
+    let (pages, live, closed, downs) = (0u64, 0u64, 0u64, 0u64)
+    let failed: Option<sql.Error> = .None
+    log("start $symbol ${tf.code()} for $secs s")
+    scope {
+        let feed = fork { charts.feed.follow(targets, out) }
+        let start = std.sys.Clock.wall().ns
+        let hour: i64 = 0
+        while failed is .None && (std.sys.Clock.wall().ns - start) / 1_000_000_000 < secs.to_i64() {
+            let passed = (std.sys.Clock.wall().ns - start) / 3_600_000_000_000
+            if passed > hour {
+                hour = passed
+                log("hour $hour: pages $pages, updates $live, closed $closed, drops $downs")
+            }
+            let next = events.recv_timeout(1_000_000_000)
+            if next is .Ok(e) {
+                try {
+                    match e.news {
+                        .Page(bars) => {
+                            pages += 1
+                            charts.store.save(symbol, tf, bars)?
+                        }
+                        .Live(b) => {
+                            live += 1
+                            if b.closed {
+                                closed += 1
+                                charts.store.save(symbol, tf, [b])?
+                            }
+                        }
+                        .Down(why) => {
+                            downs += 1
+                            log("dropped: $why")
+                        }
+                    }
+                } catch { e => failed = .Some(e) }
+            }
+        }
+        std.tasks.Task.cancel(move feed)
+    }
+    std.sync.Sink.release(move out)
+    std.sync.Channel.release(move events)
+    std.sync.Channel.release(move targets)
+    log("end: pages $pages, updates $live, closed $closed, drops $downs")
+    if failed is .Some(e) { fail e.clone() }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let args = std.os.args()
+        if args.len() != 4 {
+            std.sys.Stdio.eprintln("usage: record SECONDS SYMBOL TIMEFRAME FILE")
+            return 2
+        }
+        let secs = std.num.parse_u64(args[0]) ?? 60
+        let tf = charts.core.timeframe(args[2]) ?? .M1
+        try {
+            provide { sql.sqlite.Open(args[3], .{}) } { run(secs, args[1], tf)? }
+            0
+        } catch {
+            e => {
+                let why = ""
+                e.show(mut why)
+                std.sys.Stdio.eprintln("failed: $why")
+                1
+            }
+        }
+    }
+}

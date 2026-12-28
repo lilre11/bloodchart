@@ -1,0 +1,101 @@
+/// Decoding Binance's answers. Pure.
+namespace charts.feed
+
+@derive(std.Json)
+struct WireKline { t: i64, o: str, h: str, l: str, c: str, v: str, x: bool }
+
+@derive(std.Json)
+struct WireEvent { k: WireKline }
+
+/// Decodes one live candle, or `None` when the message is something else.
+pub fn parse_live(text: str) -> Option<charts.core.Bar> {
+    try {
+        let k = std.json.decode<WireEvent>(text)?.k
+        .Some(charts.core.Bar {
+            open_ms: k.t
+            open: std.num.parse_f64(k.o)?
+            high: std.num.parse_f64(k.h)?
+            low: std.num.parse_f64(k.l)?
+            close: std.num.parse_f64(k.c)?
+            volume: std.num.parse_f64(k.v)?
+            closed: k.x
+        })
+    } catch { _ => .None }
+}
+
+fn number(row: std.json.DocNode, i: u64) -> f64 fails { std.Malformed } {
+    let cell = row.at(i) ?? fail std.Malformed { at: i }
+    std.num.parse_f64(cell.as_str() ?? "")?
+}
+
+/// Decodes a page of history. `newest` says the page ends at the present, so its last candle can
+/// still change.
+pub fn parse_history(text: str, newest: bool) -> Vec<charts.core.Bar> fails { std.json.Bad, std.Malformed } {
+    let out: Vec<charts.core.Bar> = []
+    let doc = std.json.Doc.parse(text)?
+    let rows = doc.root()
+    if !rows.is_array() { fail std.Malformed { at: 0 } }
+    let n = rows.len()
+    let i: u64 = 0
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) {
+        let time = row.at(0) ?? fail std.Malformed { at: i }
+        i += 1
+        out.push(charts.core.Bar {
+            open_ms: time.as_i64() ?? fail std.Malformed { at: i }
+            open: number(row, 1)?
+            high: number(row, 2)?
+            low: number(row, 3)?
+            close: number(row, 4)?
+            volume: number(row, 5)?
+            closed: !(newest && i == n)
+        })
+    }
+    out
+}
+
+/// A tradable pair. `turnover` is its last day's trading, in its own quote currency.
+@derive(Eq, Show)
+pub struct Symbol { pub name: str, pub turnover: f64 }
+
+/// Whether a name is safe to put in a web address as it is.
+pub fn plain(name: str) -> bool {
+    for b in std.bytes.of_str(name) { if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) { return false } }
+    !name.is_empty()
+}
+
+/// Decodes the list of pairs, busiest US-dollar pairs first.
+pub fn parse_symbols(text: str) -> Vec<Symbol> fails { std.json.Bad, std.Malformed } {
+    let out: Vec<Symbol> = []
+    let doc = std.json.Doc.parse(text)?
+    let rows = doc.root()
+    if !rows.is_array() { fail std.Malformed { at: 0 } }
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) {
+        let name = (row.get("symbol") ?? fail std.Malformed { at: 0 }).as_str() ?? ""
+        let volume = (row.get("quoteVolume") ?? fail std.Malformed { at: 0 }).as_str() ?? ""
+        if plain(name) { out.push(Symbol { name, turnover: std.num.parse_f64(volume)? }) }
+    }
+    out.sort_by({ a, b =>
+        let (x, y) = (a.name.ends_with("USDT"), b.name.ends_with("USDT"))
+        if (x && !y) || (x == y && a.turnover > b.turnover) { .Less }
+        else if x == y && a.turnover == b.turnover { .Equal }
+        else { .Greater }
+    })
+    out
+}
+
+/// Finds pairs by name: an exact match, then names that start with the text, then the rest.
+/// Keeps the list's order within each group.
+pub fn find(symbols: [Symbol], text: str, limit: u64) -> Vec<str> {
+    let want = std.text.ascii_upper_str(text.trim())
+    let out: Vec<str> = []
+    for pass in 0..3u64 {
+        for s in symbols {
+            if out.len() == limit { return out }
+            let rank: u64 = if s.name == want { 0 } else if s.name.starts_with(want) { 1 } else if s.name.contains(want) { 2 } else { 3 }
+            if rank == pass { out.push(s.name.clone()) }
+        }
+    }
+    out
+}

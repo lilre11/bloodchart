@@ -1,0 +1,141 @@
+/// Bars in, rectangles and labels out. Every size is in points; the plot's top left is 0, 0.
+namespace charts.chart
+
+pub const UP: ui.Color = ui.Color.srgb(38, 166, 154, 1.0)
+pub const DOWN: ui.Color = ui.Color.srgb(239, 83, 80, 1.0)
+const UP_SOFT: ui.Color = ui.Color.srgb(38, 166, 154, 0.35)
+const DOWN_SOFT: ui.Color = ui.Color.srgb(239, 83, 80, 0.35)
+const GRID: ui.Color = ui.Color.srgb(36, 41, 54, 1.0)
+
+/// Share of the plot's height that volume may use.
+const VOLUME_SHARE: f64 = 0.18
+
+/// Most rectangles the candles may use. Blood's Windows renderer draws 4,096 a frame and silently
+/// drops the rest; this leaves room for the grid, axes and panels.
+pub const MOST_RECTS: u64 = 3400
+
+/// `right` is the bar index at the right edge; `per_bar` is the width of one bar in points.
+@derive(Copy, Show)
+pub struct Camera {
+    pub right: f64
+    pub per_bar: f64 = 7.0
+}
+
+/// Zooms by `factor`, keeping the bar under `x` (of a plot `w` wide) where it is.
+pub fn Camera.zoom(mut c: Camera, factor: f64, x: f64, w: f64) {
+    let under = c.at(x, w)
+    c.per_bar = std.num.clamp<f64>(c.per_bar * factor, 0.05, 80.0)
+    c.right = under + (w - x) / c.per_bar
+}
+
+/// The bar position under `x`. Whole numbers are left edges of bars.
+pub fn Camera.at(c: Camera, x: f64, w: f64) -> f64 { c.right - (w - x) / c.per_bar }
+
+/// The x of a bar position.
+pub fn Camera.x(c: Camera, at: f64, w: f64) -> f64 { w - (c.right - at) * c.per_bar }
+
+/// Stops the last bars leaving the plot, out of `n` in a plot `w` wide.
+pub fn Camera.keep_in_view(mut c: Camera, n: u64, w: f64) {
+    let few = std.num.min<f64>(n.to_f64(), 5.0)
+    c.right = std.num.clamp<f64>(c.right, few, std.num.max<f64>(few, n.to_f64() + w / c.per_bar - few))
+}
+
+/// First and one-past-last bar visible in a plot `w` wide, out of `n`.
+pub fn Camera.span(c: Camera, w: f64, n: u64) -> (u64, u64) {
+    let max = n.to_f64()
+    let hi = std.num.clamp<f64>(c.right.ceil(), 0.0, max)
+    let lo = std.num.clamp<f64>(c.at(0.0, w).floor(), 0.0, hi)
+    (lo.to_u64(), hi.to_u64())
+}
+
+/// The bar under `x`, if there is one.
+pub fn Camera.pick(c: Camera, x: f64, w: f64, n: u64) -> Option<u64> {
+    let at = c.at(x, w).floor()
+    if at >= 0.0 && at < n.to_f64() { .Some(at.to_u64()) } else { .None }
+}
+
+/// Maps prices to heights in a plot `h` tall.
+@derive(Copy, Show)
+pub struct Scale { pub top: f64, pub bottom: f64, pub h: f64 }
+
+pub fn Scale.y(s: Scale, price: f64) -> f64 { (s.top - price) / (s.top - s.bottom) * s.h }
+pub fn Scale.price(s: Scale, y: f64) -> f64 { s.top - y / s.h * (s.top - s.bottom) }
+
+/// Fits the visible bars, with room above for the legend and below for volume.
+pub fn fit(bars: [charts.core.Bar], cam: Camera, w: f64, h: f64) -> Option<Scale> {
+    let (lo, hi) = cam.span(w, bars.len)
+    if lo >= hi || h < 1.0 { return .None }
+    let top = bars[lo].high
+    let bottom = bars[lo].low
+    for i in lo..hi {
+        top = std.num.max<f64>(top, bars[i].high)
+        bottom = std.num.min<f64>(bottom, bars[i].low)
+    }
+    let room = if top > bottom { top - bottom } else { std.num.max<f64>(top.abs() * 0.001, 0.00000001) }
+    .Some(Scale { top: top + room * 0.12, bottom: bottom - room * 0.12, h })
+}
+
+fn quad(mut out: Vec<ui.PaintRect>, x0: f64, y0: f64, x1: f64, y1: f64, ink: ui.Color) {
+    out.push(ui.PaintRect { at: ui.Rect { x: x0.to_f32(), y: y0.to_f32(), w: (x1 - x0).to_f32(), h: (y1 - y0).to_f32() }, fill: ink })
+}
+
+/// Adds grid lines at these heights and x positions.
+pub fn grid(ys: [f64], xs: [f64], w: f64, h: f64, mut out: Vec<ui.PaintRect>) {
+    for y in ys { quad(mut out, 0.0, y.round(), w, y.round() + 1.0, GRID) }
+    for x in xs { quad(mut out, x.round(), 0.0, x.round() + 1.0, h, GRID) }
+}
+
+/// How many bars to merge into one column: enough to make it a point wide and to stay within
+/// `MOST_RECTS`, with `extra` rectangles more per column for histograms.
+fn merged(per_bar: f64, w: f64, extra: u64) -> u64 {
+    let step: u64 = if per_bar >= 1.0 { 1 } else { (1.0 / per_bar).ceil().to_u64() }
+    loop {
+        let width = per_bar * step.to_f64()
+        // Volume and wick, and a body when there is room for one. Two columns can be cut at the edges.
+        let each = extra.to_f64() + if width >= 3.0 { 3.0 } else { 2.0 }
+        if (w / width + 2.0) * each <= MOST_RECTS.to_f64() { return step }
+        step += 1
+    }
+}
+
+/// Adds the visible volume bars and candles. Bars too narrow to draw are merged, keeping each
+/// column's high, low and total volume. `extra` is how many histograms share the room.
+pub fn candles(bars: [charts.core.Bar], cam: Camera, scale: Scale, w: f64, extra: u64, mut out: Vec<ui.PaintRect>) {
+    let (lo, hi) = cam.span(w, bars.len)
+    if lo >= hi { return }
+    let step = merged(cam.per_bar, w, extra)
+    let width = cam.per_bar * step.to_f64()
+    let columns: Vec<(f64, charts.core.Bar)> = []
+    let most: f64 = 0.0
+    // Columns start at multiples of `step`, so panning doesn't regroup them.
+    let i = lo - lo % step
+    while i < hi {
+        let b = bars[i]
+        for j in i + 1..std.num.min<u64>(i + step, bars.len) {
+            b.high = std.num.max<f64>(b.high, bars[j].high)
+            b.low = std.num.min<f64>(b.low, bars[j].low)
+            b.close = bars[j].close
+            b.volume += bars[j].volume
+        }
+        most = std.num.max<f64>(most, b.volume)
+        columns.push((cam.x(i.to_f64(), w), b))
+        i += step
+    }
+    let gap = if width >= 3.0 { width * 0.15 } else { 0.0 }
+    if most > 0.0 {
+        for (x, b) in columns {
+            let tall = b.volume / most * scale.h * VOLUME_SHARE
+            quad(mut out, x + gap, scale.h - tall, x + width - gap, scale.h, if b.close >= b.open { UP_SOFT } else { DOWN_SOFT })
+        }
+    }
+    for (x, b) in columns {
+        let ink = if b.close >= b.open { UP } else { DOWN }
+        let mid = x + width / 2.0
+        quad(mut out, mid - 0.5, scale.y(b.high), mid + 0.5, std.num.max<f64>(scale.y(b.low), scale.y(b.high) + 1.0), ink)
+        if width >= 3.0 {
+            let y0 = scale.y(std.num.max<f64>(b.open, b.close))
+            let y1 = scale.y(std.num.min<f64>(b.open, b.close))
+            quad(mut out, x + gap, y0, x + width - gap, std.num.max<f64>(y1, y0 + 1.0), ink)
+        }
+    }
+}

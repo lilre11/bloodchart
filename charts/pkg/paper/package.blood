@@ -1,0 +1,10 @@
+/// A simulated spot account. Pure: no order ever leaves this program.
+Package {
+    name: "charts.paper"
+    caps: []
+    deps: [
+        Dep { name: "charts.core", caps: [] }
+        Dep { name: "charts.alerts", caps: [] }
+        Dep { name: "decimal", source: .Blood, caps: [] }
+    ]
+}

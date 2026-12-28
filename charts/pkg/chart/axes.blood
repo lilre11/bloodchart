@@ -1,0 +1,138 @@
+namespace charts.chart
+
+/// The smallest 1, 2 or 5 times a power of ten that is at least `least`.
+fn round_step(least: f64) -> f64 {
+    let unit: f64 = 1.0
+    while unit > least { unit /= 10.0 }
+    while unit * 10.0 <= least { unit *= 10.0 }
+    for m in [1.0f64, 2.0, 5.0] { if unit * m >= least { return unit * m } }
+    unit * 10.0
+}
+
+/// Round prices to label, at least `gap` points apart.
+pub fn price_ticks(s: Scale, gap: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let least = (s.top - s.bottom) * gap / s.h
+    if !(least > 0.0) || !least.is_finite() { return out }
+    let step = round_step(least)
+    let i = (s.bottom / step).ceil()
+    while i * step <= s.top {
+        // Adding 0 turns -0 into 0, which would show as "-0.00".
+        out.push(i * step + 0.0)
+        i += 1.0
+    }
+    out
+}
+
+/// A clock change: from `from_ms` on, local time is UTC plus `offset_ms`.
+@derive(Copy, Eq, Show)
+pub struct Shift { pub from_ms: i64, pub offset_ms: i64 }
+
+/// UTC to local time. `zone` is in time order; empty means UTC.
+pub fn local(zone: [Shift], utc_ms: i64) -> i64 {
+    let i = zone.len
+    while i > 0 {
+        i -= 1
+        if zone[i].from_ms <= utc_ms || i == 0 { return utc_ms + zone[i].offset_ms }
+    }
+    utc_ms
+}
+
+/// Formats a time that is already local.
+pub fn show_time(local_ms: i64, form: str) -> str {
+    std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: local_ms * 1_000_000 }, 0), form)
+}
+
+const MINUTE: i64 = 60_000
+const DAY: i64 = 86_400_000
+
+/// Label spacings: a length in milliseconds, then days, months and years counted by calendar.
+const EVERY: [(i64, i64); 19] = [
+    (MINUTE, 0), (5 * MINUTE, 0), (15 * MINUTE, 0), (30 * MINUTE, 0), (60 * MINUTE, 0), (180 * MINUTE, 0),
+    (360 * MINUTE, 0), (720 * MINUTE, 0), (DAY, 0), (2 * DAY, 0), (5 * DAY, 0), (10 * DAY, 0),
+    (30 * DAY, 1), (91 * DAY, 3), (182 * DAY, 6), (365 * DAY, 12), (730 * DAY, 24), (1826 * DAY, 60), (3652 * DAY, 120),
+]
+
+fn date(local_ms: i64) -> std.time.Date {
+    std.time.at_offset(std.time.Timestamp { ns: local_ms * 1_000_000 }, 0).date
+}
+
+fn months(local_ms: i64) -> i64 {
+    let d = date(local_ms)
+    d.year.to_i64() * 12 + d.month.to_i64() - 1
+}
+
+/// Rounds down, also before 1970.
+fn floor_div(a: i64, b: i64) -> i64 { if a % b < 0 { a / b - 1 } else { a / b } }
+
+/// Numbers the stretches of `every`; a bar in a new one gets a label.
+fn slot(local_ms: i64, every: (i64, i64)) -> i64 {
+    if every.1 > 0 { return floor_div(months(local_ms), every.1) }
+    if every.0 <= DAY { return floor_div(local_ms, every.0) }
+    // Several days: count from the 1st, so every month starts with a label.
+    let days = every.0 / DAY
+    months(local_ms) * 31 + std.num.min<i64>((date(local_ms).day.to_i64() - 1) / days, 30 / days - 1)
+}
+
+/// Where and how to label the time axis: a bar index and its text, at least `gap` points apart.
+/// A label marks the first bar of a new minute, hour, day, month or year.
+pub fn time_ticks(bars: [charts.core.Bar], cam: Camera, w: f64, step_ms: i64, zone: [Shift], gap: f64) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let (lo, hi) = cam.span(w, bars.len)
+    let least = gap / cam.per_bar * step_ms.to_f64()
+    let every = EVERY[EVERY.len - 1]
+    for e in EVERY {
+        if e.0.to_f64() >= least && e.0 >= step_ms {
+            every = e
+            break
+        }
+    }
+    let last: f64 = -1000000.0
+    for i in std.num.max<u64>(lo, 1)..hi {
+        let now = local(zone, bars[i].open_ms)
+        let before = local(zone, bars[i - 1].open_ms)
+        if slot(now, every) == slot(before, every) { continue }
+        // Gaps in the data can put two labels side by side; keep the first.
+        let x = cam.x(i.to_f64(), w)
+        if x - last < gap * 0.7 { continue }
+        last = x
+        let form = if months(now) / 12 != months(before) / 12 { "%Y" }
+            else if months(now) != months(before) { "%b" }
+            else if floor_div(now, DAY) != floor_div(before, DAY) { "%d %b" }
+            else { "%H:%M" }
+        out.push((i, show_time(now, form)))
+    }
+    out
+}
+
+/// A price with exactly `decimals` decimals.
+pub fn show_price(p: f64, decimals: u64) -> str { std.text.fmt_f64_fixed(p, decimals) }
+
+/// A volume, shortened: 950.12, 12.3K, 4.56M.
+pub fn show_volume(v: f64) -> str {
+    if v >= 1000000000.0 { "${std.text.fmt_f64_fixed(v / 1000000000.0, 2)}B" }
+    else if v >= 1000000.0 { "${std.text.fmt_f64_fixed(v / 1000000.0, 2)}M" }
+    else if v >= 10000.0 { "${std.text.fmt_f64_fixed(v / 1000.0, 1)}K" }
+    else { std.text.fmt_f64_fixed(v, 2) }
+}
+
+/// The clock changes between two times, found by asking for the offset once a week.
+pub fn shifts(from_ms: i64, to_ms: i64, offset_ms: |i64| -> i64) -> Vec<Shift> {
+    let out: Vec<Shift> = [Shift { from_ms, offset_ms: offset_ms(from_ms) }]
+    let at = from_ms
+    while at < to_ms {
+        let next = std.num.min<i64>(at + 7 * DAY, to_ms)
+        let now = out[out.len() - 1].offset_ms
+        let after = offset_ms(next)
+        if after != now {
+            let (lo, hi) = (at, next)
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2
+                if offset_ms(mid) == now { lo = mid } else { hi = mid }
+            }
+            out.push(Shift { from_ms: hi, offset_ms: after })
+        }
+        at = next
+    }
+    out
+}

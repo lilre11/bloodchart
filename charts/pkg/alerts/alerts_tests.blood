@@ -1,0 +1,50 @@
+namespace charts.alerts
+
+fn minute(m: i64, low: f64, high: f64, close: f64, closed: bool) -> charts.core.Bar {
+    charts.core.Bar { open_ms: m * MINUTE, open: close, high, low, close, volume: 1.0, closed }
+}
+
+fn rise() -> Alert { Alert { id: 1, symbol: "BTCUSDT", price: 100.0, above: true } }
+
+test "a high from before the alert was made doesn't count" {
+    let a = rise()
+    assert !a.check(minute(5, 90.0, 105.0, 95.0, false))
+    assert !a.check(minute(5, 90.0, 105.0, 96.0, true))
+    assert a.check(minute(6, 94.0, 100.0, 95.0, false))
+    assert a.fired_ms == 6 * MINUTE
+}
+
+test "the last price counts in the minute the alert was made" {
+    let a = rise()
+    assert !a.check(minute(5, 90.0, 95.0, 95.0, false))
+    assert a.check(minute(5, 90.0, 101.0, 101.0, false))
+}
+
+test "it goes off once" {
+    let a = rise()
+    let _ = a.check(minute(5, 90.0, 95.0, 95.0, true))
+    assert a.check(minute(6, 90.0, 120.0, 95.0, false))
+    assert !a.check(minute(6, 90.0, 120.0, 95.0, true))
+    assert !a.check(minute(7, 90.0, 120.0, 95.0, true))
+}
+
+test "a falling alert waits for a low" {
+    let a = Alert { id: 2, symbol: "BTCUSDT", price: 80.0, above: false, from_ms: 6 * MINUTE }
+    assert !a.check(minute(6, 80.01, 200.0, 90.0, true))
+    assert a.from_ms == 7 * MINUTE
+    assert a.check(minute(7, 80.0, 90.0, 90.0, true))
+}
+
+test "an unfinished minute is checked again after a break" {
+    let a = Alert { id: 1, symbol: "BTCUSDT", price: 100.0, above: true, from_ms: 6 * MINUTE }
+    assert !a.check(minute(6, 90.0, 95.0, 95.0, false))
+    assert a.from_ms == 6 * MINUTE
+    assert a.check(minute(6, 90.0, 100.5, 95.0, true))
+}
+
+test "alerts survive storage exactly" {
+    let all: Vec<Alert> = [rise(), Alert { id: 9, symbol: "PEPEUSDT", price: 0.00000813, above: false, from_ms: 1_798_390_020_000, fired_ms: 5 }]
+    assert read(write(all)) == .Some(all)
+    assert read("nonsense") is .None
+    assert read("[]") == .Some([])
+}

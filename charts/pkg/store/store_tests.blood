@@ -1,0 +1,43 @@
+namespace charts.store
+
+fn bars(from: i64, to: i64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    for m in from..to {
+        out.push(charts.core.Bar { open_ms: m * 60_000, open: 0.00003542, high: 49911.15, low: 0.00000001, close: 0.1 + m.to_f64(), volume: 12.34567891 })
+    }
+    out
+}
+
+test "candles come back exactly, in order, newest page first" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        prepare()?
+        save("BTCUSDT", .M1, bars(0, 50))?
+        save("BTCUSDT", .M1, bars(40, 60))?
+        assert load("BTCUSDT", .M1, std.i64.MAX, 1000)? == bars(0, 60)
+        assert load("BTCUSDT", .M1, std.i64.MAX, 5)? == bars(55, 60)
+        assert load("BTCUSDT", .M1, 55 * 60_000, 5)? == bars(50, 55)
+        assert load("BTCUSDT", .M5, std.i64.MAX, 5)?.is_empty()
+        assert load("ETHUSDT", .M1, std.i64.MAX, 5)?.is_empty()
+    }
+}
+
+test "a candle that can still change isn't saved" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let live = bars(0, 2)
+        live[1].closed = false
+        save("BTCUSDT", .M1, live)?
+        assert load("BTCUSDT", .M1, std.i64.MAX, 9)?.len() == 1
+    }
+}
+
+test "settings are replaced" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        assert setting("symbol")? is .None
+        set_setting("symbol", "BTCUSDT")?
+        set_setting("symbol", "ETHUSDT")?
+        assert setting("symbol")? == .Some("ETHUSDT")
+    }
+}

@@ -1,0 +1,6 @@
+/// Price-crossing rules. Pure.
+Package {
+    name: "charts.alerts"
+    caps: []
+    deps: [Dep { name: "charts.core", caps: [] }]
+}

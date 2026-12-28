@@ -1,0 +1,79 @@
+/// The one task that touches the disk, and downloads that aren't the live feed.
+namespace charts
+
+/// Candles read from disk when a chart opens.
+const OPENING: i64 = 3000
+
+pub enum Ask {
+    Open { tag: u64, symbol: str, tf: charts.core.Timeframe }
+    Older { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64 }
+    Save { symbol: str, tf: charts.core.Timeframe, bars: Vec<charts.core.Bar> }
+    Symbols
+    Set { name: str, value: str }
+    Book(str)
+}
+
+pub enum Answer {
+    Stored { tag: u64, bars: Vec<charts.core.Bar> }
+    Older { tag: u64, bars: Vec<charts.core.Bar> }
+    OlderFailed { tag: u64 }
+    Symbols(Vec<charts.feed.Symbol>)
+    /// The order book, or why there is none.
+    Book { symbol: str, text: str, why: str }
+    Trouble(str)
+}
+
+fn trouble(out: std.sync.Sink<Answer>, e: sql.Error) {
+    let why = ""
+    e.show(mut why)
+    let _ = out.try_send(.Trouble("Can't use the saved data: $why"))
+}
+
+/// Saved candles that run right up to `before_ms`, or else a page from Binance.
+fn older(symbol: str, tf: charts.core.Timeframe, before_ms: i64) -> Vec<charts.core.Bar> needs { sql.Db, http.Client } fails { sql.Error, charts.feed.FeedError } {
+    let saved = charts.store.load(symbol, tf, before_ms, 1000)?
+    let near = charts.core.unbroken_tail(saved, tf.ms())
+    if near.len > 0 && near[near.len - 1].open_ms + tf.ms() == before_ms { return near.to_vec() }
+    let page = charts.feed.history(symbol, tf, .Some(before_ms))?
+    charts.store.save(symbol, tf, page)?
+    page
+}
+
+/// Answers requests until `asks` closes. Nothing asked is dropped, so every save reaches the disk.
+pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql.Db, http.Client } {
+    loop {
+        let next: Option<Ask> = try { .Some(asks.recv()?) } catch { _ => .None }
+        let .Some(ask) = move next else { return }
+        match ask {
+            .Open { tag, symbol, tf } => {
+                let bars: Vec<charts.core.Bar> = []
+                try {
+                    charts.store.set_setting("symbol", symbol)?
+                    charts.store.set_setting("timeframe", tf.code())?
+                    bars = charts.core.unbroken_tail(charts.store.load(symbol, tf, std.i64.MAX, OPENING)?, tf.ms()).to_vec()
+                } catch { e => trouble(out, e) }
+                let _ = out.try_send(.Stored { tag, bars })
+            }
+            .Older { tag, symbol, tf, before_ms } => {
+                let got: Option<Vec<charts.core.Bar>> = try { .Some(older(symbol, tf, before_ms)?) } catch { _ => .None }
+                if got is .Some(bars) { let _ = out.try_send(.Older { tag, bars }) }
+                else { let _ = out.try_send(.OlderFailed { tag }) }
+            }
+            .Save { symbol, tf, bars } => {
+                try { charts.store.save(symbol, tf, bars)? } catch { e => trouble(out, e) }
+            }
+            .Set { name, value } => {
+                try { charts.store.set_setting(name, value)? } catch { e => trouble(out, e) }
+            }
+            .Book(symbol) => {
+                try { let _ = out.try_send(.Book { symbol: symbol.clone(), text: charts.feed.depth(symbol)?, why: "" }) } catch {
+                    charts.feed.FeedError { why } => { let _ = out.try_send(.Book { symbol: symbol.clone(), text: "", why }) }
+                }
+            }
+            .Symbols => {
+                let got: Option<Vec<charts.feed.Symbol>> = try { .Some(charts.feed.symbols()?) } catch { _ => .None }
+                if got is .Some(list) { let _ = out.try_send(.Symbols(list)) }
+            }
+        }
+    }
+}

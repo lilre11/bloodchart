@@ -1,0 +1,58 @@
+namespace charts.feed
+
+const HISTORY: str = "[[1798390800000,\"49911.15000000\",\"49920.00000000\",\"49900.00000000\",\"49905.10000000\",\"12.50000000\",1798390859999,\"1.0\",10,\"1.0\",\"1.0\",\"0\"],[1798390860000,\"49905.10000000\",\"49906.00000000\",\"49890.00000000\",\"49897.82000000\",\"3.25000000\",1798390919999,\"1.0\",10,\"1.0\",\"1.0\",\"0\"]]"
+
+test "history keeps every price and leaves the newest candle open" {
+    let bars = parse_history(HISTORY, true)?
+    assert bars.len() == 2
+    assert bars[0] == charts.core.Bar { open_ms: 1_798_390_800_000, open: 49911.15, high: 49920.0, low: 49900.0, close: 49905.1, volume: 12.5 }
+    assert !bars[1].closed
+    assert parse_history(HISTORY, false)?[1].closed
+}
+
+test "bad history is refused" {
+    for text in ["{\"code\":-1121}", "[[1,2]]", "nonsense", "[[1798390800000,\"x\",\"1\",\"1\",\"1\",\"1\"]]"] {
+        let ok = try { let _ = parse_history(text, false)?; true } catch { _ => false }
+        assert !ok
+    }
+}
+
+test "live candles decode, other messages are skipped" {
+    let b = parse_live("{\"e\":\"kline\",\"k\":{\"t\":60000,\"o\":\"1.5\",\"h\":\"2\",\"l\":\"1\",\"c\":\"1.75\",\"v\":\"9\",\"x\":true}}")
+    assert b == .Some(charts.core.Bar { open_ms: 60_000, open: 1.5, high: 2.0, low: 1.0, close: 1.75, volume: 9.0 })
+    assert parse_live("{\"result\":null}") is .None
+}
+
+test "symbols are ordered and searched sensibly" {
+    let list = parse_symbols("[{\"symbol\":\"ETHBTC\",\"quoteVolume\":\"113.5\"},{\"symbol\":\"WBTCUSDT\",\"quoteVolume\":\"5\"},{\"symbol\":\"BTCUSDT\",\"quoteVolume\":\"900\"},{\"symbol\":\"ETHUSDT\",\"quoteVolume\":\"950\"},{\"symbol\":\"币USDT\",\"quoteVolume\":\"9999\"},{\"symbol\":\"BTCUSDC\",\"quoteVolume\":\"50\"}]")?
+    assert find(list, "", 9) == ["ETHUSDT", "BTCUSDT", "WBTCUSDT", "ETHBTC", "BTCUSDC"]
+    assert find(list, " btc ", 9) == ["BTCUSDT", "BTCUSDC", "WBTCUSDT", "ETHBTC"]
+    assert find(list, "btcusdc", 9)[0] == "BTCUSDC"
+    assert find(list, "btc", 1).len() == 1
+    assert find(list, "zzz", 9).is_empty()
+}
+
+fn at(minute: i64, closed: bool) -> charts.core.Bar {
+    charts.core.Bar { open_ms: minute * 60_000, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 0.0, closed }
+}
+
+test "a skipped or unfinished candle asks for a download" {
+    assert follows(at(5, false), at(5, true), 60_000)
+    assert follows(at(5, true), at(6, false), 60_000)
+    assert !follows(at(5, false), at(6, false), 60_000)
+    assert !follows(at(5, true), at(7, false), 60_000)
+}
+
+test "combined messages decode by kind" {
+    let quote = parse_watch("{\"stream\":\"btcusdt@miniTicker\",\"data\":{\"e\":\"24hrMiniTicker\",\"E\":1,\"s\":\"BTCUSDT\",\"c\":\"50132.16\",\"o\":\"49720.08\",\"h\":\"1\",\"l\":\"1\",\"v\":\"1\",\"q\":\"1\"}}")
+    assert quote is .Some(.Quote(q)) && q == Quote { symbol: "BTCUSDT", last: 50132.16, before: 49720.08 }
+    let minute = parse_watch("{\"stream\":\"btcusdt@kline_1m\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"BTCUSDT\",\"k\":{\"t\":60000,\"o\":\"1.5\",\"c\":\"1.75\",\"h\":\"2\",\"l\":\"1\",\"v\":\"9\",\"x\":true}}}")
+    assert minute is .Some(.Minute { symbol, bar }) && symbol == "BTCUSDT" && bar.high == 2.0 && bar.closed
+    assert parse_watch("{\"result\":null,\"id\":1}") is .None
+}
+
+test "starting quotes decode and streams are named" {
+    assert parse_quotes("[{\"symbol\":\"ETHUSDT\",\"openPrice\":\"10\",\"lastPrice\":\"11\"}]")? == [Quote { symbol: "ETHUSDT", last: 11.0, before: 10.0 }]
+    let w = Watch { symbols: ["BTCUSDT", "ETHUSDT"], minutes: [Since { symbol: "BTCUSDT", from_ms: 0 }] }
+    assert streams(w) == "btcusdt@miniTicker/ethusdt@miniTicker/btcusdt@kline_1m"
+}
