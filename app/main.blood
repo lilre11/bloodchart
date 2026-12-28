@@ -102,10 +102,13 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let layouts = charts.store.setting("layouts")? ?? "[]"
     let paper = charts.store.setting("paper")? ?? ""
     let lua_on = charts.store.setting("lua")? ?? "[]"
+    let log = charts.store.setting("log")? ?? "false"
     opened = true
     let s = file ?? State { symbol: "" }
     if read<Vec<str>>(lua_on) is .Some(list) { s.lua_on = list }
     else { s.cannot_read("lua") }
+    if read<bool>(log) is .Some(yes) { s.log = yes }
+    else { s.cannot_read("log") }
     let _ = s.reload_lua(lua)
     if !trouble.is_empty() { s.trouble = trouble.clone() }
     if !s.file { s.want = .Some((symbol, tf)) }

@@ -43,6 +43,21 @@ test "hovering, drawing and typing reach the chart through the real view" {
     assert s.drawings.is_empty()
 }
 
+test "the Log button changes the price scale through the real view" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    for want in [true, false] {
+        let _ = w.step_with(s, mut sh, text, paint)
+        w.input_with(mut s, ui.Input.Move { x: 32.0, y: 543.0 }, paint, react)
+        w.input_with(mut s, ui.Input.Down { x: 32.0, y: 543.0 }, paint, react)
+        w.input_with(mut s, ui.Input.Up { x: 32.0, y: 543.0 }, paint, react)
+        assert s.log == want && !s.replay.picking
+        assert (s.scale() ?? fail std.Malformed { at: 0 }).log == want
+    }
+}
+
 test "a click picks where a replay starts, and keys drive it" {
     let s = shown(0, 300)
     s.note = "Live"

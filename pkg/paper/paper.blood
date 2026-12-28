@@ -1,6 +1,6 @@
-/// Pretend money, real prices. Holds one currency, USDT, and buys and sells coins for it: no
-/// borrowing and no selling what isn't held. Where the real result can't be known, it assumes the
-/// worse one.
+/// Pretend money, real prices. Holds one currency, USDT, and buys and sells coins for it, or sells
+/// borrowed ones short. A short sets aside as much money as it sold for, so there is no leverage, and
+/// can't lose more than that. Where the real result can't be known, it assumes the worse one.
 namespace charts.paper
 
 /// Binance's standard fee, 0.1% of every trade.
@@ -11,8 +11,9 @@ fn least_buy() -> decimal.Decimal { decimal.Decimal.from_u64(5) }
 pub const MOST_TRADES: u64 = 500
 pub const MOST_ORDERS: u64 = 40
 
+/// Buys coins to hold and sells them, or sells borrowed ones short and buys them back (`Cover`).
 @derive(Copy, Eq, Show, std.Json)
-pub enum Side { Buy, Sell }
+pub enum Side { Buy, Sell, Short, Cover }
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum Kind { Market, Limit, Stop }
@@ -20,6 +21,18 @@ pub enum Kind { Market, Limit, Stop }
 /// Coins held. `cost` is what was paid for them, fees included.
 @derive(Eq, Show, std.Json)
 pub struct Holding { pub symbol: str, pub amount: decimal.Decimal, pub cost: decimal.Decimal }
+
+/// Borrowed coins that were sold. `got` is what they sold for, less the fee. As much again is set
+/// aside from the cash, and is all this can lose.
+@derive(Eq, Show, std.Json)
+pub struct Short {
+    pub symbol: str
+    pub amount: decimal.Decimal
+    pub got: decimal.Decimal
+    /// The first minute not fully checked yet for a forced close. The one before it counts by its
+    /// last price only.
+    pub from_ms: i64
+}
 
 /// A limit or stop order that is waiting.
 @derive(Eq, Show, std.Json)
@@ -34,7 +47,8 @@ pub struct Order {
     pub from_ms: i64
 }
 
-/// `money` is before the fee. `gained` is what a sale made over the cost of what it sold, after fees.
+/// `money` is before the fee. `gained` is what a sale made over the cost of what it sold, or buying
+/// back a short made, after fees.
 @derive(Eq, Show, std.Json)
 pub struct Trade { pub ms: i64, pub symbol: str, pub side: Side, pub kind: Kind, pub amount: decimal.Decimal, pub money: decimal.Decimal, pub fee: decimal.Decimal, pub gained: decimal.Decimal }
 
@@ -42,12 +56,13 @@ pub struct Trade { pub ms: i64, pub symbol: str, pub side: Side, pub kind: Kind,
 pub struct Account {
     pub start: decimal.Decimal
     pub cash: decimal.Decimal
-    /// Gained and lost by all sales so far.
+    /// Gained and lost by everything sold or bought back so far.
     pub gained: decimal.Decimal
     pub next_id: u64 = 1
     pub holdings: Vec<Holding> = []
     pub orders: Vec<Order> = []
     pub trades: Vec<Trade> = []
+    pub shorts: Vec<Short> = []
 }
 
 /// Why an order can't be placed, in words for the screen.
@@ -106,10 +121,15 @@ fn with_fee(amount: decimal.Decimal, price: decimal.Decimal) -> decimal.Decimal 
     plus(money, times(money, fee_rate()))
 }
 
-/// Cash not set aside for waiting buys.
+/// The most an order can take from the cash. A short sets aside what it sells for, less the fee.
+fn needs(side: Side, amount: decimal.Decimal, price: decimal.Decimal) -> decimal.Decimal {
+    match side { .Buy => with_fee(amount, price), .Short => times(amount, price), .Sell | .Cover => decimal.Decimal.ZERO }
+}
+
+/// Cash not set aside for waiting orders.
 pub fn Account.free(a: Account) -> decimal.Decimal {
     let left = a.cash
-    for o in a.orders { if o.side == .Buy { left = minus(left, with_fee(o.amount, o.price)) } }
+    for o in a.orders { left = minus(left, needs(o.side, o.amount, o.price)) }
     left
 }
 
@@ -118,35 +138,53 @@ pub fn Account.held(a: Account, symbol: str) -> decimal.Decimal {
     decimal.Decimal.ZERO
 }
 
-/// The money to spend on a buy before its fee, or the reason it can't be done.
-fn Account.budget(a: Account, size: Size) -> decimal.Decimal fails { Refused } {
+/// The coins sold short.
+pub fn Account.owed(a: Account, symbol: str) -> decimal.Decimal {
+    for x in a.shorts { if x.symbol == symbol { return x.amount } }
+    decimal.Decimal.ZERO
+}
+
+/// Why this side has to wait for the opposite position to be closed, or empty.
+fn Account.blocked(a: Account, symbol: str, side: Side) -> str {
+    if side == .Buy && !a.owed(symbol).is_zero() { "you are short $symbol. Buy that back first" }
+    else if side == .Short && !a.held(symbol).is_zero() { "you hold $symbol. Sell that first" }
+    else { "" }
+}
+
+/// The money for a buy before its fee, or to sell short for, or the reason it can't be done.
+fn Account.budget(a: Account, symbol: str, side: Side, size: Size) -> decimal.Decimal fails { Refused } {
+    let why = a.blocked(symbol, side)
+    if !why.is_empty() { fail Refused { why: "Not now: $why" } }
     let free = a.free()
     let all = match size { .Money(m) => m, .Share(s) => times(free, s) }
     if all.gt(free) { fail Refused { why: "You have ${show(free, 2)} USDT free" } }
-    if all.lt(least_buy()) { fail Refused { why: "The smallest buy is 5 USDT" } }
-    over(all, plus(decimal.Decimal.ONE, fee_rate()))
+    if all.lt(least_buy()) { fail Refused { why: "The smallest ${side.word()} is 5 USDT" } }
+    if side == .Buy { over(all, plus(decimal.Decimal.ONE, fee_rate())) } else { all }
 }
 
-/// The coins to sell at about `price`, or the reason it can't be done.
-fn Account.portion(a: Account, symbol: str, size: Size, price: decimal.Decimal) -> decimal.Decimal fails { Refused } {
-    let held = a.held(symbol)
-    if held.is_zero() { fail Refused { why: "You have no $symbol to sell" } }
-    let amount = match size { .Money(m) => over(m, price), .Share(s) => times(held, s) }
-    if amount.gt(held) { fail Refused { why: "You hold ${show(times(held, price), 2)} USDT worth" } }
-    if amount.is_zero() { fail Refused { why: "That's too little to sell" } }
+/// The coins to sell or buy back at about `price`, or the reason it can't be done.
+fn Account.portion(a: Account, symbol: str, side: Side, size: Size, price: decimal.Decimal) -> decimal.Decimal fails { Refused } {
+    let most = a.most(symbol, side)
+    if most.is_zero() { fail Refused { why: if side == .Sell { "You have no $symbol to sell" } else { "You have no $symbol to buy back" } } }
+    let amount = match size { .Money(m) => over(m, price), .Share(s) => times(most, s) }
+    if amount.gt(most) { fail Refused { why: "You ${if side == .Sell { "hold" } else { "are short" }} ${show(times(most, price), 2)} USDT worth" } }
+    if amount.is_zero() { fail Refused { why: "That's too little to trade" } }
     amount
 }
 
-/// Buys or sells now, taking the best offers in the book one after another.
+/// The coins a sale can sell, or a cover can buy back.
+fn Account.most(a: Account, symbol: str, side: Side) -> decimal.Decimal { if side == .Cover { a.owed(symbol) } else { a.held(symbol) } }
+
+/// Trades now, taking the best offers in the book one after another.
 pub fn Account.market(mut a: Account, symbol: str, side: Side, size: Size, book: Book, now_ms: i64) fails { Refused } {
-    let levels = if side == .Buy { book.asks.clone() } else { book.bids.clone() }
+    let levels = if side.buys() { book.asks.clone() } else { book.bids.clone() }
     if levels.is_empty() { fail Refused { why: "Nobody is trading $symbol right now" } }
     let (amount, money) = (decimal.Decimal.ZERO, decimal.Decimal.ZERO)
-    // Buys count down money, sales count down coins.
-    let left = if side == .Buy { a.budget(size)? } else { a.portion(symbol, size, levels[0].price)? }
+    // Opening counts down money, closing counts down coins.
+    let left = if side.opens() { a.budget(symbol, side, size)? } else { a.portion(symbol, side, size, levels[0].price)? }
     let done = false
     for l in levels {
-        let most = if side == .Buy { over(left, l.price) } else { left }
+        let most = if side.opens() { over(left, l.price) } else { left }
         let part = most.min(l.amount)
         amount = plus(amount, part)
         money = plus(money, times(part, l.price))
@@ -154,12 +192,15 @@ pub fn Account.market(mut a: Account, symbol: str, side: Side, size: Size, book:
             done = true
             break
         }
-        left = minus(left, if side == .Buy { times(part, l.price) } else { part })
+        left = minus(left, if side.opens() { times(part, l.price) } else { part })
     }
     if !done { fail Refused { why: "That's more than the order book holds" } }
     if amount.is_zero() { fail Refused { why: "That's too little to trade" } }
-    a.settle(symbol, side, .Market, amount, money, now_ms)
+    a.settle(symbol, side, .Market, amount, money, now_ms, next_minute(now_ms))
 }
+
+/// The first minute that begins at or after this time.
+fn next_minute(ms: i64) -> i64 { (ms + 59_999) / 60_000 * 60_000 }
 
 /// Places a limit or stop order. `last` is the latest price. The order starts at `now_ms`, so older
 /// candles that arrive late can't fill it.
@@ -167,11 +208,11 @@ pub fn Account.place(mut a: Account, symbol: str, side: Side, kind: Kind, size: 
     if !price.is_positive() || price.is_zero() { fail Refused { why: "Write a price like 1234.5" } }
     if a.orders.len() >= MOST_ORDERS { fail Refused { why: "That's the most waiting orders: $MOST_ORDERS" } }
     // A limit waits for a better price, a stop for a worse one.
-    let below = (side == .Buy) == (kind == .Limit)
+    let below = side.buys() == (kind == .Limit)
     if (below && price.ge(last)) || (!below && price.le(last)) {
         fail Refused { why: "A ${side.word()} ${kind.word()} goes ${if below { "below" } else { "above" }} the price, ${last.normalize()}" }
     }
-    let amount = if side == .Buy { over(a.budget(size)?, price) } else { a.portion(symbol, size, price)? }
+    let amount = if side.opens() { over(a.budget(symbol, side, size)?, price) } else { a.portion(symbol, side, size, price)? }
     if amount.is_zero() { fail Refused { why: "That's too little to trade" } }
     a.orders.push(Order { id: a.next_id, symbol: symbol.clone(), side, kind, amount, price, from_ms: now_ms - now_ms % 60_000 + 60_000 })
     a.next_id += 1
@@ -187,7 +228,8 @@ pub fn Account.cancel(mut a: Account, id: u64) {
 ///
 /// A limit fills at its own price, once the price has gone past it: reaching it isn't enough, as
 /// others may be first in line. A stop fills at its own price, or at the minute's open if that is
-/// worse. When a stop and a limit could both fill in one minute, the stop goes first.
+/// worse. When a stop and a limit could both fill in one minute, the stop goes first. A short that
+/// has lost all it set aside is closed, after the stops had their chance and before the limits.
 pub fn Account.minute(mut a: Account, symbol: str, bar: charts.core.Bar) -> Vec<str> {
     let news: Vec<str> = []
     let hits: Vec<Order> = []
@@ -196,7 +238,7 @@ pub fn Account.minute(mut a: Account, symbol: str, bar: charts.core.Bar) -> Vec<
         let whole = bar.open_ms >= a.orders[i].from_ms
         let .Some((high, low)) = charts.alerts.reach(mut a.orders[i].from_ms, bar) else { continue }
         let o = a.orders[i].clone()
-        let buy = o.side == .Buy
+        let buy = o.side.buys()
         if o.kind == .Limit {
             if (buy && exact(low).lt(o.price)) || (!buy && exact(high).gt(o.price)) { hits.push(o) }
         } else if (buy && exact(high).ge(o.price)) || (!buy && exact(low).le(o.price)) {
@@ -211,16 +253,50 @@ pub fn Account.minute(mut a: Account, symbol: str, bar: charts.core.Bar) -> Vec<
             if o.kind != kind || !a.waiting(o.id) { continue }
             a.cancel(o.id)
             let what = "${o.side.word()} ${o.kind.word()}"
-            let amount = if o.side == .Sell { o.amount.min(a.held(symbol)) } else { o.amount }
-            if o.side == .Buy && with_fee(amount, o.price).gt(a.free()) {
+            let amount = if o.side.opens() { o.amount } else { o.amount.min(a.most(symbol, o.side)) }
+            let why = a.blocked(symbol, o.side)
+            if !why.is_empty() {
+                news.push("$symbol $what cancelled: $why")
+                continue
+            }
+            if needs(o.side, amount, o.price).gt(a.free()) {
                 news.push("$symbol $what cancelled: the price jumped past what you could pay")
                 continue
             }
-            a.settle(symbol, o.side, o.kind, amount, times(amount, o.price), bar.open_ms)
+            a.settle(symbol, o.side, o.kind, amount, times(amount, o.price), bar.open_ms, bar.open_ms + 60_000)
             news.push("$symbol $what filled: ${amount.normalize()} at ${o.price.normalize()}")
         }
+        // The second time only matters to a short that a limit opened just now.
+        if a.force(symbol, bar) is .Some(price) { news.push("$symbol short closed by force at ${price.normalize()}: it lost all the money set aside for it") }
     }
     news
+}
+
+/// Closes a short that this minute's price took everything from, and returns the price. A real
+/// exchange does this too, a little earlier.
+fn Account.force(mut a: Account, symbol: str, bar: charts.core.Bar) -> Option<decimal.Decimal> {
+    for i in 0..a.shorts.len() {
+        if a.shorts[i].symbol != symbol { continue }
+        let whole = bar.open_ms >= a.shorts[i].from_ms
+        let (high, _) = charts.alerts.reach(mut a.shorts[i].from_ms, bar)?
+        let x = a.shorts[i].clone()
+        let end = x.end()
+        if exact(high).lt(end) { return .None }
+        let price = end.max(exact(if whole { bar.open } else { bar.close }))
+        a.settle(symbol, .Cover, .Stop, x.amount, times(x.amount, price), bar.open_ms, 0)
+        return .Some(price)
+    }
+    .None
+}
+
+/// The price at which buying back takes all the money there is for it: what the short sold for, and
+/// as much again.
+pub fn Short.end(x: Short) -> decimal.Decimal { over(over(plus(x.got, x.got), plus(decimal.Decimal.ONE, fee_rate())), x.amount) }
+
+/// What closing would give back at the last price, before the fee, or what was set aside when there is
+/// no price yet.
+pub fn Short.value(x: Short, last: Option<f64>) -> decimal.Decimal {
+    if last is .Some(p) { minus(plus(x.got, x.got), times(x.amount, exact(p))).max(decimal.Decimal.ZERO) } else { x.got }
 }
 
 fn Account.waiting(a: Account, id: u64) -> bool {
@@ -228,13 +304,47 @@ fn Account.waiting(a: Account, id: u64) -> bool {
     false
 }
 
-/// Books a trade. `money` is before the fee.
-fn Account.settle(mut a: Account, symbol: str, side: Side, kind: Kind, amount: decimal.Decimal, money: decimal.Decimal, ms: i64) {
+/// `whole * part / of`, or all of it for the last part, so nothing is lost to rounding.
+fn share(whole: decimal.Decimal, part: decimal.Decimal, of: decimal.Decimal) -> decimal.Decimal {
+    if part.ge(of) { return whole }
+    try { whole.saturating_mul(part).div_with(of, .TowardZero)?.trunc_dp(8) } catch { _ => decimal.Decimal.ZERO }
+}
+
+/// Books a trade. `money` is before the fee. A new short is checked from the minute `from_ms` on.
+fn Account.settle(mut a: Account, symbol: str, side: Side, kind: Kind, amount: decimal.Decimal, money: decimal.Decimal, ms: i64, from_ms: i64) {
     let fee = times(money, fee_rate())
     let at = a.holdings.len()
     for i in 0..a.holdings.len() { if a.holdings[i].symbol == symbol { at = i } }
     let gained = decimal.Decimal.ZERO
-    if side == .Buy {
+    let done = false
+    if side == .Short {
+        // What it sold for isn't cash: it stays with the lender, with as much again from the cash.
+        let got = minus(money, fee)
+        a.cash = minus(a.cash, got)
+        let i: u64 = 0
+        while i < a.shorts.len() && a.shorts[i].symbol != symbol { i += 1 }
+        if i == a.shorts.len() { a.shorts.push(Short { symbol: symbol.clone(), amount, got, from_ms }) }
+        else {
+            a.shorts[i].amount = plus(a.shorts[i].amount, amount)
+            a.shorts[i].got = plus(a.shorts[i].got, got)
+        }
+    } else if side == .Cover {
+        let i: u64 = 0
+        while i < a.shorts.len() && a.shorts[i].symbol != symbol { i += 1 }
+        let x = a.shorts[i].clone()
+        done = amount.ge(x.amount)
+        let got = share(x.got, amount, x.amount)
+        gained = minus(got, plus(money, fee)).max(minus(decimal.Decimal.ZERO, got))
+        a.cash = plus(a.cash, plus(got, gained))
+        a.gained = plus(a.gained, gained)
+        a.shorts[i].amount = minus(x.amount, amount)
+        a.shorts[i].got = minus(x.got, got)
+        if done {
+            let left: Vec<Short> = []
+            for y in a.shorts { if y.symbol != symbol { left.push(y.clone()) } }
+            a.shorts = left
+        }
+    } else if side == .Buy {
         let paid = plus(money, fee)
         a.cash = minus(a.cash, paid)
         if at == a.holdings.len() { a.holdings.push(Holding { symbol: symbol.clone(), amount, cost: paid }) }
@@ -244,30 +354,35 @@ fn Account.settle(mut a: Account, symbol: str, side: Side, kind: Kind, amount: d
         }
     } else {
         let h = a.holdings[at].clone()
-        // The last sale takes all of the cost that is left, so nothing is lost to rounding.
-        let all = amount.ge(h.amount)
-        let cost = if all { h.cost } else { try { h.cost.saturating_mul(amount).div_with(h.amount, .TowardZero)?.trunc_dp(8) } catch { _ => decimal.Decimal.ZERO } }
+        done = amount.ge(h.amount)
+        let cost = share(h.cost, amount, h.amount)
         let got = minus(money, fee)
         gained = minus(got, cost)
         a.cash = plus(a.cash, got)
         a.gained = plus(a.gained, gained)
         a.holdings[at].amount = minus(h.amount, amount)
         a.holdings[at].cost = minus(h.cost, cost)
-        if all {
+        if done {
             let left: Vec<Holding> = []
             for x in a.holdings { if x.symbol != symbol { left.push(x.clone()) } }
             a.holdings = left
-            // Nothing is left for the other sales, such as the target next to a stop.
-            let orders: Vec<Order> = []
-            for o in a.orders { if o.symbol != symbol || o.side == .Buy { orders.push(o.clone()) } }
-            a.orders = orders
         }
+    }
+    if done {
+        // Nothing is left for the other orders that close it, such as the target next to a stop.
+        let orders: Vec<Order> = []
+        for o in a.orders { if o.symbol != symbol || o.side != side { orders.push(o.clone()) } }
+        a.orders = orders
     }
     a.trades.push(Trade { ms, symbol: symbol.clone(), side, kind, amount, money, fee, gained })
     if a.trades.len() > MOST_TRADES { a.trades = a.trades[a.trades.len() - MOST_TRADES..a.trades.len()].to_vec() }
 }
 
-pub fn Side.word(s: Side) -> str { match s { .Buy => "buy", .Sell => "sell" } }
+pub fn Side.word(s: Side) -> str { match s { .Buy => "buy", .Sell => "sell", .Short => "short", .Cover => "buy back" } }
+/// Whether it takes coins from the market.
+pub fn Side.buys(s: Side) -> bool { s == .Buy || s == .Cover }
+/// Whether it opens a position or adds to one, rather than closing it.
+pub fn Side.opens(s: Side) -> bool { s == .Buy || s == .Short }
 pub fn Kind.word(k: Kind) -> str { match k { .Market => "market", .Limit => "limit", .Stop => "stop" } }
 
 /// Money with a fixed number of decimals, cut off rather than rounded up.

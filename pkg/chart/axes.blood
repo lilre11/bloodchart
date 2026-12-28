@@ -11,6 +11,7 @@ fn round_step(least: f64) -> f64 {
 
 /// Round prices to label, at least `gap` points apart.
 pub fn price_ticks(s: Scale, gap: f64) -> Vec<f64> {
+    if s.log { return log_ticks(s, gap) }
     let out: Vec<f64> = []
     let least = (s.top - s.bottom) * gap / s.h
     if !(least > 0.0) || !least.is_finite() { return out }
@@ -22,6 +23,24 @@ pub fn price_ticks(s: Scale, gap: f64) -> Vec<f64> {
         i += 1.0
     }
     out
+}
+
+/// The same on a log scale, where the steps grow with the price. A step depends on the price alone,
+/// so labels stay put while the chart moves, unless it spans many powers of ten.
+fn log_ticks(s: Scale, gap: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    // Two labels `gap` apart differ by this factor.
+    let apart = ((s.top / s.bottom).ln() * gap / s.h).exp()
+    if !(apart - 1.0 > 0.0000001) || !apart.is_finite() || !(s.bottom > 0.0) { return out }
+    let at = s.bottom
+    loop {
+        let step = round_step(at * (apart - 1.0))
+        // The next multiple of the step. The small part keeps a multiple from finding itself again.
+        at = ((at / step + 0.000001).floor() + 1.0) * step
+        if !(at <= s.top) { return out }
+        // Where the step grows, the next multiple can be too close.
+        if out.is_empty() || at >= out[out.len() - 1] * apart * 0.999999 { out.push(at) }
+    }
 }
 
 /// A clock change: from `from_ms` on, local time is UTC plus `offset_ms`.

@@ -82,6 +82,8 @@ pub enum Msg {
     LeaveReplay
     /// Draws the Lua indicator from this file, or takes it away.
     ToggleLua(str)
+    /// Changes between the plain and the log price scale.
+    ToggleLog
 }
 
 /// Whether older candles can be loaded.
@@ -167,6 +169,8 @@ pub struct State {
     pub decimals: u64 = 2
     pub zone: Vec<charts.chart.Shift> = []
     pub cam: charts.chart.Camera = charts.chart.Camera { right: 0.0 }
+    /// Whether the prices are on a log scale. The panes under them never are.
+    pub log: bool = false
     pub w: f64 = 0.0
     pub h: f64 = 0.0
     pub held: Option<f32> = .None
@@ -258,7 +262,7 @@ pub fn State.pane_h(s: State) -> f64 {
 /// Height of the price chart alone.
 pub fn State.plot_h(s: State) -> f64 { std.num.max<f64>(s.area_h() - s.pane_h() * s.panes().to_f64(), 1.0) }
 
-pub fn State.scale(s: State) -> Option<charts.chart.Scale> { charts.chart.fit(s.bars, s.cam, s.plot_w(), s.plot_h()) }
+pub fn State.scale(s: State) -> Option<charts.chart.Scale> { charts.chart.fit(s.bars, s.cam, s.plot_w(), s.plot_h(), s.log) }
 
 /// Empties the chart for another pair or timeframe.
 pub fn State.open(mut s: State, symbol: str, tf: charts.core.Timeframe) {
@@ -411,6 +415,7 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
         ("layouts", std.json.encode(s.layouts))
         ("paper", std.json.encode(s.paper))
         ("lua", std.json.encode(s.lua_on))
+        ("log", std.json.encode(s.log))
     ]
     let out: Vec<(str, str)> = []
     for x in all { if !s.unread.contains(x.0) { out.push(x.clone()) } }
@@ -828,6 +833,10 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.show_lua(files)
             s.resave = true
         }
+        .ToggleLog => {
+            s.log = !s.log
+            s.resave = true
+        }
     }
     false
 }
@@ -902,18 +911,19 @@ fn State.pull(mut s: State, p: (f64, f64)) {
         .B => now.b = to
         .Whole => {
             let bars = ((p.0 - drag.from.0) / s.cam.per_bar).round()
-            let up = sc.price(p.1) - sc.price(drag.from.1)
-            now.a = s.shifted(now.a, bars, up)
-            now.b = s.shifted(now.b, bars, up)
+            let down = p.1 - drag.from.1
+            now.a = s.shifted(now.a, bars, sc, down)
+            now.b = s.shifted(now.b, bars, sc, down)
         }
     }
     for i in 0..s.drawings.len() { if s.drawings[i].id == now.id { s.drawings[i] = now.clone() } }
     s.drag = .Some(move drag)
 }
 
-fn State.shifted(s: State, p: charts.chart.Point, bars: f64, up: f64) -> charts.chart.Point {
+/// A point moved by whole bars and by a height on screen, so a drawing keeps its look on any scale.
+fn State.shifted(s: State, p: charts.chart.Point, bars: f64, sc: charts.chart.Scale, down: f64) -> charts.chart.Point {
     let ms = if bars == 0.0 { p.ms } else { charts.chart.when(s.bars, s.step_ms, charts.chart.place(s.bars, s.step_ms, p.ms) + bars) }
-    charts.chart.Point { ms, price: s.rounded(p.price + up) }
+    charts.chart.Point { ms, price: s.rounded(sc.price(sc.y(p.price) + down)) }
 }
 
 /// Saves what is on screen under the typed name, replacing a layout of that name.
@@ -1077,7 +1087,7 @@ fn since(mut all: Vec<charts.feed.Since>, symbol: str, from_ms: i64) {
 }
 
 /// What the watch connection should carry: a quote for each pair listed or held, and minutes for
-/// each pair with an alert or a paper order waiting.
+/// each pair with an alert or a paper order waiting, or sold short.
 pub fn State.watch_list(s: State) -> charts.feed.Watch {
     let minutes: Vec<charts.feed.Since> = []
     for a in s.alerts {
@@ -1086,6 +1096,10 @@ pub fn State.watch_list(s: State) -> charts.feed.Watch {
     for o in s.paper.orders { since(mut minutes, o.symbol, o.from_ms) }
     let symbols = s.watched.clone()
     for h in s.paper.holdings { if !symbols.contains(h.symbol) { symbols.push(h.symbol.clone()) } }
+    for x in s.paper.shorts {
+        since(mut minutes, x.symbol, x.from_ms)
+        if !symbols.contains(x.symbol) { symbols.push(x.symbol.clone()) }
+    }
     charts.feed.Watch { symbols, minutes }
 }
 
@@ -1099,7 +1113,7 @@ pub fn State.quote(mut s: State, q: charts.feed.Quote) {
     s.quotes.push(q.clone())
 }
 
-/// Checks a pair's alerts and paper orders against one of its minutes.
+/// Checks a pair's alerts, paper orders and short against one of its minutes.
 pub fn State.minute(mut s: State, symbol: str, bar: charts.core.Bar) {
     for i in 0..s.alerts.len() {
         if s.alerts[i].symbol != symbol || s.alerts[i].fired_ms != 0 { continue }
@@ -1108,6 +1122,7 @@ pub fn State.minute(mut s: State, symbol: str, bar: charts.core.Bar) {
         if fired || s.alerts[i].from_ms != from { s.resave = true }
     }
     for o in s.paper.orders { if o.symbol == symbol && bar.closed && bar.open_ms >= o.from_ms { s.resave = true } }
+    for x in s.paper.shorts { if x.symbol == symbol && bar.closed && bar.open_ms >= x.from_ms { s.resave = true } }
     let news = s.paper.minute(symbol, bar)
     if news.is_empty() { return }
     for x in news { s.fills.push(x.clone()) }

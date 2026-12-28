@@ -20,7 +20,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 - **Drawings:** trendlines, horizontal levels and Fibonacci levels. They belong to their pair and show on every timeframe.
 - **Layouts:** save a pair, timeframe and set of indicators under a name.
 - **Watchlist and price alerts.** Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks.
-- **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees.
+- **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees, and short selling.
 - **[Bar replay](#paper-trading-and-replay)** with a practice account.
 - **[CSV files](#open-a-csv-file)** with your own candles.
 
@@ -30,6 +30,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 |---|---|
 | Open another pair | Press `/`, or click the pair's name at the top left. Type, choose with ↑ and ↓, and press Enter. |
 | Zoom, move | Scroll the mouse wheel, drag the chart |
+| Show equal percentages at equal heights | **Log** at the bottom left. Charts with prices of 0 or less stay as they are. |
 | Go back to the newest candle | Double-click the chart |
 | Add an indicator or change its settings | **Indicators** at the top |
 | Draw | **Trend**, **Level** or **Fib** on the left, then click the chart: once for a level, twice for the others |
@@ -56,7 +57,9 @@ Paper trading only takes pairs priced in USDT, so `EURUSDUSDC.P` can be charted 
 The **Paper** tab buys and sells at live prices with pretend money. Nothing is sent to an exchange.
 
 - **Market orders** fill from the real order book. **Limit orders** fill only once the price has gone past them. **Stop orders** fill at their price, or worse if the price jumps over it.
-- **Every trade costs 0.1%.** Borrowing, short selling, leverage and funding payments aren't simulated.
+- **Short** sells borrowed coins, and **Buy back** closes the short. It sets aside as much money as you sell for, and can't lose more than that: once it is gone, at about twice the price, the short is closed.
+- **One direction at a time.** Sell what you hold of a pair before you short it, and the other way round.
+- **Every trade costs 0.1%.** Leverage, funding payments and interest on borrowed coins aren't simulated.
 - **Waiting orders** are checked against the minutes missed while the app was closed, up to about 13 days.
 
 **Replay** hides everything after the candle you click, so neither indicators nor orders can see ahead. It has its own practice money, which is gone when you leave the replay. Your paper account and alerts carry on with live prices.
@@ -119,8 +122,9 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | Connection refused for 3 minutes, then silent for 3 minutes | Reconnected both times, with no candle missing |
 | Indicators against pandas, on 6,326 real candles | All match to 1 part in a trillion |
 | 30 paper orders over three days of real candles | Every fill, fee and gain matches a separate calculation |
+| 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 6.1 ms and 99% under 11.3 ms, on one PC with integrated graphics |
-| Automated tests | 139 pass |
+| Automated tests | 153 pass |
 
 **Not done yet:** a 24-hour recording without a missing candle. The first try stopped after 3 hours, with every candle correct up to then. Indicators haven't been compared with TradingView's own values.
 

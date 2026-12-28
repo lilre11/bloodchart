@@ -37,10 +37,10 @@ test "the camera can't lose the data" {
 
 test "the scale contains every visible price" {
     let data = bars(50, 0, 60_000)
-    let s = fit(data, Camera { right: 50.0, per_bar: 10.0 }, 200.0, 400.0) ?? fail std.Malformed { at: 0 }
+    let s = fit(data, Camera { right: 50.0, per_bar: 10.0 }, 200.0, 400.0, false) ?? fail std.Malformed { at: 0 }
     assert s.y(61.0) > 0.0 && s.y(9.0) < 400.0
     assert near(s.price(s.y(33.0)), 33.0)
-    assert fit([], Camera { right: 0.0 }, 200.0, 400.0) is .None
+    assert fit([], Camera { right: 0.0 }, 200.0, 400.0, false) is .None
 }
 
 test "price labels are round and spaced" {
@@ -50,11 +50,59 @@ test "price labels are round and spaced" {
     assert price_ticks(Scale { top: 0.00005, bottom: 0.00001, h: 300.0 }, 40.0).len() >= 3
 }
 
+test "on a log scale equal percentages are equally tall" {
+    let data = bars(50, 0, 60_000)
+    let cam = Camera { right: 50.0, per_bar: 10.0 }
+    let s = fit(data, cam, 200.0, 400.0, true) ?? fail std.Malformed { at: 0 }
+    assert s.log && s.y(61.0) > 0.0 && s.y(9.0) < 400.0
+    assert near(s.y(10.0) - s.y(20.0), s.y(20.0) - s.y(40.0))
+    for p in [9.0f64, 33.0, 61.0] { assert near(s.price(s.y(p)), p) }
+    // 0 and less are far below the plot, but still a number.
+    for p in [0.0f64, -5.0] { assert s.y(p) > 400.0 && s.y(p).is_finite() }
+    // A price that never moves still gets a height.
+    let still = [charts.core.Bar { open_ms: 0, open: 5.0, high: 5.0, low: 5.0, close: 5.0, volume: 1.0 }]
+    let flat = fit(still, Camera { right: 1.0, per_bar: 10.0 }, 200.0, 400.0, true) ?? fail std.Malformed { at: 0 }
+    assert near(flat.y(5.0), 200.0)
+}
+
+test "prices of 0 or less get a plain scale" {
+    let data = bars(10, 0, 60_000)
+    let cam = Camera { right: 10.0, per_bar: 10.0 }
+    for low in [0.0f64, -37.0] {
+        data[4].low = low
+        let s = fit(data, cam, 200.0, 400.0, true) ?? fail std.Malformed { at: 0 }
+        assert !s.log && s.y(low) < 400.0
+    }
+}
+
+test "log price labels are round, spaced, and stay put" {
+    let ticks = price_ticks(Scale { top: 1100.0, bottom: 0.9, h: 700.0, log: true }, 46.0)
+    assert ticks[0] == 1.0 && ticks[ticks.len() - 1] == 1000.0 && ticks.len() >= 7
+    for top in [1.001f64, 1.05, 1.7, 30.0, 4000.0, 1e9] {
+        for bottom in [0.00000412f64, 0.37, 1.0, 63_250.0] {
+            let s = Scale { top: bottom * top, bottom, h: 600.0, log: true }
+            let all = price_ticks(s, 46.0)
+            assert all.len() >= 2
+            for i in 0..all.len() {
+                assert s.y(all[i]) > -0.001 && s.y(all[i]) < 600.001
+                if i > 0 { assert s.y(all[i - 1]) - s.y(all[i]) > 45.9 && s.y(all[i - 1]) - s.y(all[i]) < 46.0 * 6.0 }
+            }
+            // Moved by a twentieth of the view, what is still in it keeps its label.
+            let on = std.f64.pow(top, 0.05)
+            let up = Scale { top: s.top * on, bottom: s.bottom * on, h: 600.0, log: true }
+            let kept: u64 = 0
+            for t in price_ticks(up, 46.0) { if all.contains(t) { kept += 1 } }
+            // Only a range far beyond any real chart may pick other labels.
+            assert top > 1e6 || kept + 2 >= all.len()
+        }
+    }
+}
+
 test "candles merge when they are too narrow to see" {
     let data = bars(1000, 0, 60_000)
     let cam = Camera { right: 1000.0, per_bar: 0.1 }
     let out: Vec<ui.PaintRect> = []
-    let scale = fit(data, cam, 100.0, 100.0) ?? fail std.Malformed { at: 0 }
+    let scale = fit(data, cam, 100.0, 100.0, false) ?? fail std.Malformed { at: 0 }
     candles(data, cam, scale, 100.0, 0, mut out)
     // 100 columns, each one volume bar and one wick.
     assert out.len() == 200

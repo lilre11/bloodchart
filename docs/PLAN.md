@@ -234,7 +234,7 @@ The **Paper** tab on the right holds 10,000 pretend USDT. It buys and sells with
 - **Stop orders** fill at their own price, or at the minute's open if that is worse. A stop buy that jumps out of reach is cancelled.
 - **Same minute:** when a stop and a limit could both fill, the stop goes first.
 - **While the app is closed**, orders wait. On the next start they are checked against every minute missed, up to about 13 days.
-- **Not simulated:** borrowing, short selling, pairs not priced in USDT, Binance's price and amount steps, and the effect of your own order on the price.
+- **Not simulated:** pairs not priced in USDT, Binance's price and amount steps, and the effect of your own order on the price.
 - **Limits:** 40 waiting orders, and the last 500 trades are kept.
 - **Storage:** one more row in `settings`. No new tables.
 
@@ -317,6 +317,40 @@ Binance's futures market lists contracts on these (`TRADIFI_PERPETUAL`), 273 on 
 | Pretend market order for 1,000 USDT of SPYUSDT.P | Filled from the futures order book at 739.18, fee 0.999. |
 | 11 minutes of 1-minute candles, the busy SPYUSDT.P and the quiet EURUSDUSDC.P | No drops. All 1,010 saved candles of each match Binance. |
 | Tests | 139 of 139 pass. |
+
+## Log price scale (29 December 2026)
+
+**Log**, at the bottom left, puts the prices on a log scale, for every pair, and is remembered.
+
+- **Only the price chart** changes. The panes under it stay plain, and so does a chart with prices of 0 or less.
+- **Labels** are round numbers whose steps grow with the price, so the gaps between them are uneven.
+- **Trendlines** stay straight on screen between their two points, so the prices along them differ between the two scales. Fibonacci levels are the same prices on both.
+- **Storage:** one more row in `settings` (`log`).
+
+| Check | Result |
+|---|---|
+| BTCUSDT 1d in the app, plain and log | Same candles; the setting is saved. |
+| Dragging a drawing and placing an alert on the log scale | Both land where the mouse is, to 0.01 of a point. |
+| Tests | 144 of 144 pass. |
+
+## Paper trading: short selling (29 December 2026)
+
+**Short** sells borrowed coins and **Buy back** closes the short, in the paper account and in replays, with market, limit and stop orders.
+
+- **Money:** a short sets aside as much cash as it sells for, so there is no leverage.
+- **Forced close:** when buying back would take what it sold for and all it set aside, it is closed, at about twice the price. It never loses more, even when the price jumps past that point. A real exchange closes a little earlier.
+- **Same minute:** stops go first, then a forced close, then limits.
+- **While the app is closed**, an open short is checked against the minutes missed, like a waiting order.
+- **One direction per pair.** Orders for both can wait; once one fills, the other is cancelled when its price comes.
+- **Not simulated:** interest, funding and whether there are coins to borrow.
+- **Storage:** inside the `paper` row. Older accounts still open. A version from before this can't read an account that has shorted; it says so and leaves it alone.
+
+| Check | Result |
+|---|---|
+| 36 orders and 3 shorts caught up over three days of real candles, four pairs | 25 trades, one of them a forced close, and 5 orders cancelled for the other direction. Every fill, fee, gain and the cash match a separate Python calculation to the last digit. |
+| Short 1,000 USDT of BTCUSDT and buy back 40%, with the buttons | Filled from the real order book. |
+| Random trading in both directions, 60 accounts over 119 minutes each | Cash, the cost of what is held and what shorts set aside always equal the start plus the gains. |
+| Tests | 153 of 153 pass. |
 
 ## Setup
 

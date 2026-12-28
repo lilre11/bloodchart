@@ -165,6 +165,29 @@ test "a drawing is made with two clicks, dragged and deleted" {
     assert s.drawings.is_empty()
 }
 
+test "on a log scale a dragged drawing follows the mouse and keeps its look" {
+    let s = shown(0, 300)
+    let bars = hours(0, 300)
+    for i in 0..bars.len() { bars[i].high = 2.0 + i.to_f64() }
+    s.take(bars)
+    s.decimals = 8
+    assert !(s.scale() ?? fail std.Malformed { at: 0 }).log
+    let _ = s.on(.ToggleLog)
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    assert sc.log && s.resave && s.saves().contains(("log", "true"))
+    let _ = s.on(.Tool(.Line))
+    let _ = s.on(.Grab { x: 200.0, y: 100.0, clicks: 1 })
+    let _ = s.on(.Grab { x: 400.0, y: 200.0, clicks: 1 })
+    let _ = s.on(.Grab { x: 300.0, y: 150.0, clicks: 1 })
+    let _ = s.on(.Move { x: 300.0, y: 210.0 })
+    let _ = s.on(.Drop)
+    let d = s.drawings[0].clone()
+    assert (sc.y(d.a.price) - 160.0).abs() < 0.01 && (sc.y(d.b.price) - 260.0).abs() < 0.01
+    // An alert goes where the mouse is, too.
+    let _ = s.on(.AlertAt(120.0))
+    assert (sc.y(s.alerts[0].price) - 120.0).abs() < 0.01
+}
+
 test "drawings on another pair can't be touched" {
     let s = shown(0, 300)
     let _ = s.on(.Tool(.Level))
@@ -219,6 +242,37 @@ test "a market order waits for its own pair's order book" {
     assert s.watch_list().symbols.contains("BTCUSDT")
     s.book("BTCUSDT", BOOK, "")
     assert s.paper.trades.len() == 1
+}
+
+test "a short is watched every minute until it is closed" {
+    let s = trading()
+    let _ = s.on(.TicketSize("150"))
+    let _ = s.on(.Trade(.Short))
+    s.book("BTCUSDT", BOOK, "")
+    assert s.paper.owed("BTCUSDT") == decimal.Decimal.from_u64(100)
+    let list = s.watch_list()
+    assert list.symbols.contains("BTCUSDT") && list.minutes == [charts.feed.Since { symbol: "BTCUSDT", from_ms: s.paper.shorts[0].from_ms }]
+    let from = s.paper.shorts[0].from_ms / 60_000
+    s.resave = false
+    let bar = at_price(2.0, 1.0, from)
+    bar.closed = true
+    s.minute("BTCUSDT", bar)
+    // The next start only has to check what comes after.
+    assert s.resave && s.fills.is_empty() && s.watch_list().minutes[0].from_ms == (from + 1) * 60_000
+    s.minute("BTCUSDT", at_price(3.5, 1.0, from + 1))
+    assert s.fills.len() == 1 && s.fills[0].contains("by force") && s.watch_list().minutes.is_empty()
+}
+
+test "a short in a replay is closed by the next candle's high" {
+    let bars = waves(120, 120, 0)
+    let last = bars[60].close
+    bars[61].high = last * 3.0
+    let s = replaying(bars, 60)
+    let _ = s.on(.TicketSize("1000"))
+    let _ = s.on(.Trade(.Short))
+    assert s.replay.account.shorts.len() == 1 && s.paper == charts.paper.fresh()
+    let _ = s.on(.NextBar)
+    assert s.replay.account.shorts.is_empty() && s.replay.account.gained.to_f64() < -998.9 && s.replay.account.gained.to_f64() >= -999.0
 }
 
 test "a waiting paper order gets its minutes, fills once and says so" {
@@ -782,7 +836,7 @@ test "a setting that can't be read is never written over" {
     let s = shown(0, 300)
     let names: Vec<str> = []
     for x in s.saves() { names.push(x.0.clone()) }
-    assert names == ["watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua"]
+    assert names == ["watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log"]
     s.cannot_read("layouts")
     s.cannot_read("paper")
     assert s.trouble == "Can't read saved layouts, paper: not saving changes to them"
@@ -792,5 +846,5 @@ test "a setting that can't be read is never written over" {
     assert s.resave && s.layouts.len() == 1
     let left: Vec<str> = []
     for x in s.saves() { left.push(x.0.clone()) }
-    assert left == ["watchlist", "alerts", "indicators", "drawings", "lua"]
+    assert left == ["watchlist", "alerts", "indicators", "drawings", "lua", "log"]
 }

@@ -54,15 +54,27 @@ pub fn Camera.pick(c: Camera, x: f64, w: f64, n: u64) -> Option<u64> {
     if at >= 0.0 && at < n.to_f64() { .Some(at.to_u64()) } else { .None }
 }
 
-/// Maps prices to heights in a plot `h` tall.
+/// Maps prices to heights in a plot `h` tall. With `log`, equal heights are equal percentages; `top`
+/// and `bottom` must then be above 0.
 @derive(Copy, Show)
-pub struct Scale { pub top: f64, pub bottom: f64, pub h: f64 }
+pub struct Scale { pub top: f64, pub bottom: f64, pub h: f64, pub log: bool = false }
 
-pub fn Scale.y(s: Scale, price: f64) -> f64 { (s.top - price) / (s.top - s.bottom) * s.h }
-pub fn Scale.price(s: Scale, y: f64) -> f64 { s.top - y / s.h * (s.top - s.bottom) }
+/// Lower than any price. A log scale puts 0 and less here, far below the plot.
+const LEAST_PRICE: f64 = 0.000000000001
 
-/// Fits the visible bars, with room above for the legend and below for volume.
-pub fn fit(bars: [charts.core.Bar], cam: Camera, w: f64, h: f64) -> Option<Scale> {
+pub fn Scale.y(s: Scale, price: f64) -> f64 {
+    if s.log { return (s.top / std.num.max<f64>(price, LEAST_PRICE)).ln() / (s.top / s.bottom).ln() * s.h }
+    (s.top - price) / (s.top - s.bottom) * s.h
+}
+
+pub fn Scale.price(s: Scale, y: f64) -> f64 {
+    if s.log { return s.top * ((s.bottom / s.top).ln() * y / s.h).exp() }
+    s.top - y / s.h * (s.top - s.bottom)
+}
+
+/// Fits the visible bars, with room above for the legend and below for volume. Prices of 0 or less
+/// have no place on a log scale, so bars with any get a plain one.
+pub fn fit(bars: [charts.core.Bar], cam: Camera, w: f64, h: f64, log: bool) -> Option<Scale> {
     let (lo, hi) = cam.span(w, bars.len)
     if lo >= hi || h < 1.0 { return .None }
     let top = bars[lo].high
@@ -70,6 +82,10 @@ pub fn fit(bars: [charts.core.Bar], cam: Camera, w: f64, h: f64) -> Option<Scale
     for i in lo..hi {
         top = std.num.max<f64>(top, bars[i].high)
         bottom = std.num.min<f64>(bottom, bars[i].low)
+    }
+    if log && bottom > 0.0 {
+        let part = (std.num.max<f64>((top / bottom).ln(), 0.001) * 0.12).exp()
+        return .Some(Scale { top: top * part, bottom: bottom / part, h, log: true })
     }
     let room = if top > bottom { top - bottom } else { std.num.max<f64>(top.abs() * 0.001, 0.00000001) }
     .Some(Scale { top: top + room * 0.12, bottom: bottom - room * 0.12, h })
