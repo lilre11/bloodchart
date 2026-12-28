@@ -225,6 +225,11 @@ pub fn main() -> u8 {
         let file: Option<State> = .None
         let i: u64 = 0
         while i < args.len() {
+            // A flag with nothing after it would otherwise be taken for a CSV file.
+            if (args[i] == "--data" || args[i] == "--lua") && i + 1 == args.len() {
+                std.sys.Stdio.eprintln("${args[i]} needs a file after it")
+                return 1
+            }
             if args[i] == "--data" && i + 1 < args.len() {
                 i += 1
                 data = args[i].clone()
