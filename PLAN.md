@@ -186,14 +186,14 @@ Added: a watchlist, price alerts, and `record.exe`, which saves live candles wit
 
 - **Alerts** go off once. They check each minute's high and low, and catch up on minutes missed while the app was closed or offline (up to 20,000 minutes, about two weeks). They only go off while the app runs.
 - **One gap:** in the minute an alert is made, only the prices the app receives count, because that minute's high may be older than the alert. A spike between two updates, or during a dropout, can be missed in that one minute.
-- **Storage:** the watchlist and alerts are two rows in the existing `settings` table. No new tables.
+- **Storage:** the watchlist and alerts are two rows in the existing `settings` table. No new tables. A row that can't be read is never written over: the header says so, and changes to it aren't saved.
 
 | Check | Result |
 |---|---|
 | Alerts crossed while the app was closed | 2 of 2 went off with the right minute. 2 just out of reach kept waiting. |
 | Connection refused for 3 minutes, then silent for 3 minutes | Noticed and reconnected both times. All 1,012 saved candles match Binance, and the alert stream missed no minute. |
 | Tests | 47 of 47 pass. |
-| 24 hours, BTCUSDT and the very quiet RKLBBUSDT | **Running** since 18:57 UTC on 27 December. The result goes to `charts/soak/result.txt`. |
+| 24 hours, BTCUSDT and the very quiet RKLBBUSDT | **Not passed yet.** The first run, from 18:57 UTC on 27 December, stopped after 3 hours; its 1,183 saved candles a pair all match Binance. The second started at 17:50 UTC on 28 December. The result goes to `charts/soak/result.txt`. |
 
 Compare any recording with Binance: `python tools/compare.py FILE`. The app or recorder using that file must be closed first.
 
@@ -291,7 +291,7 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 | Reading the file again: a changed, the same, a broken, a missing, an unreadable and a late script, and one in a replay | The line follows the new script at once and matches a fresh run bit for bit; the same text runs nothing; a missing or empty file keeps the last script; a replay still sees only the candles shown. |
 | The legend, through the real view in a headless window and in the app | Under the mouse it gives that candle's value; without it, the newest closed one (`SMA 20   134.57` on the sample, as `luavalues.exe` gives); an open candle or a `nil` shows –. |
 | `pane = true` (`roc10.lua`), through the real view in a headless window and in the app | The line gets its own pane at the bottom, under RSI, with its own scale; the legend sits at the pane's top (`ROC 10   3.75` on the sample, as `luavalues.exe` gives); the mouse in the pane is checked through the real view only (the headless window shows no crosshair). Taking `pane = true` out, or breaking the script, takes the pane away within a second; putting it back brings it back. Only the boolean `true` counts. Scripts without it are drawn as before. |
-| Remembering the line: the window opened five times in a row on one test database (`--data`), headless | Shown, closed and opened without a click: SMA line and `SMA 20   134.57` are there. Hidden, closed and opened: no line. `roc10.lua` shown, closed and opened: its pane and `ROC 10   3.75` come back; an opening without `--lua` in between keeps the record (`lua` = `on`). Layouts (they need a live pair) are checked by state tests, including a layout saved before this. Every window ended with exit code 0. |
+| Remembering the line: the window opened five times in a row on one test database (`--data`), headless | Shown, closed and opened without a click: SMA line and `SMA 20   134.57` are there. Hidden, closed and opened: no line. `roc10.lua` shown, closed and opened: its pane and `ROC 10   3.75` come back; an opening without `--lua` in between keeps the record (`lua` = `on`). A layout saved on live BTCUSDT 1h with the line shown brought both back after a restart on 4h with it hidden. A layout saved before this is checked by a state test. Every window ended with exit code 0. |
 | Tests | 131 of 131 pass. |
 
 To repeat the check: `blood build charts.luavalues.main -o luavalues.exe`, then `./luavalues.exe SCRIPT.lua CANDLES.csv`.
