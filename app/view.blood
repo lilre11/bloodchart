@@ -561,7 +561,7 @@ fn draw_find(s: State, text: str, mut v: ui.View<Msg>) {
     let found = s.found()
     v.col("find", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 56.0), style: shade }) { mut v =>
         v.col("panel", ui.Box { w: .Fixed { pt: 340.0 }, h: .Hug, gap: 2.0, pad: ui.Insets.xy(10.0, 10.0), style: panel }) { mut v =>
-            v.field("text", "Search pairs, such as BTC or ETHUSDT", text, ui.FieldSpec { style: input }) { move t => .Find(t) }
+            v.field("text", "Search, such as BTC, AAPL, SPY or XAU", text, ui.FieldSpec { style: input }) { move t => .Find(t) }
             v.on_key(.Enter, ui.Mods {}, .Choose(s.pick))
             v.on_key(.Escape, ui.Mods {}, .CloseFind)
             v.on_key(.Down, ui.Mods {}, .Step(1))
@@ -698,7 +698,8 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
     let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let row = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(PANEL), radius: 6.0 })
     let here = v.style(ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0 })
-    let name = v.style(ui.Style { color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    // A button, because its label is cut to fit. Text would wrap, and some contracts have long names.
+    let pair = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
     let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
     let bad = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
     let price = v.style(ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
@@ -719,10 +720,11 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
             return
         }
         if !s.watch_down.is_empty() { v.text_box("down", "Not updating: ${s.watch_down}", .Fill, .Hug, bad) }
+        if !s.contracts_down.is_empty() { v.text_box("contracts down", "Contracts not updating: ${s.contracts_down}", .Fill, .Hug, bad) }
         for i in 0..s.watched.len() {
             let symbol = s.watched[i]
             v.row("pair $symbol", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: if symbol == s.symbol && !s.file { here } else { row } }) { mut v =>
-                v.text_box("name", symbol, .Fill, .Hug, name)
+                v.button_box("name", symbol, .Fill, .Fixed { pt: 18.0 }, pair, .OpenWatched(i))
                 for q in s.quotes {
                     if q.symbol != symbol { continue }
                     let change = if q.before > 0.0 { (q.last - q.before) / q.before * 100.0 } else { 0.0 }
@@ -750,7 +752,7 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
             if a.fired_ms != 0 { continue }
             waiting = true
             v.row("alert ${a.id}", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: row }) { mut v =>
-                v.text_box("name", a.symbol, .Fill, .Hug, name)
+                v.button_box("name", a.symbol, .Fill, .Fixed { pt: 18.0 }, pair, .OpenAlert(a.id))
                 v.text_box("price", "${if a.above { "↑" } else { "↓" }} ${show_short(a.price)}", .Fixed { pt: 90.0 }, .Hug, price)
                 v.button_box("remove", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, cross, .DropAlert(a.id))
             }

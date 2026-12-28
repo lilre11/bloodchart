@@ -13,10 +13,11 @@ for symbol, tf in db.execute("select distinct symbol, timeframe from candles").f
     saved = {r[0]: r[1:] for r in db.execute(
         "select open_ms, open, high, low, close, volume from candles where symbol = ? and timeframe = ?", (symbol, tf))}
     first, last, real = min(saved), max(saved), {}
+    base = "https://fapi.binance.com/fapi/v1" if symbol.endswith(".P") else "https://api.binance.com/api/v3"
     at = first
     while at <= last:
         page = json.load(urllib.request.urlopen(
-            f"https://api.binance.com/api/v3/klines?symbol={symbol}&interval={tf}&startTime={at}&endTime={last}&limit=1000"))
+            f"{base}/klines?symbol={symbol.removesuffix('.P')}&interval={tf}&startTime={at}&endTime={last}&limit=1000"))
         if not page:
             break
         real.update({r[0]: tuple(float(x) for x in r[1:6]) for r in page})

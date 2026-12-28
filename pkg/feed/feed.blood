@@ -1,7 +1,14 @@
 namespace charts.feed
 
 const REST: str = "https://api.binance.com/api/v3"
-const LIVE: str = "wss://stream.binance.com:9443/ws"
+const LIVE: str = "wss://stream.binance.com:9443"
+
+/// The same for futures, where Binance lists stocks, ETFs, commodities and currencies.
+const CONTRACTS_REST: str = "https://fapi.binance.com/fapi/v1"
+const CONTRACTS_LIVE: str = "wss://fstream.binance.com/market"
+
+fn rest(contracts: bool) -> str { if contracts { CONTRACTS_REST } else { REST } }
+fn live(contracts: bool) -> str { if contracts { CONTRACTS_LIVE } else { LIVE } }
 
 /// Candles per page; Binance's maximum.
 const PAGE: u64 = 1000
@@ -12,8 +19,10 @@ const MAX_PAGES: u64 = 20
 /// Longest gap to fill, in candles. After a longer one, drop what you hold and load it by scrolling.
 pub const MAX_GAP: u64 = PAGE * MAX_PAGES
 
-/// A stream that says nothing for this long is dead. Binance pings every 20 s.
+/// A stream that says nothing for this long is dead. Binance pings every 20 s, but only every few
+/// minutes on futures, so after `ASK_MS` of silence we ping it, and it must answer.
 const STALE_MS: u64 = 45_000
+const ASK_MS: u64 = 25_000
 
 /// Why a download failed, in words for the screen.
 @derive(Eq, Show)
@@ -35,18 +44,25 @@ fn get(url: str) -> str needs { http.Client } fails { FeedError } {
 /// The newest candles, or those that open before `before_ms`. Empty when there are none.
 pub fn history(symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>) -> Vec<charts.core.Bar> needs { http.Client } fails { FeedError } {
     let end = if before_ms is .Some(t) { "&endTime=${t - 1}" } else { "" }
-    let text = get("$REST/klines?symbol=$symbol&interval=${tf.code()}&limit=$PAGE$end")?
+    let text = get("${rest(is_contract(symbol))}/klines?symbol=${wire_name(symbol)}&interval=${tf.code()}&limit=$PAGE$end")?
     try { parse_history(text, before_ms is .None)? } catch { _ => fail FeedError { why: "Binance sent candles that can't be read" } }
 }
 
-/// Every pair that trades now.
+/// Every spot pair that trades now.
 pub fn symbols() -> Vec<Symbol> needs { http.Client } fails { FeedError } {
     let text = get("$REST/ticker/24hr?type=MINI&symbolStatus=TRADING")?
     try { parse_symbols(text)? } catch { _ => fail FeedError { why: "Binance sent a symbol list that can't be read" } }
 }
 
+/// Every contract on a stock, an ETF, a commodity or a currency that trades now.
+pub fn contracts() -> Vec<Symbol> needs { http.Client } fails { FeedError } {
+    let info = get("$CONTRACTS_REST/exchangeInfo")?
+    let day = get("$CONTRACTS_REST/ticker/24hr")?
+    try { parse_contracts(info, day)? } catch { _ => fail FeedError { why: "Binance sent a contract list that can't be read" } }
+}
+
 /// The order book as Binance sends it: the best 1,000 offers on each side.
-pub fn depth(symbol: str) -> str needs { http.Client } fails { FeedError } { get("$REST/depth?symbol=$symbol&limit=1000")? }
+pub fn depth(symbol: str) -> str needs { http.Client } fails { FeedError } { get("${rest(is_contract(symbol))}/depth?symbol=${wire_name(symbol)}&limit=1000")? }
 
 /// How often a waiting stream looks for a new target.
 const LOOK_MS: u64 = 250
@@ -99,7 +115,7 @@ fn broken(e: http.WsConnError) -> FeedError {
 /// Runs one connection until a new target is waiting. Otherwise it only ends by failing.
 fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
-    let url = "$LIVE/${std.text.ascii_lower_str(t.symbol)}@kline_${t.tf.code()}"
+    let url = "${live(is_contract(t.symbol))}/ws/${std.text.ascii_lower_str(wire_name(t.symbol))}@kline_${t.tf.code()}"
     let conn = try { http.WsConn.connect(url, [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
     defer conn.abort()
     // The stream is already open and buffering, so nothing is missed while history loads.
@@ -111,6 +127,7 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
             http.WsConnError.Transport(http.FetchError.Timeout {}) => {
                 quiet += LOOK_MS
                 if quiet >= STALE_MS { fail FeedError { why: "Binance went quiet" } }
+                if quiet == ASK_MS { try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch { e => fail broken(e) } }
                 continue
             }
             e => fail broken(e)

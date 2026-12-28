@@ -36,6 +36,7 @@ TLS 1.3 support was tested on 27 December 2026.
 |---|---|---|
 | Binance `api.binance.com`, `stream.binance.com:9443` | Yes | **First source.** History returned data without a key. |
 | Binance `data-api.binance.vision`, `data-stream.binance.vision` | **No** | Blood can't connect to these. |
+| Binance futures `fapi.binance.com`, `fstream.binance.com` | Yes | Contracts on stocks, ETFs, commodities and currencies, without a key. Tested on 28 December 2026. |
 | Kraken, Coinbase, Bybit | Yes | Second crypto source. |
 | Alpaca (US stocks) | Yes | Phase 4. The free plan streams 30 symbols and needs a key. |
 | Borsa Istanbul | n/a | Distributed through licensed vendors, including delayed and end-of-day data. CSV import until you pick a vendor. |
@@ -127,7 +128,8 @@ The seven indicators, separate panes, trendline, horizontal line and Fibonacci d
 
 - **Paper trading and bar replay.** Done, see below.
 - **Lua indicators.** Done, see below.
-- **US stocks through Alpaca.** Use a paper-account key and send it through a local relay with audited TLS, not Blood's.
+- **Stocks, ETFs, commodities and currencies through Binance futures.** Done, see below.
+- **Real exchange prices for US stocks, through Alpaca.** Use a paper-account key and send it through a local relay with audited TLS, not Blood's.
 - **Borsa Istanbul**, once you have a licensed vendor.
 
 ## Main risks
@@ -296,6 +298,25 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 | Tests | 136 of 136 pass. |
 
 To repeat the check: `blood build charts.luavalues.main -o luavalues.exe`, then `./luavalues.exe SCRIPT.lua CANDLES.csv`.
+
+## Phase 4: stocks, ETFs, commodities and currencies (28 December 2026)
+
+Binance's futures market lists contracts on these (`TRADIFI_PERPETUAL`), 273 on this day. They work like any pair: search, chart, watchlist, alerts, paper trading and replay.
+
+- **Names** end in `.P`, as in `SPYUSDT.P`, because a spot pair could have the same bare name. The name is all that decides which of Binance's addresses is used, so nothing changed in the database.
+- **Crypto futures** aren't listed.
+- **Two watch connections**, one for spot and one for contracts. Each reports its own trouble.
+- **Quiet streams:** Binance pings futures only about every 3 minutes, so after 25 quiet seconds the app pings it. No answer 20 seconds later counts as a dead connection.
+- **Prices** are the contract's, not the exchange's. They move around the clock, and history starts when Binance listed the contract.
+- **Currencies** are few (EUR, GBP and JPY against the dollar, and USDBRL), new and thinly traded. The first three are priced in USDC, so paper trading refuses them.
+- **Not simulated:** funding payments, leverage and the futures fee. Paper trading treats a contract like a coin, with the same 0.1% fee.
+
+| Check | Result |
+|---|---|
+| Alert on SPYUSDT.P crossed while the app was closed | Went off. Two out of reach kept waiting. |
+| Pretend market order for 1,000 USDT of SPYUSDT.P | Filled from the futures order book at 739.18, fee 0.999. |
+| 11 minutes of 1-minute candles, the busy SPYUSDT.P and the quiet EURUSDUSDC.P | No drops. All 1,010 saved candles of each match Binance. |
+| Tests | 139 of 139 pass. |
 
 ## Setup
 

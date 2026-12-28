@@ -1,6 +1,6 @@
 # Blood Charts
 
-A native Windows app for live crypto charts, written in [Blood](https://github.com/anomalyco/blood). It shows Binance's public prices, needs no account or key, and has no code that can place a real order.
+A native Windows app for live charts of crypto, stocks, ETFs, commodities and a few currencies, written in [Blood](https://github.com/anomalyco/blood). It shows Binance's public prices, needs no account or key, and has no code that can place a real order.
 
 ![BTCUSDT 4h with Bollinger Bands, RSI and MACD](docs/screenshot.png)
 
@@ -8,7 +8,7 @@ A native Windows app for live crypto charts, written in [Blood](https://github.c
 
 ## What it does
 
-- **Charts:** live candles from 1 minute to 1 week, for any pair that trades on Binance. Candles are saved, so a chart opens from disk.
+- **Charts:** live candles from 1 minute to 1 week, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk.
 - **Indicators:** SMA, EMA, Bollinger Bands, VWAP, RSI, MACD and ATR, up to 8 at once.
 - **Your own indicators**, in small Lua files.
 - **Drawings:** trendlines, horizontal levels and Fibonacci levels.
@@ -16,6 +16,15 @@ A native Windows app for live crypto charts, written in [Blood](https://github.c
 - **Paper trading** with 10,000 pretend USDT: market, limit and stop orders, with fees.
 - **Bar replay** with a practice account.
 - **CSV files:** open one with `charts.exe FILE.csv`.
+
+## Stocks, ETFs, gold and currencies
+
+Press `/` and type a ticker, such as `AAPL`, `SPY` or `XAU`. There are two kinds:
+
+- **`SPYUSDT.P`**, with `.P` at the end, is a Binance futures contract.
+- **`SPYBUSDT`**, with a `B` after the ticker, is a token on Binance's spot market.
+
+Both follow the real price but trade around the clock, so their candles aren't those of Nasdaq or the NYSE. Contracts only have history from the day Binance listed them, mostly in 2026.
 
 ## Build it
 

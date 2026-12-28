@@ -5,7 +5,7 @@ pub const HEADER: f32 = 44.0
 pub const AXIS_W: f32 = 78.0
 pub const AXIS_H: f32 = 26.0
 /// Width of the watchlist and alerts panel. Hidden when the window is narrower than `SIDE_FROM`.
-pub const SIDE: f64 = 232.0
+pub const SIDE: f64 = 256.0
 const SIDE_FROM: f64 = 720.0
 /// Width of the drawing tools on the left.
 pub const TOOLS: f64 = 64.0
@@ -190,6 +190,8 @@ pub struct State {
     pub alert_why: str = ""
     /// Why the watchlist and alerts aren't being updated, or empty.
     pub watch_down: str = ""
+    /// The same for futures contracts, which have their own connection.
+    pub contracts_down: str = ""
     /// The main loop must send the pairs to the feed again, or save the lists.
     pub relist: bool = false
     pub resave: bool = false
@@ -974,7 +976,7 @@ fn State.add_alert(mut s: State, price: f64) {
 fn State.trade(mut s: State, side: charts.paper.Side) {
     s.sure = false
     if s.deal is .Some(_) && !s.replay.on { return }
-    if s.file || !s.symbol.ends_with("USDT") {
+    if s.file || !charts.feed.in_usdt(s.symbol) {
         s.ticket.why = "Paper trading needs a pair priced in USDT"
         return
     }

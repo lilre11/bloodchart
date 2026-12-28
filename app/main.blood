@@ -74,10 +74,10 @@ fn drain_watch(mut s: State, prices: std.sync.Channel<charts.feed.WatchNews>) ->
     while prices.try_recv() is .Ok(news) {
         changed = true
         match news {
-            .Up => s.watch_down = ""
+            .Up { contracts } => if contracts { s.contracts_down = "" } else { s.watch_down = "" }
             .Quote(q) => s.quote(q)
             .Minute { symbol, bar } => s.minute(symbol, bar)
-            .Down(why) => s.watch_down = why
+            .Down { contracts, why } => if contracts { s.contracts_down = why } else { s.watch_down = why }
         }
     }
     changed
@@ -109,7 +109,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let _ = s.reload_lua(lua)
     if !trouble.is_empty() { s.trouble = trouble.clone() }
     if !s.file { s.want = .Some((symbol, tf)) }
-    for name in watched.split(",") { if charts.feed.plain(name) { s.watched.push(name.clone()) } }
+    for name in watched.split(",") { if charts.feed.usable(name) { s.watched.push(name.clone()) } }
     if charts.alerts.read(alerts) is .Some(list) { s.alerts = list }
     else { s.cannot_read("alerts") }
     if read<Vec<charts.indicators.Spec>>(indicators) is .Some(list) { s.use_indicators(list) }
@@ -128,6 +128,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let targets: std.sync.Channel<charts.feed.Target> = std.sync.Channel.unbounded()
     let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
     let lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
+    let contract_lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
     let prices: std.sync.Channel<charts.feed.WatchNews> = std.sync.Channel.unbounded()
     let quotes = prices.sink()
     let news = events.sink()
@@ -135,7 +136,8 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     scope {
         let worker = fork { work(asks, replies) }
         let feed = fork { charts.feed.follow(targets, news) }
-        let watch = fork { charts.feed.watch(lists, quotes) }
+        let watch = fork { charts.feed.watch(false, lists, quotes) }
+        let contracts = fork { charts.feed.watch(true, contract_lists, quotes) }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         r.set_idle_wait_ms(16)
         let listed = false
@@ -154,7 +156,9 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
             if s.play() { changed = true }
             if s.relist {
                 s.relist = false
-                let _ = lists.try_send(s.watch_list())
+                let all = s.watch_list()
+                let _ = lists.try_send(all.part(false))
+                let _ = contract_lists.try_send(all.part(true))
             }
             if s.resave {
                 s.resave = false
@@ -195,10 +199,12 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         std.tasks.Task.join_ok(move worker)
         std.tasks.Task.cancel(move feed)
         std.tasks.Task.cancel(move watch)
+        std.tasks.Task.cancel(move contracts)
     }
     std.sync.Sink.release(move quotes)
     std.sync.Channel.release(move prices)
     std.sync.Channel.release(move lists)
+    std.sync.Channel.release(move contract_lists)
     std.sync.Sink.release(move news)
     std.sync.Sink.release(move replies)
     std.sync.Channel.release(move events)

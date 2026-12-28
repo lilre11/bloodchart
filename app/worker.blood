@@ -115,8 +115,11 @@ pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql
             }
             .ReadLua(place) => { let _ = out.try_send(.Lua(read_scripts(place))) }
             .Symbols => {
-                let got: Option<Vec<charts.feed.Symbol>> = try { .Some(charts.feed.symbols()?) } catch { _ => .None }
-                if got is .Some(list) { let _ = out.try_send(.Symbols(list)) }
+                // The contracts take longer, and either list is useful without the other.
+                let pairs: Vec<charts.feed.Symbol> = try { charts.feed.symbols()? } catch { _ => [] }
+                if !pairs.is_empty() { let _ = out.try_send(.Symbols(charts.feed.busiest_first(pairs, []))) }
+                let more: Vec<charts.feed.Symbol> = try { charts.feed.contracts()? } catch { _ => [] }
+                if !more.is_empty() { let _ = out.try_send(.Symbols(charts.feed.busiest_first(pairs, more))) }
             }
         }
     }

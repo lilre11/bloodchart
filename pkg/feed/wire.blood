@@ -58,13 +58,32 @@ pub fn parse_history(text: str, newest: bool) -> Vec<charts.core.Bar> fails { st
 @derive(Eq, Show)
 pub struct Symbol { pub name: str, pub turnover: f64 }
 
+/// Ends this app's name for a futures contract, as in `SPYUSDT.P`. Binance itself uses the bare name,
+/// which a spot pair could have too.
+const CONTRACT: str = ".P"
+
+/// Whether a name is a futures contract's: a stock, an ETF, a commodity or a currency.
+pub fn is_contract(name: str) -> bool { name.ends_with(CONTRACT) }
+
+/// The name Binance uses.
+fn wire_name(name: str) -> str { if is_contract(name) { name.replace(CONTRACT, "") } else { name.clone() } }
+
+/// The name this app uses for what Binance calls `name`.
+fn app_name(name: str, contracts: bool) -> str { if contracts { "$name$CONTRACT" } else { name.clone() } }
+
+/// Whether a saved name can be asked for.
+pub fn usable(name: str) -> bool { plain(wire_name(name)) }
+
+/// Whether the price is in USDT.
+pub fn in_usdt(name: str) -> bool { wire_name(name).ends_with("USDT") }
+
 /// Whether a name is safe to put in a web address as it is.
-pub fn plain(name: str) -> bool {
+fn plain(name: str) -> bool {
     for b in std.bytes.of_str(name) { if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) { return false } }
     !name.is_empty()
 }
 
-/// Decodes the list of pairs, busiest US-dollar pairs first.
+/// Decodes the list of pairs.
 pub fn parse_symbols(text: str) -> Vec<Symbol> fails { std.json.Bad, std.Malformed } {
     let out: Vec<Symbol> = []
     let doc = std.json.Doc.parse(text)?
@@ -76,8 +95,33 @@ pub fn parse_symbols(text: str) -> Vec<Symbol> fails { std.json.Bad, std.Malform
         let volume = (row.get("quoteVolume") ?? fail std.Malformed { at: 0 }).as_str() ?? ""
         if plain(name) { out.push(Symbol { name, turnover: std.num.parse_f64(volume)? }) }
     }
+    out
+}
+
+/// Decodes the contracts on stocks, ETFs, commodities and currencies that trade now. `info` describes
+/// every contract, crypto's included, and `day` has their last day's trading.
+pub fn parse_contracts(info: str, day: str) -> Vec<Symbol> fails { std.json.Bad, std.Malformed } {
+    let names: Vec<str> = []
+    let doc = std.json.Doc.parse(info)?
+    let rows = doc.root().get("symbols") ?? fail std.Malformed { at: 0 }
+    if !rows.is_array() { fail std.Malformed { at: 0 } }
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) {
+        if text_at(row, "contractType")? == "TRADIFI_PERPETUAL" && text_at(row, "status")? == "TRADING" { names.push(text_at(row, "symbol")?) }
+    }
+    let out: Vec<Symbol> = []
+    for s in parse_symbols(day)? {
+        if names.contains(s.name) { out.push(Symbol { name: app_name(s.name, true), turnover: s.turnover }) }
+    }
+    out
+}
+
+/// Both lists as one, busiest US-dollar pairs first.
+pub fn busiest_first(pairs: [Symbol], contracts: [Symbol]) -> Vec<Symbol> {
+    let out = pairs.to_vec()
+    for c in contracts { out.push(c.clone()) }
     out.sort_by({ a, b =>
-        let (x, y) = (a.name.ends_with("USDT"), b.name.ends_with("USDT"))
+        let (x, y) = (in_usdt(a.name), in_usdt(b.name))
         if (x && !y) || (x == y && a.turnover > b.turnover) { .Less }
         else if x == y && a.turnover == b.turnover { .Equal }
         else { .Greater }

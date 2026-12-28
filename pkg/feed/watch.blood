@@ -7,22 +7,31 @@ pub struct Since { pub symbol: str, pub from_ms: i64 }
 
 pub struct Watch { pub symbols: Vec<str>, pub minutes: Vec<Since> }
 
+/// Only the futures contracts, or only the spot pairs. Each kind has its own connection.
+pub fn Watch.part(w: Watch, contracts: bool) -> Watch {
+    let out = Watch { symbols: [], minutes: [] }
+    for s in w.symbols { if is_contract(s) == contracts { out.symbols.push(s.clone()) } }
+    for m in w.minutes { if is_contract(m.symbol) == contracts { out.minutes.push(m.clone()) } }
+    out
+}
+
 /// The last price, and the price 24 hours earlier.
 @derive(Eq, Show)
 pub struct Quote { pub symbol: str, pub last: f64, pub before: f64 }
 
-pub enum WatchNews { Up, Quote(Quote), Minute { symbol: str, bar: charts.core.Bar }, Down(str) }
+/// `Up` and `Down` say which connection they are about.
+pub enum WatchNews { Up { contracts: bool }, Quote(Quote), Minute { symbol: str, bar: charts.core.Bar }, Down { contracts: bool, why: str } }
 
 fn text_at(n: std.json.DocNode, key: str) -> str fails { std.Malformed } {
     (n.get(key) ?? fail std.Malformed { at: 0 }).as_str() ?? fail std.Malformed { at: 0 }
 }
 
 /// Decodes one message of a combined stream, or `None` when it is something else.
-pub fn parse_watch(text: str) -> Option<WatchNews> {
+pub fn parse_watch(text: str, contracts: bool) -> Option<WatchNews> {
     try {
         let doc = std.json.Doc.parse(text)?
         let data = doc.root().get("data") ?? fail std.Malformed { at: 0 }
-        let symbol = text_at(data, "s")?
+        let symbol = app_name(text_at(data, "s")?, contracts)
         if text_at(data, "e")? == "24hrMiniTicker" {
             return .Some(.Quote(Quote { symbol, last: std.num.parse_f64(text_at(data, "c")?)?, before: std.num.parse_f64(text_at(data, "o")?)? }))
         }
@@ -40,14 +49,14 @@ pub fn parse_watch(text: str) -> Option<WatchNews> {
 }
 
 /// Decodes the starting quotes.
-pub fn parse_quotes(text: str) -> Vec<Quote> fails { std.json.Bad, std.Malformed } {
+pub fn parse_quotes(text: str, contracts: bool) -> Vec<Quote> fails { std.json.Bad, std.Malformed } {
     let out: Vec<Quote> = []
     let doc = std.json.Doc.parse(text)?
     let rows = doc.root()
     if !rows.is_array() { fail std.Malformed { at: 0 } }
     let each = rows.elems()
     while each.next(rows) is .Some(row) {
-        out.push(Quote { symbol: text_at(row, "symbol")?, last: std.num.parse_f64(text_at(row, "lastPrice")?)?, before: std.num.parse_f64(text_at(row, "openPrice")?)? })
+        out.push(Quote { symbol: app_name(text_at(row, "symbol")?, contracts), last: std.num.parse_f64(text_at(row, "lastPrice")?)?, before: std.num.parse_f64(text_at(row, "openPrice")?)? })
     }
     out
 }
@@ -56,30 +65,31 @@ fn streams(w: Watch) -> str {
     let out = ""
     for s in w.symbols {
         if !out.is_empty() { out.push("/") }
-        out.push("${std.text.ascii_lower_str(s)}@miniTicker")
+        out.push("${std.text.ascii_lower_str(wire_name(s))}@miniTicker")
     }
     for m in w.minutes {
         if !out.is_empty() { out.push("/") }
-        out.push("${std.text.ascii_lower_str(m.symbol)}@kline_1m")
+        out.push("${std.text.ascii_lower_str(wire_name(m.symbol))}@kline_1m")
     }
     out
 }
 
-fn quotes(symbols: [str]) -> Vec<Quote> needs { http.Client } fails { FeedError } {
+fn quotes(symbols: [str], contracts: bool) -> Vec<Quote> needs { http.Client } fails { FeedError } {
     let names = ""
     for s in symbols {
         if !names.is_empty() { names.push(",") }
         names.push("%22$s%22")
     }
-    let text = get("$REST/ticker/24hr?type=MINI&symbols=%5B$names%5D")?
-    try { parse_quotes(text)? } catch { _ => fail FeedError { why: "Binance sent prices that can't be read" } }
+    // Futures can't be asked for a few, only for one or for all.
+    let text = get(if contracts { "$CONTRACTS_REST/ticker/24hr" } else { "$REST/ticker/24hr?type=MINI&symbols=%5B$names%5D" })?
+    try { parse_quotes(text, contracts)? } catch { _ => fail FeedError { why: "Binance sent prices that can't be read" } }
 }
 
 /// Sends the minutes missed since `m.from_ms`, oldest first.
 fn missed(mut m: Since, out: std.sync.Sink<WatchNews>) needs { http.Client } fails { FeedError } {
     if m.from_ms == 0 { return }
     for _ in 0..MAX_PAGES {
-        let text = get("$REST/klines?symbol=${m.symbol}&interval=1m&limit=$PAGE&startTime=${m.from_ms}")?
+        let text = get("${rest(is_contract(m.symbol))}/klines?symbol=${wire_name(m.symbol)}&interval=1m&limit=$PAGE&startTime=${m.from_ms}")?
         let page = try { parse_history(text, false)? } catch { _ => fail FeedError { why: "Binance sent candles that can't be read" } }
         let n = page.len()
         // A page that isn't full ends at the present, so its last minute can still change.
@@ -93,21 +103,22 @@ fn missed(mut m: Since, out: std.sync.Sink<WatchNews>) needs { http.Client } fai
 }
 
 /// Runs one connection until a new list is waiting. Otherwise it only ends by failing.
-fn watch_session(mut w: Watch, lists: std.sync.Channel<Watch>, out: std.sync.Sink<WatchNews>, mut worked: bool)
+fn watch_session(mut w: Watch, contracts: bool, lists: std.sync.Channel<Watch>, out: std.sync.Sink<WatchNews>, mut worked: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
-    let conn = try { http.WsConn.connect("wss://stream.binance.com:9443/stream?streams=${streams(w)}", [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
+    let conn = try { http.WsConn.connect("${live(contracts)}/stream?streams=${streams(w)}", [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
     defer conn.abort()
-    if w.symbols.len() > 0 { for q in quotes(w.symbols)? { let _ = out.try_send(.Quote(q.clone())) } }
+    if w.symbols.len() > 0 { for q in quotes(w.symbols, contracts)? { if w.symbols.contains(q.symbol) { let _ = out.try_send(.Quote(q.clone())) } } }
     // The stream is already open and buffering, so nothing falls between these and the first update.
     for i in 0..w.minutes.len() { missed(mut w.minutes[i], out)? }
     worked = true
-    let _ = out.try_send(.Up)
+    let _ = out.try_send(.Up { contracts })
     let quiet: u64 = 0
     while lists.len() == 0 {
         let event = try { conn.next_event(http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch {
             http.WsConnError.Transport(http.FetchError.Timeout {}) => {
                 quiet += LOOK_MS
                 if quiet >= STALE_MS { fail FeedError { why: "Binance went quiet" } }
+                if quiet == ASK_MS { try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch { e => fail broken(e) } }
                 continue
             }
             e => fail broken(e)
@@ -115,7 +126,7 @@ fn watch_session(mut w: Watch, lists: std.sync.Channel<Watch>, out: std.sync.Sin
         quiet = 0
         match event {
             .Some(.Message(.Text(text))) => {
-                let .Some(news) = parse_watch(text) else { continue }
+                let .Some(news) = parse_watch(text, contracts) else { continue }
                 if news is .Minute { symbol, bar } && bar.closed {
                     for i in 0..w.minutes.len() { if w.minutes[i].symbol == symbol { w.minutes[i].from_ms = bar.open_ms + 60_000 } }
                 }
@@ -127,8 +138,9 @@ fn watch_session(mut w: Watch, lists: std.sync.Channel<Watch>, out: std.sync.Sin
     }
 }
 
-/// Follows the newest list sent. Reconnects by itself, and ends when its task is cancelled.
-pub fn watch(lists: std.sync.Channel<Watch>, out: std.sync.Sink<WatchNews>)
+/// Follows the newest list sent, which must be one `Watch.part`. Reconnects by itself, and ends when
+/// its task is cancelled.
+pub fn watch(contracts: bool, lists: std.sync.Channel<Watch>, out: std.sync.Sink<WatchNews>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } {
     let first: Option<Watch> = try { .Some(lists.recv()?) } catch { _ => .None }
     let .Some(w) = move first else { return }
@@ -139,14 +151,17 @@ pub fn watch(lists: std.sync.Channel<Watch>, out: std.sync.Sink<WatchNews>)
             wait = 1000
         }
         if w.symbols.is_empty() && w.minutes.is_empty() {
+            // With nothing to follow, nothing is wrong.
+            let _ = out.try_send(.Up { contracts })
             let next: Option<Watch> = try { .Some(lists.recv()?) } catch { _ => .None }
             let .Some(newer) = move next else { return }
             w = move newer
+            continue
         }
         let worked = false
-        let why = try { watch_session(mut w, lists, out, mut worked)?; "" } catch { FeedError { why } => why }
+        let why = try { watch_session(mut w, contracts, lists, out, mut worked)?; "" } catch { FeedError { why } => why }
         if lists.len() > 0 { continue }
-        let _ = out.try_send(.Down(why))
+        let _ = out.try_send(.Down { contracts, why })
         wait = if worked { 1000 } else { std.num.min<u64>(wait * 2, 30_000) }
         match lists.recv_timeout(wait * 1_000_000) {
             .Ok(newer) => w = newer.clone()

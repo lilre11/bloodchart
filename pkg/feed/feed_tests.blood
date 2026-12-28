@@ -25,6 +25,7 @@ test "live candles decode, other messages are skipped" {
 
 test "symbols are ordered and searched sensibly" {
     let list = parse_symbols("[{\"symbol\":\"ETHBTC\",\"quoteVolume\":\"113.5\"},{\"symbol\":\"WBTCUSDT\",\"quoteVolume\":\"5\"},{\"symbol\":\"BTCUSDT\",\"quoteVolume\":\"900\"},{\"symbol\":\"ETHUSDT\",\"quoteVolume\":\"950\"},{\"symbol\":\"币USDT\",\"quoteVolume\":\"9999\"},{\"symbol\":\"BTCUSDC\",\"quoteVolume\":\"50\"}]")?
+    list = busiest_first(list, [])
     assert find(list, "", 9) == ["ETHUSDT", "BTCUSDT", "WBTCUSDT", "ETHBTC", "BTCUSDC"]
     assert find(list, " btc ", 9) == ["BTCUSDT", "BTCUSDC", "WBTCUSDT", "ETHBTC"]
     assert find(list, "btcusdc", 9)[0] == "BTCUSDC"
@@ -44,15 +45,41 @@ test "a skipped or unfinished candle asks for a download" {
 }
 
 test "combined messages decode by kind" {
-    let quote = parse_watch("{\"stream\":\"btcusdt@miniTicker\",\"data\":{\"e\":\"24hrMiniTicker\",\"E\":1,\"s\":\"BTCUSDT\",\"c\":\"50132.16\",\"o\":\"49720.08\",\"h\":\"1\",\"l\":\"1\",\"v\":\"1\",\"q\":\"1\"}}")
+    let quote = parse_watch("{\"stream\":\"btcusdt@miniTicker\",\"data\":{\"e\":\"24hrMiniTicker\",\"E\":1,\"s\":\"BTCUSDT\",\"c\":\"50132.16\",\"o\":\"49720.08\",\"h\":\"1\",\"l\":\"1\",\"v\":\"1\",\"q\":\"1\"}}", false)
     assert quote is .Some(.Quote(q)) && q == Quote { symbol: "BTCUSDT", last: 50132.16, before: 49720.08 }
-    let minute = parse_watch("{\"stream\":\"btcusdt@kline_1m\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"BTCUSDT\",\"k\":{\"t\":60000,\"o\":\"1.5\",\"c\":\"1.75\",\"h\":\"2\",\"l\":\"1\",\"v\":\"9\",\"x\":true}}}")
+    let minute = parse_watch("{\"stream\":\"btcusdt@kline_1m\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"BTCUSDT\",\"k\":{\"t\":60000,\"o\":\"1.5\",\"c\":\"1.75\",\"h\":\"2\",\"l\":\"1\",\"v\":\"9\",\"x\":true}}}", false)
     assert minute is .Some(.Minute { symbol, bar }) && symbol == "BTCUSDT" && bar.high == 2.0 && bar.closed
-    assert parse_watch("{\"result\":null,\"id\":1}") is .None
+    assert parse_watch("{\"result\":null,\"id\":1}", false) is .None
 }
 
 test "starting quotes decode and streams are named" {
-    assert parse_quotes("[{\"symbol\":\"ETHUSDT\",\"openPrice\":\"10\",\"lastPrice\":\"11\"}]")? == [Quote { symbol: "ETHUSDT", last: 11.0, before: 10.0 }]
+    assert parse_quotes("[{\"symbol\":\"ETHUSDT\",\"openPrice\":\"10\",\"lastPrice\":\"11\"}]", false)? == [Quote { symbol: "ETHUSDT", last: 11.0, before: 10.0 }]
     let w = Watch { symbols: ["BTCUSDT", "ETHUSDT"], minutes: [Since { symbol: "BTCUSDT", from_ms: 0 }] }
     assert streams(w) == "btcusdt@miniTicker/ethusdt@miniTicker/btcusdt@kline_1m"
+}
+
+test "only stock, ETF, commodity and currency contracts that trade are listed" {
+    let info = "{\"symbols\":[{\"symbol\":\"BTCUSDT\",\"contractType\":\"PERPETUAL\",\"status\":\"TRADING\"},{\"symbol\":\"SPYUSDT\",\"contractType\":\"TRADIFI_PERPETUAL\",\"status\":\"TRADING\"},{\"symbol\":\"OLDUSDT\",\"contractType\":\"TRADIFI_PERPETUAL\",\"status\":\"SETTLING\"},{\"symbol\":\"EURUSDUSDC\",\"contractType\":\"TRADIFI_PERPETUAL\",\"status\":\"TRADING\"}]}"
+    let day = "[{\"symbol\":\"BTCUSDT\",\"quoteVolume\":\"900\"},{\"symbol\":\"EURUSDUSDC\",\"quoteVolume\":\"999\"},{\"symbol\":\"OLDUSDT\",\"quoteVolume\":\"7\"},{\"symbol\":\"SPYUSDT\",\"quoteVolume\":\"80\"}]"
+    let list = parse_contracts(info, day)?
+    let pairs = parse_symbols("[{\"symbol\":\"SPYBUSDT\",\"quoteVolume\":\"5\"},{\"symbol\":\"BTCUSDT\",\"quoteVolume\":\"90\"}]")?
+    assert find(busiest_first(pairs, list), "", 9) == ["BTCUSDT", "SPYUSDT.P", "SPYBUSDT", "EURUSDUSDC.P"]
+    assert find(busiest_first(pairs, list), "spy", 9) == ["SPYUSDT.P", "SPYBUSDT"]
+}
+
+test "a contract's name is told apart from a pair's, and Binance gets the bare one" {
+    assert is_contract("SPYUSDT.P") && !is_contract("SPYBUSDT")
+    assert wire_name("SPYUSDT.P") == "SPYUSDT" && wire_name("BTCUSDT") == "BTCUSDT"
+    assert in_usdt("SPYUSDT.P") && in_usdt("BTCUSDT") && !in_usdt("EURUSDUSDC.P")
+    assert usable("SPYUSDT.P") && usable("BTCUSDT")
+    for bad in ["", ".P", "SPY/USDT.P", "SPY.PUSDT", "SPYUSDT.X"] { assert !usable(bad) }
+}
+
+test "pairs and contracts are watched separately" {
+    let all = Watch { symbols: ["BTCUSDT", "SPYUSDT.P"], minutes: [Since { symbol: "XAUUSDT.P", from_ms: 5 }, Since { symbol: "BTCUSDT", from_ms: 0 }] }
+    assert streams(all.part(false)) == "btcusdt@miniTicker/btcusdt@kline_1m"
+    assert streams(all.part(true)) == "spyusdt@miniTicker/xauusdt@kline_1m"
+    let quote = parse_watch("{\"stream\":\"spyusdt@miniTicker\",\"data\":{\"e\":\"24hrMiniTicker\",\"s\":\"SPYUSDT\",\"c\":\"739.5\",\"o\":\"730\"}}", true)
+    assert quote is .Some(.Quote(q)) && q == Quote { symbol: "SPYUSDT.P", last: 739.5, before: 730.0 }
+    assert parse_quotes("[{\"symbol\":\"SPYUSDT\",\"openPrice\":\"1\",\"lastPrice\":\"2\"}]", true)?[0].symbol == "SPYUSDT.P"
 }
