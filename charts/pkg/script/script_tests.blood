@@ -134,3 +134,25 @@ test "a script that can't load has no name, and one without a name is Lua" {
     let sma = std.bytes.of_str(SMA20)
     assert named(sma.view_of()) == .Some("SMA 20") && name(sma.view_of()) == "SMA 20"
 }
+
+test "only pane = true asks for a pane of its own" {
+    let bars = wander(30, 5)
+    let line = run(std.bytes.of_str("pane = true function bar(o, h, l, c) return c end").view_of(), bars)?
+    assert line.pane
+    let others: [str; 5] = ["", "pane = false ", "pane = 1 ", "pane = \"yes\" ", "pane = nil "]
+    for head in others {
+        let plain = run(std.bytes.of_str("${head}function bar(o, h, l, c) return c end").view_of(), bars)?
+        assert !plain.pane
+    }
+    // A global set while running, not loading, isn't read.
+    let late = run(std.bytes.of_str("function bar(o, h, l, c) pane = true return c end").view_of(), bars)?
+    assert !late.pane
+}
+
+test "a pane doesn't change the line's values, bit for bit" {
+    let bars = wander(1200, 7)
+    let a = run(std.bytes.of_str(SMA20).view_of(), bars)?
+    let b = run(std.bytes.of_str("pane = true\n${SMA20}").view_of(), bars)?
+    assert !a.pane && b.pane && a.name == b.name && a.at.len() == b.at.len()
+    for i in 0..bars.len() { assert a.at[i][0].to_bits() == b.at[i][0].to_bits() }
+}

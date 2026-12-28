@@ -10,9 +10,9 @@ const MEMORY: u64 = 16_777_216
 /// Longest name shown for the line.
 const NAME_LEN: u64 = 40
 
-/// One line over the prices. `at` has a value for every candle, in its first column, as
-/// `charts.chart.trace` reads it. Candles the script didn't see are NaN.
-pub struct Line { pub name: str, pub at: Vec<[f64; 3]> }
+/// One line, over the prices or, with `pane`, in a pane of its own. `at` has a value for every
+/// candle, in its first column, as `charts.chart.trace` reads it. Candles the script didn't see are NaN.
+pub struct Line { pub name: str, pub at: Vec<[f64; 3]>, pub pane: bool }
 
 /// Why a script gave no line, short and in English.
 @derive(Eq, Show)
@@ -42,6 +42,14 @@ fn name_of(v: lua.Value) -> str {
     }
 }
 
+/// Whether the script asks for a pane of its own: only the Lua boolean `true` does.
+fn wants_pane(v: lua.Value) -> bool {
+    match v {
+        .Bool(b) => b
+        _ => false
+    }
+}
+
 /// Runs a script over the newest `WINDOW` closed candles in a fresh VM. The same script and
 /// candles always give the same line.
 pub fn run(source: [u8], bars: [charts.core.Bar]) -> Line fails { ScriptError } {
@@ -50,6 +58,7 @@ pub fn run(source: [u8], bars: [charts.core.Bar]) -> Line fails { ScriptError } 
     let defined = try { vm.get_global("bar")? is .Function } catch { _ => false }
     if !defined { fail ScriptError { why: "indicator.lua must define bar(o, h, l, c, v, t)" } }
     let name = try { name_of(vm.get_global("name")?) } catch { _ => "Lua" }
+    let pane = try { wants_pane(vm.get_global("pane")?) } catch { _ => false }
     let none = std.f64.NAN
     let at: Vec<[f64; 3]> = Vec.with_capacity<[f64; 3]>(bars.len)
     for _ in 0..bars.len { at.push([none, none, none]) }
@@ -68,7 +77,7 @@ pub fn run(source: [u8], bars: [charts.core.Bar]) -> Line fails { ScriptError } 
             _ => fail ScriptError { why: "bar must return a number or nil" }
         }
     }
-    Line { name, at }
+    Line { name, at, pane }
 }
 
 /// The name a script gives its line, read by loading it once: "Lua" if it loads but has none, or
