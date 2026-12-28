@@ -274,7 +274,8 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 - **Mistakes** show in red in the header as `Lua: ...`: a syntax or runtime error, a missing `bar`, a wrong return type, or a candle that takes too many steps. The window doesn't freeze. A script that can't load keeps the last good name in the menu.
 - **Not counted** in the 8 indicators.
 - **Reloading:** the file is read again every second; a change is used at once, a missing or empty file keeps the last script.
-- **Not yet:** more than one script, a pane of its own, saving it in layouts, and the value under the cursor.
+- **Legend:** while the line is shown, its name and value sit under the other legends, for the candle under the cursor or else the newest closed one; a gap shows as –.
+- **Not yet:** more than one script, a pane of its own, and saving it in layouts.
 - **Storage:** none. The file is read at start and then once a second, at most 64 KiB.
 
 | Check | Result |
@@ -286,7 +287,8 @@ Write `bar(o, h, l, c, v, t)` in a small Lua file and it is drawn over the candl
 | `while true do end` | Stopped on the first candle, 0.04 s. |
 | Clicking the menu row through the real view in a headless window | The line is added and drawn in its own colour. |
 | Reading the file again: a changed, the same, a broken, a missing, an unreadable and a late script, and one in a replay | The line follows the new script at once and matches a fresh run bit for bit; the same text runs nothing; a missing or empty file keeps the last script; a replay still sees only the candles shown. |
-| Tests | 117 of 117 pass. |
+| The legend, through the real view in a headless window and in the app | Under the mouse it gives that candle's value; without it, the newest closed one (`SMA 20   134.57` on the sample, as `luavalues.exe` gives); an open candle or a `nil` shows –. |
+| Tests | 120 of 120 pass. |
 
 To repeat the check: `blood build charts.luavalues.main -o luavalues.exe`, then `./luavalues.exe SCRIPT.lua CANDLES.csv`.
 

@@ -148,3 +148,77 @@ test "a broken Lua file keeps the row's last name in the open menu through the r
     assert s.menu == .Indicators && w.rect_of(row_key) is .Some(_)
     assert lua_label(s) == "Lua: SMA 50  (shown)" && s.lua is .None && s.lua_why.starts_with("syntax")
 }
+
+const LUA_COUNT: str = "name = \"Count\" n = 0 function bar(o, h, l, c) n = n + 1 return n end"
+
+test "the Lua legend tells the line's name and its value at a candle" {
+    let s = shown(0, 300)
+    s.use_lua(std.bytes.of_str(LUA_COUNT))
+    // Off: no legend.
+    assert lua_legend(s, 9) == ""
+    let _ = s.on(.ToggleLua)
+    assert lua_legend(s, 9) == "Count   ${charts.chart.show_price(10.0, s.decimals)}"
+    // Past the candles worked out: a gap, not a fault.
+    assert lua_legend(s, 300) == "Count   –"
+    let _ = s.on(.ToggleLua)
+    assert lua_legend(s, 9) == ""
+    // A script giving nil shows a gap under its default name.
+    let gap = shown(0, 300)
+    gap.use_lua(std.bytes.of_str("function bar() return nil end"))
+    let _ = gap.on(.ToggleLua)
+    assert gap.lua is .Some(_) && lua_legend(gap, 9) == "Lua   –"
+    // A failing script draws no legend; its mistake is told elsewhere.
+    let bad = shown(0, 300)
+    bad.use_lua(std.bytes.of_str("name = \"Bad\" function bar() return {} end"))
+    let _ = bad.on(.ToggleLua)
+    assert bad.lua is .None && !bad.lua_why.is_empty() && lua_legend(bad, 9) == ""
+}
+
+test "without the mouse the Lua legend tells about the newest closed candle" {
+    let s = shown(0, 300)
+    s.use_lua(std.bytes.of_str(LUA_COUNT))
+    let _ = s.on(.ToggleLua)
+    assert lua_candle(s, .None) == 299
+    let open = charts.core.Bar { open_ms: 300 * 3_600_000, open: 1.5, high: 4.0, low: 1.0, close: 3.5, volume: 1.0, closed: false }
+    s.live(open)
+    assert s.bars.len() == 301 && lua_candle(s, .None) == 299
+    assert lua_legend(s, lua_candle(s, .None)) == "Count   ${charts.chart.show_price(300.0, s.decimals)}"
+    // Under the mouse, the open candle has no value yet.
+    assert lua_legend(s, lua_candle(s, .Some(300))) == "Count   –"
+    assert lua_candle(s, .Some(42)) == 42
+    // No closed candle at all: still a legend, with a gap.
+    let none = State { symbol: "BTCUSDT", w: 1174.0, h: 600.0 }
+    none.take([open])
+    none.use_lua(std.bytes.of_str(LUA_COUNT))
+    let _ = none.on(.ToggleLua)
+    assert lua_candle(none, .None) == 1 && lua_legend(none, lua_candle(none, .None)) == "Count   –"
+}
+
+test "the Lua legend follows the mouse over the chart through the real view" {
+    let s = shown(0, 300)
+    s.use_lua(std.bytes.of_str(LUA_COUNT))
+    let _ = s.on(.AddIndicator(.Sma))
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let menu = w.rect_of(ui.key("root").child("main").child("head").child("indicators")) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua")) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    w.input_with(mut s, ui.Input.Key { key: .Escape, mods: ui.Mods {} }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.menu == .Shut && s.lua is .Some(_)
+    // The mouse not over the chart yet: the newest closed candle.
+    assert lua_legend(s, lua_candle(s, .None)) == "Count   ${charts.chart.show_price(300.0, s.decimals)}"
+    w.input_with(mut s, ui.Input.Move { x: over(400.0), y: 200.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.at == .Some((400.0, 200.0 - HEADER))
+    let i = s.cam.pick(400.0, s.plot_w(), s.bars.len()) ?? fail std.Malformed { at: 0 }
+    assert i < 299
+    assert lua_legend(s, lua_candle(s, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.decimals)}"
+}

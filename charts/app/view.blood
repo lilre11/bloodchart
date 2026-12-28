@@ -244,6 +244,23 @@ fn legend(s: State, i: u64, at: u64) -> str {
     out
 }
 
+/// The Lua line's name and its value at candle `at`, or nothing while no line is drawn.
+fn lua_legend(s: State, at: u64) -> str {
+    if s.lua is .Some(line) {
+        let value = if at < line.at.len() { line.at[at][0] } else { std.f64.NAN }
+        return "${s.lua_name}   ${if value.is_nan() { "–" } else { charts.chart.show_price(value, s.decimals) }}"
+    }
+    ""
+}
+
+/// The candle the Lua legend tells about: the one under the mouse, or else the newest closed one.
+/// With no closed candle it is past the end, so the legend shows a gap.
+fn lua_candle(s: State, under: Option<u64>) -> u64 {
+    if under is .Some(i) { return i }
+    let (closed, _) = s.closed_key()
+    if closed > 0 { closed - 1 } else { s.bars.len() }
+}
+
 /// The last price, the legends, the handles of the picked drawing, and the crosshair.
 fn draw_marks(s: State, sc: charts.chart.Scale, under: [Shown], mut v: ui.View<Msg>) {
     let (w, h, full) = (s.plot_w(), s.plot_h(), s.area_h())
@@ -343,6 +360,11 @@ fn draw_marks(s: State, sc: charts.chart.Scale, under: [Shown], mut v: ui.View<M
     for i in 0..s.series.len() {
         if !s.series[i].spec.kind.over_price() { continue }
         say(mut v, legend(s, i, shown), 12.0, y, w - 24.0, INKS[i], .Left)
+        y += 17.0
+    }
+    let lua_text = lua_legend(s, lua_candle(s, if cross is .Some((_, _, i)) { .Some(i) } else { .None }))
+    if !lua_text.is_empty() {
+        say(mut v, lua_text, 12.0, y, w - 24.0, LUA_INK, .Left)
         y += 17.0
     }
     for p in under { say(mut v, legend(s, p.i, shown), 12.0, p.pane.top + 5.0, w - 24.0, INKS[p.i], .Left) }
