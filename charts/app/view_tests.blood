@@ -123,3 +123,28 @@ test "a Lua file read again shows its name in the open menu through the real vie
     let line = s.lua ?? fail std.Malformed { at: 0 }
     assert line.name == "Low" && line.at[299][0] == 0.5
 }
+
+test "a broken Lua file keeps the row's last name in the open menu through the real view" {
+    let s = shown(0, 300)
+    s.use_lua(std.bytes.of_str("name = \"SMA 50\" function bar(o, h, l, c) return c end"))
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let menu = w.rect_of(ui.key("root").child("main").child("head").child("indicators")) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    let row_key = ui.key("root").child("menu").child("panel").child("lua")
+    let row = w.rect_of(row_key) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert lua_label(s) == "Lua: SMA 50  (shown)"
+    // Saved half-written: no line, the mistake is told, and the row keeps its name.
+    assert s.reload_lua(std.bytes.of_str("name = \"SMA 50\" function bar("), "")
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.menu == .Indicators && w.rect_of(row_key) is .Some(_)
+    assert lua_label(s) == "Lua: SMA 50  (shown)" && s.lua is .None && s.lua_why.starts_with("syntax")
+}

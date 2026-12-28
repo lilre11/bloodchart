@@ -121,3 +121,16 @@ test "the sandbox has no files or programs" {
     let tools = run(std.bytes.of_str("function bar(o, h, l, c) return math.floor(c) + string.len(\"ab\") + #table.concat({\"x\"}) + bit.band(6, 3) end").view_of(), bars)?
     assert tools.at[0][0] == bars[0].close.floor() + 2.0 + 1.0 + 2.0
 }
+
+test "a script that can't load has no name, and one without a name is Lua" {
+    let broken: [str; 3] = ["function bar(", "error(\"no\")", "while true do end"]
+    for src in broken {
+        let bytes = std.bytes.of_str(src)
+        assert named(bytes.view_of()) is .None
+        assert name(bytes.view_of()) == "Lua"
+    }
+    let plain = std.bytes.of_str("function bar(o, h, l, c) return c end")
+    assert named(plain.view_of()) == .Some("Lua") && name(plain.view_of()) == "Lua"
+    let sma = std.bytes.of_str(SMA20)
+    assert named(sma.view_of()) == .Some("SMA 20") && name(sma.view_of()) == "SMA 20"
+}

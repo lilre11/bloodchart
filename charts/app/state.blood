@@ -291,6 +291,7 @@ pub fn State.use_lua(mut s: State, move source: Vec<u8>) {
 /// Takes the Lua indicator's file as it was read again: its text, or why it can't be read. A shown
 /// line is worked out again with a changed script and stays shown. A file that isn't there or is
 /// empty keeps the last script, since editors may leave it so for a moment while they save.
+/// A script that can't load keeps the last name, so the menu still says which line it is.
 /// Returns whether anything changed.
 pub fn State.reload_lua(mut s: State, move source: Vec<u8>, why: str) -> bool {
     if !why.is_empty() && !why.ends_with("isn't there") {
@@ -307,7 +308,10 @@ pub fn State.reload_lua(mut s: State, move source: Vec<u8>, why: str) -> bool {
         changed = true
     }
     if std.bytes.cmp(source.view_of(), s.lua_source.view_of()) == .Equal { return changed }
-    s.lua_name = charts.script.name(source.view_of())
+    match charts.script.named(source.view_of()) {
+        .Some(name) => s.lua_name = name
+        .None => if s.lua_name.is_empty() { s.lua_name = "Lua" }
+    }
     s.lua_source = move source
     s.relua(true)
     true

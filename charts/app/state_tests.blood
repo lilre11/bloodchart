@@ -594,3 +594,42 @@ test "a Lua script read again in a replay can't see ahead" {
     let at = lua_at(s)
     assert s.replay.on && s.bars.len() == 261 && at.len() == s.bars.len() && same_line(at, fresh.at)
 }
+
+test "a broken Lua script keeps the last good name while the line is shown" {
+    let s = lua_shown(LUA_SMA)
+    assert s.reload_lua(std.bytes.of_str("function bar("), "")
+    assert s.lua_name == "SMA 5" && s.lua is .None && s.lua_on() && s.lua_why.starts_with("syntax")
+    assert s.reload_lua(std.bytes.of_str(LUA_SMA9), "")
+    assert s.lua_name == "SMA 9" && s.lua_why.is_empty() && lua_at(s).len() == 300
+}
+
+test "a broken Lua script keeps the last good name while the line is hidden" {
+    let s = shown(0, 300)
+    with_lua(mut s, LUA_SMA)
+    assert s.reload_lua(std.bytes.of_str("while true do end"), "")
+    assert s.lua_name == "SMA 5" && !s.lua_on() && s.lua_runs == 0
+}
+
+test "a good Lua script without a name is called Lua, even after a broken one" {
+    let s = lua_shown(LUA_SMA)
+    assert s.reload_lua(std.bytes.of_str("error(\"no\")"), "")
+    assert s.lua_name == "SMA 5" && s.lua_why.starts_with("runtime")
+    assert s.reload_lua(std.bytes.of_str("function bar(o, h, l, c) return c end"), "")
+    assert s.lua_name == "Lua" && s.lua_why.is_empty() && lua_at(s).len() == 300
+}
+
+test "a broken first Lua script is called Lua and can still be shown" {
+    let s = shown(0, 300)
+    assert s.lua_source.is_empty() && s.lua_name.is_empty()
+    assert s.reload_lua(std.bytes.of_str("function bar("), "")
+    assert s.lua_name == "Lua" && !s.lua_source.is_empty() && !s.lua_on()
+    let _ = s.on(.ToggleLua)
+    assert s.lua is .None && s.lua_on() && s.lua_why.starts_with("syntax")
+}
+
+test "a Lua script that loads without bar takes its own name" {
+    let s = lua_shown(LUA_SMA)
+    assert s.reload_lua(std.bytes.of_str("name = \"Half\""), "")
+    assert s.lua_name == "Half" && s.lua is .None && s.lua_on()
+    assert s.lua_why == "indicator.lua must define bar(o, h, l, c, v, t)"
+}
