@@ -721,3 +721,20 @@ test "a layout saved before it kept the Lua line leaves the line as it is" {
     let _ = s.on(.OpenLayout(0))
     assert s.lua_on() && s.lua is .Some(_)
 }
+
+test "a setting that can't be read is never written over" {
+    let s = shown(0, 300)
+    let names: Vec<str> = []
+    for x in s.saves() { names.push(x.0.clone()) }
+    assert names == ["watchlist", "alerts", "indicators", "drawings", "layouts", "paper"]
+    s.cannot_read("layouts")
+    s.cannot_read("paper")
+    assert s.trouble == "Can't read saved layouts, paper: not saving changes to them"
+    // Later changes still leave them alone.
+    let _ = s.on(.LayoutName("New"))
+    let _ = s.on(.SaveLayout)
+    assert s.resave && s.layouts.len() == 1
+    let left: Vec<str> = []
+    for x in s.saves() { left.push(x.0.clone()) }
+    assert left == ["watchlist", "alerts", "indicators", "drawings"]
+}

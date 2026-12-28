@@ -165,6 +165,8 @@ pub struct State {
     /// The main loop must send the pairs to the feed again, or save the lists.
     pub relist: bool = false
     pub resave: bool = false
+    /// Saved settings that couldn't be read. They are never written over, so nothing in them is lost.
+    pub unread: Vec<str> = []
     pub menu: Menu = .Shut
     /// The indicators in use, worked out for `bars`.
     pub series: Vec<charts.indicators.Series> = []
@@ -349,6 +351,28 @@ pub fn State.lua_setting(s: State) -> Option<str> {
 /// as a click in the menu, but saves nothing, so a record that can't be read isn't written over.
 pub fn State.restore_lua(mut s: State, setting: str) {
     if setting == "on" && !s.lua_source.is_empty() && !s.lua_on() { s.toggle_lua() }
+}
+
+/// Notes a saved setting that can't be read, and says so.
+pub fn State.cannot_read(mut s: State, name: str) {
+    s.unread.push(name.clone())
+    s.trouble = "Can't read saved ${std.text.join(s.unread, ", ")}: not saving changes to them"
+}
+
+/// The settings to save, by name, without those that couldn't be read.
+pub fn State.saves(s: State) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = [
+        ("watchlist", std.text.join(s.watched, ","))
+        ("alerts", charts.alerts.write(s.alerts))
+        ("indicators", std.json.encode(s.specs()))
+        ("drawings", std.json.encode(s.drawings))
+        ("layouts", std.json.encode(s.layouts))
+        ("paper", std.json.encode(s.paper))
+    ]
+    if s.lua_setting() is .Some(v) { all.push(("lua", v)) }
+    let out: Vec<(str, str)> = []
+    for x in all { if !s.unread.contains(x.0) { out.push(x.clone()) } }
+    out
 }
 
 /// Uses these indicators instead of the ones in use.

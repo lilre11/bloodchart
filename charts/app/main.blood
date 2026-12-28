@@ -110,16 +110,16 @@ fn run(file: Option<State>, lua: [u8], trouble: str, lua_path: str, mut opened: 
     if !s.file { s.want = .Some((symbol, tf)) }
     for name in watched.split(",") { if charts.feed.plain(name) { s.watched.push(name.clone()) } }
     if charts.alerts.read(alerts) is .Some(list) { s.alerts = list }
-    else { s.trouble = "Your saved alerts can't be read" }
+    else { s.cannot_read("alerts") }
     if read<Vec<charts.indicators.Spec>>(indicators) is .Some(list) { s.use_indicators(list) }
-    else { s.trouble = "Your saved indicators can't be read" }
+    else { s.cannot_read("indicators") }
     if read<Vec<charts.chart.Drawing>>(drawings) is .Some(list) { s.drawings = list }
-    else { s.trouble = "Your saved drawings can't be read" }
+    else { s.cannot_read("drawings") }
     if read<Vec<Layout>>(layouts) is .Some(list) { s.layouts = list }
-    else { s.trouble = "Your saved layouts can't be read" }
+    else { s.cannot_read("layouts") }
     if !paper.is_empty() {
         if read<charts.paper.Account>(paper) is .Some(a) { s.paper = a }
-        else { s.trouble = "Your saved paper account can't be read" }
+        else { s.cannot_read("paper") }
     }
     s.relist = true
     let events: std.sync.Channel<charts.feed.Event> = std.sync.Channel.unbounded()
@@ -157,13 +157,7 @@ fn run(file: Option<State>, lua: [u8], trouble: str, lua_path: str, mut opened: 
             }
             if s.resave {
                 s.resave = false
-                let _ = asks.try_send(.Set { name: "watchlist", value: std.text.join(s.watched, ",") })
-                let _ = asks.try_send(.Set { name: "alerts", value: charts.alerts.write(s.alerts) })
-                let _ = asks.try_send(.Set { name: "indicators", value: std.json.encode(s.specs()) })
-                let _ = asks.try_send(.Set { name: "drawings", value: std.json.encode(s.drawings) })
-                let _ = asks.try_send(.Set { name: "layouts", value: std.json.encode(s.layouts) })
-                let _ = asks.try_send(.Set { name: "paper", value: std.json.encode(s.paper) })
-                if s.lua_setting() is .Some(v) { let _ = asks.try_send(.Set { name: "lua", value: v }) }
+                for x in s.saves() { let _ = asks.try_send(.Set { name: x.0.clone(), value: x.1.clone() }) }
                 changed = true
             }
             if r.window(ui.app.MAIN) is .Some(info) {
