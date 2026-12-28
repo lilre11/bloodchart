@@ -15,13 +15,30 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 ## What it does
 
 - **Charts:** live candles from 1 minute to 1 week, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk.
-- **Indicators:** SMA, EMA, Bollinger Bands, VWAP, RSI, MACD and ATR, up to 8 at once.
-- **Your own indicators**, in small Lua files.
-- **Drawings:** trendlines, horizontal levels and Fibonacci levels.
-- **Watchlist and price alerts.** Alerts only go off while the app is open, but it catches up on the minutes it missed.
-- **Paper trading** with 10,000 pretend USDT: market, limit and stop orders, with fees.
-- **Bar replay** with a practice account.
-- **CSV files:** drag one onto the program, or run `charts.exe FILE.csv`.
+- **Indicators:** SMA, EMA, Bollinger Bands, VWAP, RSI, MACD and ATR, up to 8 at once, each with your own settings.
+- **[Your own indicators](#write-an-indicator)**, in small Lua files.
+- **Drawings:** trendlines, horizontal levels and Fibonacci levels. They belong to their pair and show on every timeframe.
+- **Layouts:** save a pair, timeframe and set of indicators under a name.
+- **Watchlist and price alerts.** Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks.
+- **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees.
+- **[Bar replay](#paper-trading-and-replay)** with a practice account.
+- **[CSV files](#open-a-csv-file)** with your own candles.
+
+## Use it
+
+| To do this | Do this |
+|---|---|
+| Open another pair | Press `/`, or click the pair's name at the top left. Type, choose with ↑ and ↓, and press Enter. |
+| Zoom, move | Scroll the mouse wheel, drag the chart |
+| Go back to the newest candle | Double-click the chart |
+| Add an indicator or change its settings | **Indicators** at the top |
+| Draw | **Trend**, **Level** or **Fib** on the left, then click the chart: once for a level, twice for the others |
+| Change or remove a drawing | Drag it or one of its ends. Click it and press Delete to remove it. |
+| Set an alert | Right-click the chart at a price, or type a price under **Alerts** and press Enter |
+| Replay the past | **Replay** at the bottom left, then click a candle. → shows the next candle, and Space plays and pauses. |
+| Close a menu or put a tool down | Esc |
+
+An alert that goes off shows in the window, and in its title in the taskbar. There are no Windows notifications or sounds.
 
 ## Stocks, ETFs, gold and currencies
 
@@ -31,6 +48,35 @@ Press `/` and type a ticker, such as `AAPL`, `SPY` or `XAU`. There are two kinds
 - **`SPYBUSDT`**, with a `B` after the ticker, is a token on Binance's spot market.
 
 Both follow the real price but trade around the clock, so their candles aren't those of Nasdaq or the NYSE. Contracts only have history from the day Binance listed them, mostly in 2026.
+
+Paper trading only takes pairs priced in USDT, so `EURUSDUSDC.P` can be charted but not traded. Binance's crypto futures and Borsa Istanbul aren't included.
+
+## Paper trading and replay
+
+The **Paper** tab buys and sells at live prices with pretend money. Nothing is sent to an exchange.
+
+- **Market orders** fill from the real order book. **Limit orders** fill only once the price has gone past them. **Stop orders** fill at their price, or worse if the price jumps over it.
+- **Every trade costs 0.1%.** Borrowing, short selling, leverage and funding payments aren't simulated.
+- **Waiting orders** are checked against the minutes missed while the app was closed, up to about 13 days.
+
+**Replay** hides everything after the candle you click, so neither indicators nor orders can see ahead. It has its own practice money, which is gone when you leave the replay. Your paper account and alerts carry on with live prices.
+
+## Open a CSV file
+
+Drag it onto the program, or run `charts.exe FILE.csv`. It needs a header row with `time` (or `date`), `open`, `high`, `low` and `close`. `volume` is optional.
+
+```csv
+time,open,high,low,close,volume
+2026-12-01 00:00,100.00,100.59,99.71,100.52,76.4
+```
+
+Times are UTC: a date, a date and time, or Unix seconds or milliseconds. Prices use a point, not a comma. A file can be replayed, but not traded or given alerts. There is one to try in [`examples/sample.csv`](examples/sample.csv).
+
+## Your data
+
+- **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
+- **Online:** the app only connects to Binance's public addresses, and only to download prices. It has no accounts, keys, ads or tracking.
+- **One window saves.** A second window on the same file still works, but says "Not saving" and keeps nothing.
 
 ## Build it
 
@@ -49,8 +95,6 @@ blood build charts.main -o charts.exe
 
 `bash release.sh` builds the download into `dist/`.
 
-Your candles and settings are kept in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file.
-
 ## Write an indicator
 
 Save this as `mid.lua` in `%LOCALAPPDATA%\BloodCharts`, then choose it at the bottom of the **Indicators** menu:
@@ -63,7 +107,30 @@ function bar(o, h, l, c, v, t)
 end
 ```
 
-`bar` is called once for each closed candle, oldest first. Return a number to draw it, or `nil` for a gap. `pane = true` gives the line its own pane. Up to 6 scripts work at once, and a saved change shows within about a second. There are more in [`examples/`](examples).
+`bar` is called once for each closed candle, oldest first. Return a number to draw it, or `nil` for a gap. `pane = true` gives the line its own pane. Up to 6 scripts work at once, and a saved change shows within about a second. There are more in [`examples/`](examples). `charts.exe --lua FILE.lua` uses that script instead of those in the folder.
+
+Scripts are Lua 5.1 in a sandbox, without files or the network. They see the newest 1,000 closed candles. `t` is the candle's opening time in Unix seconds. A script with a mistake, or one that never ends, shows an error at the top and leaves the rest of the app alone.
+
+## How well it is tested
+
+| Check | Result |
+|---|---|
+| Saved candles against a fresh Binance download | 9,469 candles, two pairs, four timeframes: none missing, none different |
+| Connection refused for 3 minutes, then silent for 3 minutes | Reconnected both times, with no candle missing |
+| Indicators against pandas, on 6,326 real candles | All match to 1 part in a trillion |
+| 30 paper orders over three days of real candles | Every fill, fee and gain matches a separate calculation |
+| 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 6.1 ms and 99% under 11.3 ms, on one PC with integrated graphics |
+| Automated tests | 139 pass |
+
+**Not done yet:** a 24-hour recording without a missing candle. The first try stopped after 3 hours, with every candle correct up to then. Indicators haven't been compared with TradingView's own values.
+
+The details are in [the plan](docs/PLAN.md).
+
+## Limits
+
+- **Blood's TLS code**, which encrypts the connection to Binance, hasn't been audited. That is one reason the app has no keys and no real orders.
+- **An alert can miss a spike in the minute you make it**, if it falls between two price updates. Every later minute is checked by its high and low.
+- **At most:** 8 indicators, 6 Lua scripts, 60 drawings a pair, 30 layouts, 40 pairs in the watchlist, 40 waiting alerts and 40 waiting paper orders.
 
 ## Find your way around
 
