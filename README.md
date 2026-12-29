@@ -20,7 +20,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 - **Drawings:** trendlines, horizontal levels and Fibonacci levels. They belong to their pair and show on every timeframe.
 - **Layouts:** save a pair, timeframe and set of indicators under a name.
 - **Watchlist and price alerts.** Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks.
-- **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees, and short selling.
+- **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees, short selling, and results such as your win rate and biggest drop.
 - **[Bar replay](#paper-trading-and-replay)** with a practice account.
 - **[CSV files](#open-a-csv-file)** with your own candles.
 
@@ -61,6 +61,7 @@ The **Paper** tab buys and sells at live prices with pretend money. Nothing is s
 - **One direction at a time.** Sell what you hold of a pair before you short it, and the other way round.
 - **Every trade costs 0.1%.** Leverage, funding payments and interest on borrowed coins aren't simulated.
 - **Waiting orders** are checked against the minutes missed while the app was closed, up to about 13 days.
+- **Results** appear after the first closed trade: how many you won, the average win and loss, the biggest drop, fees, and a curve of the balance. Every sale and buying back counts as one trade, and open positions don't count. They cover the newest 500 trades.
 
 **Replay** hides everything after the candle you click, so neither indicators nor orders can see ahead. It has its own practice money, which is gone when you leave the replay. Your paper account and alerts carry on with live prices.
 
@@ -124,9 +125,9 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 30 paper orders over three days of real candles | Every fill, fee and gain matches a separate calculation |
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 6.1 ms and 99% under 11.3 ms, on one PC with integrated graphics |
-| Automated tests | 153 pass |
+| Automated tests | 158 pass |
 
-**Not done yet:** a 24-hour recording without a missing candle. The first try stopped after 3 hours, with every candle correct up to then. Indicators haven't been compared with TradingView's own values.
+**Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 
 The details are in [the plan](docs/PLAN.md).
 

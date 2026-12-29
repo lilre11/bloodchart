@@ -58,6 +58,32 @@ test "the Log button changes the price scale through the real view" {
     }
 }
 
+fn balances(all: [f64]) -> Vec<decimal.Decimal> {
+    let out: Vec<decimal.Decimal> = []
+    for x in all { out.push(charts.paper.exact(x)) }
+    out
+}
+
+test "the balance curve fits its place, whatever happened" {
+    assert curve_strokes(balances([10_000.0])).is_empty()
+    let rough: Vec<f64> = []
+    let x: u64 = 3
+    for _ in 0u64..501 {
+        x = (x * 1103515 + 12345) % 2147483648
+        rough.push(5_000.0 + (x / 1000 % 9000).to_f64())
+    }
+    let curves: Vec<Vec<f64>> = [[10_000.0, 10_000.0], [10_000.0, 10_050.0, 9_000.0], rough]
+    for curve in curves {
+        let all = curve_strokes(balances(curve))
+        assert all.len() >= 2 && all.len() <= CURVE_STROKES + 1
+        for k in all { assert k.x0 >= 0.0 && k.x1 <= CURVE_W && k.y0 >= 0.0 && k.y0 <= CURVE_H && k.y1 >= 0.0 && k.y1 <= CURVE_H }
+        assert all[all.len() - 1].x1 == CURVE_W
+    }
+    // Lost since the start: the end is lower on screen than the thin line where it began.
+    let lost = curve_strokes(balances([10_000.0, 10_050.0, 9_000.0]))
+    assert lost[lost.len() - 1].y1 > lost[0].y0 && lost[1].ink == charts.chart.DOWN
+}
+
 test "a click picks where a replay starts, and keys drive it" {
     let s = shown(0, 300)
     s.note = "Live"

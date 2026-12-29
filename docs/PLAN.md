@@ -195,7 +195,7 @@ Added: a watchlist, price alerts, and `record.exe`, which saves live candles wit
 | Alerts crossed while the app was closed | 2 of 2 went off with the right minute. 2 just out of reach kept waiting. |
 | Connection refused for 3 minutes, then silent for 3 minutes | Noticed and reconnected both times. All 1,012 saved candles match Binance, and the alert stream missed no minute. |
 | Tests | 47 of 47 pass. |
-| 24 hours, BTCUSDT and the very quiet RKLBBUSDT | **Not passed yet.** The first run, from 18:57 UTC on 27 December, stopped after 3 hours; its 1,183 saved candles a pair all match Binance. The second started at 17:50 UTC on 28 December. Its result will be added here. |
+| 24 hours, BTCUSDT and the very quiet RKLBBUSDT | **Skipped on 29 December, so not passed.** Two runs on the PC stopped early, for a reason that wasn't found: the first after 3 hours, the second after 3.5. All their saved candles, 1,183 and 1,211 a pair, match Binance. |
 
 Compare any recording with Binance: `python tools/compare.py FILE`. The app or recorder using that file must be closed first.
 
@@ -351,6 +351,21 @@ Binance's futures market lists contracts on these (`TRADIFI_PERPETUAL`), 273 on 
 | Short 1,000 USDT of BTCUSDT and buy back 40%, with the buttons | Filled from the real order book. |
 | Random trading in both directions, 60 accounts over 119 minutes each | Cash, the cost of what is held and what shorts set aside always equal the start plus the gains. |
 | Tests | 153 of 153 pass. |
+
+## Paper trading: results (29 December 2026)
+
+**Results**, in the Paper tab above the trades, says how the closed trades went, for the paper account and for a replay's practice account.
+
+- **A closed trade** is a sale or a buying back, also of only a part. One that gained nothing is not a win.
+- **The curve** is the balance after each closed trade, in order of time. Open positions aren't in it, so a loss that hasn't been taken doesn't show, nor in the biggest drop.
+- **Biggest drop** is the largest fall from an earlier high, as a share of that high.
+- **Limits:** the newest 500 trades, because older ones aren't kept. The curve then starts at the balance they led to.
+- **Storage:** none. It is worked out from the trades.
+
+| Check | Result |
+|---|---|
+| The 25 trades from the short-selling check, in the app | Wins, averages, biggest drop and fees match a separate Python calculation. |
+| Tests | 158 of 158 pass. |
 
 ## Setup
 

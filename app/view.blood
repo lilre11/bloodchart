@@ -606,7 +606,70 @@ fn positions(s: State, a: charts.paper.Account) -> Vec<Position> {
     out
 }
 
-/// The paper account: what it is worth, a new order, positions, waiting orders and past trades.
+/// Size of the balance curve in the panel.
+const CURVE_W: f64 = 228.0
+const CURVE_H: f64 = 56.0
+/// Most strokes for it. The chart's lines and drawings leave about 470 of what the renderer draws.
+const CURVE_STROKES: u64 = 200
+
+/// The balance after each closed trade as a line, over a thin one where it began.
+fn curve_strokes(curve: [decimal.Decimal]) -> Vec<charts.chart.Stroke> {
+    let at: Vec<f64> = []
+    for x in curve { at.push(x.to_f64()) }
+    if at.len() < 2 { return [] }
+    let (top, bottom) = (at[0], at[0])
+    for x in at {
+        top = std.num.max<f64>(top, x)
+        bottom = std.num.min<f64>(bottom, x)
+    }
+    // Room for the line's own width, and for an account that never moved.
+    let room = std.num.max<f64>((top - bottom) * 0.05, 0.01)
+    let sc = charts.chart.Scale { top: top + room, bottom: bottom - room, h: CURVE_H }
+    let points: Vec<(f64, f64)> = []
+    for i in 0..at.len() { points.push((i.to_f64() / (at.len() - 1).to_f64() * CURVE_W, sc.y(at[i]))) }
+    let ink = if at[at.len() - 1] >= at[0] { charts.chart.UP } else { charts.chart.DOWN }
+    let start = sc.y(at[0])
+    let out: Vec<charts.chart.Stroke> = [charts.chart.Stroke { x0: 0.0, y0: start, x1: CURVE_W, y1: start, ink: HOVER, width: 1.0, top: 0.0, bottom: CURVE_H }]
+    for k in charts.chart.strokes([charts.chart.Trace { runs: [points], ink, top: 0.0, bottom: CURVE_H }], CURVE_STROKES) { out.push(k) }
+    out
+}
+
+/// How the closed trades went. Nothing until there is one.
+fn draw_results(a: charts.paper.Account, mut v: ui.View<Msg>) {
+    let r = a.results()
+    if r.closed == 0 { return }
+    let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let plain = v.style(ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let up = v.style(ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let down = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    v.row("results title", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("text", "Results", title) }
+    v.col("results", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
+        let lines = curve_strokes(r.curve)
+        v.canvas_static("curve", ui.Size { w: CURVE_W.to_f32(), h: CURVE_H.to_f32() }) { mut c =>
+            for k in lines { c.line(ui.canvas.Pt.new(k.x0.to_f32(), k.y0.to_f32()), ui.canvas.Pt.new(k.x1.to_f32(), k.y1.to_f32()), ui.canvas.StrokeStyle { width: k.width.to_f32(), ink: k.ink }) }
+        }
+        v.text("what", if a.trades.len() >= charts.paper.MOST_TRADES { "Closed trades among the newest ${charts.paper.MOST_TRADES}" } else { "Balance after each closed trade" }, dim)
+        let share = charts.chart.show_price(r.won.to_f64() / r.closed.to_f64() * 100.0, 0)
+        let rows = [
+            ("Won", "${r.won} of ${r.closed} ($share%)", plain)
+            ("Average win", signed(r.win), if r.win.is_zero() { plain } else { up })
+            ("Average loss", signed(r.loss), if r.loss.is_zero() { plain } else { down })
+            ("Average trade", signed(r.average), if r.average.is_zero() { plain } else if r.average.is_negative() { down } else { up })
+            ("Biggest drop", "${charts.paper.show(r.drop_money, 2)} (${charts.chart.show_price(r.drop.to_f64() * 100.0, 2)}%)", plain)
+            ("Fees paid", charts.paper.show(r.fees, 2), plain)
+        ]
+        for x in rows {
+            v.row(x.0, ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text_box("name", x.0, .Fill, .Hug, dim)
+                v.text_box("value", x.1, .Fixed { pt: 140.0 }, .Hug, x.2)
+            }
+        }
+    }
+}
+
+/// The paper account: what it is worth, a new order, positions, waiting orders, results and past
+/// trades.
 fn draw_paper(s: State, mut v: ui.View<Msg>) {
     let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let big = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) })
@@ -687,6 +750,7 @@ fn draw_paper(s: State, mut v: ui.View<Msg>) {
         }
         v.on_click(.OpenPair(o.symbol.clone()))
     }
+    draw_results(a, mut v)
     if !a.trades.is_empty() {
         v.row("trades title", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             v.text_box("text", "Trades", .Fill, .Hug, title)

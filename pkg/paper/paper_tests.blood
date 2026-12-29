@@ -275,6 +275,51 @@ test "coins worth a tiny fraction of a cent keep exact books" {
     assert a.cash.gt(d("9955")) && a.cash.lt(d("9957"))
 }
 
+/// An account of 1,000 that made these gains, each with a fee of 1.
+fn made(gains: [str]) -> Account {
+    let a = new_account(d("1000"))
+    for g in gains {
+        a.trades.push(Trade { ms: 0, symbol: "XUSDT", side: .Buy, kind: .Market, amount: d("1"), money: d("1"), fee: d("1"), gained: d("0") })
+        a.trades.push(Trade { ms: 0, symbol: "XUSDT", side: if g.starts_with("-") { .Cover } else { .Sell }, kind: .Market, amount: d("1"), money: d("1"), fee: d("1"), gained: d(g) })
+        a.gained = plus(a.gained, d(g))
+    }
+    a
+}
+
+test "results count what was closed" {
+    let r = made(["100", "-55", "-55", "210", "0", "-120"]).results()
+    assert r.closed == 6 && r.won == 2 && r.fees == d("12")
+    assert r.win == d("155") && r.loss == d("-76.66666666") && r.average == d("13.33333333")
+    assert r.curve == [d("1000"), d("1100"), d("1045"), d("990"), d("1200"), d("1200"), d("1080")]
+    // 1,100 to 990 and 1,200 to 1,080 are both a tenth. The first one stays.
+    assert r.drop == d("0.1") && r.drop_money == d("110")
+}
+
+test "results follow the time of the trades, not the order they were booked in" {
+    let a = made(["-100", "50", "200"])
+    // The pair with the loss was caught up first, but its trades came last.
+    for i in 0..a.trades.len() { a.trades[i].ms = if i < 2 { 900 } else { i.to_i64() } }
+    let r = a.results()
+    assert r.curve == [d("1000"), d("1050"), d("1250"), d("1150")] && r.drop == d("0.08")
+}
+
+test "results without losses, or without anything, are 0 rather than wrong" {
+    let none = made([]).results()
+    assert none.closed == 0 && none.average.is_zero() && none.drop.is_zero() && none.curve == [d("1000")]
+    let good = made(["5"]).results()
+    assert good.loss.is_zero() && good.win == d("5") && good.drop.is_zero()
+    // Buying alone closes nothing, but its fee was paid.
+    let open = holding_five()?.results()
+    assert open.closed == 0 && open.fees == d("0.5") && open.curve == [d("10000")]
+}
+
+test "the curve still ends right when old trades have left the list" {
+    let a = made(["100", "-50", "30"])
+    a.trades = a.trades[2..6].to_vec()
+    let r = a.results()
+    assert r.closed == 2 && r.curve == [d("1100"), d("1050"), d("1080")]
+}
+
 test "amounts show without a stray minus" {
     assert show(d("-0.001"), 2) == "0.00" && show(d("-1.239"), 2) == "-1.23" && show(d("1.999"), 2) == "1.99"
 }

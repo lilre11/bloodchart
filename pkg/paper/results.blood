@@ -1,0 +1,59 @@
+/// How the trading went, from the trades an account keeps.
+namespace charts.paper
+
+/// Every sale and every buying back counts as one closed trade, also when it closes only a part. Open
+/// positions don't count.
+@derive(Eq, Show)
+pub struct Results {
+    pub closed: u64 = 0
+    pub won: u64 = 0
+    /// Gained by an average winning trade, losing trade (0 or less) and closed trade.
+    pub win: decimal.Decimal
+    pub loss: decimal.Decimal
+    pub average: decimal.Decimal
+    /// The fees of all trades, those that opened a position too.
+    pub fees: decimal.Decimal
+    /// The furthest the balance fell below its highest point before, as a share of that point (0.1 is
+    /// a tenth), and that fall in money.
+    pub drop: decimal.Decimal
+    pub drop_money: decimal.Decimal
+    /// The balance before the first closed trade and after each one.
+    pub curve: Vec<decimal.Decimal>
+}
+
+pub fn Account.results(a: Account) -> Results {
+    let zero = decimal.Decimal.ZERO
+    // Trades too old for the list are only in the total, so the curve starts with their gains.
+    let balance = plus(a.start, a.gained)
+    for t in a.trades { balance = minus(balance, t.gained) }
+    let r = Results { win: zero, loss: zero, average: zero, fees: zero, drop: zero, drop_money: zero, curve: [balance] }
+    let (won, lost, losses) = (zero, zero, 0u64)
+    let peak = balance
+    // Orders that filled while the app was closed are booked one pair after another.
+    let trades = a.trades.clone()
+    trades.sort_by({ x, y => x.ms.cmp(y.ms) })
+    for t in trades {
+        r.fees = plus(r.fees, t.fee)
+        if t.side.opens() { continue }
+        r.closed += 1
+        if t.gained.is_negative() {
+            losses += 1
+            lost = plus(lost, t.gained)
+        } else if !t.gained.is_zero() {
+            r.won += 1
+            won = plus(won, t.gained)
+        }
+        balance = plus(balance, t.gained)
+        r.curve.push(balance)
+        peak = peak.max(balance)
+        let fall = over(minus(peak, balance), peak)
+        if fall.gt(r.drop) {
+            r.drop = fall
+            r.drop_money = minus(peak, balance)
+        }
+    }
+    r.win = over(won, decimal.Decimal.from_u64(r.won))
+    r.loss = over(lost, decimal.Decimal.from_u64(losses))
+    r.average = over(plus(won, lost), decimal.Decimal.from_u64(r.closed))
+    r
+}
