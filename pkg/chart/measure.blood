@@ -1,0 +1,34 @@
+/// Measuring between two places on a chart.
+namespace charts.chart
+
+/// How far `b` is from `a`. Going left counts candles and time below 0.
+@derive(Copy, Eq, Show)
+pub struct Measured { pub price: f64, pub percent: f64, pub candles: i64, pub ms: i64 }
+
+pub fn measure(bars: [charts.core.Bar], step_ms: i64, a: Point, b: Point) -> Measured {
+    Measured {
+        price: b.price - a.price
+        percent: if a.price > 0.0 { (b.price - a.price) / a.price * 100.0 } else { 0.0 }
+        candles: (place(bars, step_ms, b.ms) - place(bars, step_ms, a.ms)).round().to_i64()
+        ms: b.ms - a.ms
+    }
+}
+
+/// A length of time in its two largest units, such as "3d 4h".
+pub fn show_span(ms: i64) -> str {
+    let minutes = ms.abs() / 60_000
+    let sizes: [(i64, str); 3] = [(1440, "d"), (60, "h"), (1, "m")]
+    let out = ""
+    let parts: u64 = 0
+    for x in sizes {
+        let n = minutes / x.0
+        minutes -= n * x.0
+        if n == 0 { if parts > 0 { break } else { continue } }
+        if parts > 0 { out.push(" ") }
+        out.push("$n${x.1}")
+        parts += 1
+        if parts == 2 { break }
+    }
+    let least = if out.is_empty() { "0m" } else { out }
+    if ms < 0 { "-$least" } else { least }
+}

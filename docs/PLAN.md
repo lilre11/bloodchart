@@ -388,6 +388,30 @@ A chart that wasn't saved yet took 2.2 to 3.4 seconds to appear. Reading from di
 - **Quick clicks:** a chart that is skipped still finishes its download, so the last one can take about a second.
 - **Limit:** Binance closes a connection that sends it more than 5 messages a second. Streams of charts that were left are therefore given up together, after a second on the same chart.
 
+## Ruler, loading ahead and two charts (29 December 2026)
+
+**Ruler** measures from where the mouse is pressed to where it is let go: price, percent, candles and time. It counts candles, so a gap in the data doesn't count as any. It isn't saved.
+
+**Loading ahead:** once the open chart is live, the watchlist's other pairs are saved one at a time, on the timeframes that show. A pair is skipped if its newest 500 candles are on disk without a gap and at most 200 are missing since.
+
+**Split** shows a second chart. One of the two is active, and the buttons, drawings, alerts and paper trading are about that one.
+
+- **In the code,** `app/chart.blood` is one chart. `State` has the active one and, beside it, the other. Choosing a chart swaps them.
+- **Live prices:** each chart has its own feed and connection, so either can be crypto or a contract.
+- **Drawing limits** hold for the whole window, so each of two charts gets half. Far zoomed out, a candle on screen then stands for more candles.
+- **A replay** hides the other chart, which would show what happens next.
+- **Too narrow:** with less than 560 points for the charts, only the active one shows.
+- **Storage:** a new setting, `beside`. Older versions ignore it.
+
+| Check | Result |
+|---|---|
+| First click on a watchlist pair, after a restart | On screen in a picture taken 150 ms later. |
+| Six minutes with two 1-minute charts, changing pairs, closing and reopening one | All 12,000 saved candles match Binance, including those loaded ahead. |
+| Gold contract beside ETHUSDT for a minute, then a replay and back | Both live. All 2,006 candles match. |
+| Tests | 171 of 171 pass. |
+
+Not measured: how fast two charts draw with 200,000 candles each.
+
 ## Setup
 
 See the [README](../README.md#build-it).

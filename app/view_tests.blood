@@ -20,7 +20,7 @@ test "hovering, drawing and typing reach the chart through the real view" {
     for y in [100.0f32, 500.0] {
         w.input_with(mut s, ui.Input.Move { x: over(400.0), y }, paint, react)
         let _ = w.step_with(s, mut sh, text, paint)
-        assert s.at == .Some((400.0, y - HEADER))
+        assert s.chart.at == .Some((400.0, y - HEADER))
     }
     // A trendline follows the mouse after its first click.
     w.input_with(mut s, ui.Input.Move { x: 32.0, y: 67.0 }, paint, react)
@@ -86,22 +86,22 @@ test "the balance curve fits its place, whatever happened" {
 
 test "a click picks where a replay starts, and keys drive it" {
     let s = shown(0, 300)
-    s.note = "Live"
+    s.chart.note = "Live"
     let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
     let _ = s.on(.PickReplay)
     let _ = w.step_with(s, mut sh, text, paint)
-    let want = s.cam.pick(400.0, s.plot_w(), 300) ?? fail std.Malformed { at: 0 }
+    let want = s.chart.cam.pick(400.0, s.chart.plot_w(), 300) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Move { x: over(400.0), y: 200.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     w.input_with(mut s, ui.Input.Down { x: over(400.0), y: 200.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: over(400.0), y: 200.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    assert s.replay.on && s.bars.len() == want + 1
+    assert s.replay.on && s.chart.bars.len() == want + 1
     w.input_with(mut s, ui.Input.Key { key: .Right, mods: ui.Mods {} }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    assert s.bars.len() == want + 2
+    assert s.chart.bars.len() == want + 2
     w.input_with(mut s, ui.Input.Key { key: .Space, mods: ui.Mods {} }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.replay.playing
@@ -123,12 +123,12 @@ test "the Lua line is added from the indicators menu through the real view" {
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let line = s.scripts[0].line ?? fail std.Malformed { at: 0 }
+    let line = s.chart.scripts[0].line ?? fail std.Malformed { at: 0 }
     assert line.name == "Mid" && line.at[299][0] == 1.25
     // It is drawn over the prices in its own colour.
     let sc = s.scale() ?? fail std.Malformed { at: 0 }
     let drawn: u64 = 0
-    for st in chart_strokes(s, sc, panes(s)) { if st.ink == lua_ink(0) { drawn += 1 } }
+    for st in chart_strokes(s, s.chart, sc, panes(s.chart)) { if st.ink == lua_ink(0) { drawn += 1 } }
     assert drawn > 0
 }
 
@@ -161,7 +161,7 @@ test "a Lua file read again shows its name in the open menu through the real vie
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.menu == .Indicators && w.rect_of(row_key) is .Some(_) && lua_label(s, 0) == "Lua: Low  (shown)"
-    let line = s.scripts[0].line ?? fail std.Malformed { at: 0 }
+    let line = s.chart.scripts[0].line ?? fail std.Malformed { at: 0 }
     assert line.name == "Low" && line.at[299][0] == 0.5
 }
 
@@ -187,7 +187,7 @@ test "a broken Lua file keeps the row's last name in the open menu through the r
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.menu == .Indicators && w.rect_of(row_key) is .Some(_)
-    assert lua_label(s, 0) == "Lua: SMA 50  (shown)" && !drawn(s) && s.scripts[0].why.starts_with("syntax")
+    assert lua_label(s, 0) == "Lua: SMA 50  (shown)" && !drawn(s) && s.chart.scripts[0].why.starts_with("syntax")
 }
 
 const LUA_COUNT: str = "name = \"Count\" n = 0 function bar(o, h, l, c) n = n + 1 return n end"
@@ -196,43 +196,43 @@ test "the Lua legend tells the line's name and its value at a candle" {
     let s = shown(0, 300)
     with_lua(mut s, LUA_COUNT)
     // Off: no legend.
-    assert lua_legend(s, 0, 9) == ""
+    assert lua_legend(s.chart, 0, 9) == ""
     let _ = s.on(.ToggleLua("a.lua"))
-    assert lua_legend(s, 0, 9) == "Count   ${charts.chart.show_price(10.0, s.decimals)}"
+    assert lua_legend(s.chart, 0, 9) == "Count   ${charts.chart.show_price(10.0, s.chart.decimals)}"
     // Past the candles worked out: a gap, not a fault.
-    assert lua_legend(s, 0, 300) == "Count   –"
+    assert lua_legend(s.chart, 0, 300) == "Count   –"
     let _ = s.on(.ToggleLua("a.lua"))
-    assert lua_legend(s, 0, 9) == ""
+    assert lua_legend(s.chart, 0, 9) == ""
     // A script giving nil shows a gap under its default name.
     let gap = shown(0, 300)
     with_lua(mut gap, "function bar() return nil end")
     let _ = gap.on(.ToggleLua("a.lua"))
-    assert drawn(gap) && lua_legend(gap, 0, 9) == "a   –"
+    assert drawn(gap) && lua_legend(gap.chart, 0, 9) == "a   –"
     // A failing script draws no legend; its mistake is told elsewhere.
     let bad = shown(0, 300)
     with_lua(mut bad, "name = \"Bad\" function bar() return {} end")
     let _ = bad.on(.ToggleLua("a.lua"))
-    assert !drawn(bad) && !bad.scripts[0].why.is_empty() && lua_legend(bad, 0, 9) == ""
+    assert !drawn(bad) && !bad.chart.scripts[0].why.is_empty() && lua_legend(bad.chart, 0, 9) == ""
 }
 
 test "without the mouse the Lua legend tells about the newest closed candle" {
     let s = shown(0, 300)
     with_lua(mut s, LUA_COUNT)
     let _ = s.on(.ToggleLua("a.lua"))
-    assert lua_candle(s, .None) == 299
+    assert lua_candle(s.chart, .None) == 299
     let open = charts.core.Bar { open_ms: 300 * 3_600_000, open: 1.5, high: 4.0, low: 1.0, close: 3.5, volume: 1.0, closed: false }
     s.live(open)
-    assert s.bars.len() == 301 && lua_candle(s, .None) == 299
-    assert lua_legend(s, 0, lua_candle(s, .None)) == "Count   ${charts.chart.show_price(300.0, s.decimals)}"
+    assert s.chart.bars.len() == 301 && lua_candle(s.chart, .None) == 299
+    assert lua_legend(s.chart, 0, lua_candle(s.chart, .None)) == "Count   ${charts.chart.show_price(300.0, s.chart.decimals)}"
     // Under the mouse, the open candle has no value yet.
-    assert lua_legend(s, 0, lua_candle(s, .Some(300))) == "Count   –"
-    assert lua_candle(s, .Some(42)) == 42
+    assert lua_legend(s.chart, 0, lua_candle(s.chart, .Some(300))) == "Count   –"
+    assert lua_candle(s.chart, .Some(42)) == 42
     // No closed candle at all: still a legend, with a gap.
-    let none = State { symbol: "BTCUSDT", w: 1174.0, h: 600.0 }
+    let none = blank()
     none.take([open])
     with_lua(mut none, LUA_COUNT)
     let _ = none.on(.ToggleLua("a.lua"))
-    assert lua_candle(none, .None) == 1 && lua_legend(none, 0, lua_candle(none, .None)) == "Count   –"
+    assert lua_candle(none.chart, .None) == 1 && lua_legend(none.chart, 0, lua_candle(none.chart, .None)) == "Count   –"
 }
 
 test "the Lua legend follows the mouse over the chart through the real view" {
@@ -255,13 +255,13 @@ test "the Lua legend follows the mouse over the chart through the real view" {
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.menu == .Shut && drawn(s)
     // The mouse not over the chart yet: the newest closed candle.
-    assert lua_legend(s, 0, lua_candle(s, .None)) == "Count   ${charts.chart.show_price(300.0, s.decimals)}"
+    assert lua_legend(s.chart, 0, lua_candle(s.chart, .None)) == "Count   ${charts.chart.show_price(300.0, s.chart.decimals)}"
     w.input_with(mut s, ui.Input.Move { x: over(400.0), y: 200.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    assert s.at == .Some((400.0, 200.0 - HEADER))
-    let i = s.cam.pick(400.0, s.plot_w(), s.bars.len()) ?? fail std.Malformed { at: 0 }
+    assert s.chart.at == .Some((400.0, 200.0 - HEADER))
+    let i = s.chart.cam.pick(400.0, s.chart.plot_w(), s.chart.bars.len()) ?? fail std.Malformed { at: 0 }
     assert i < 299
-    assert lua_legend(s, 0, lua_candle(s, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.decimals)}"
+    assert lua_legend(s.chart, 0, lua_candle(s.chart, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.chart.decimals)}"
 }
 
 const LUA_PANE: str = "name = \"Count\" pane = true n = 0 function bar(o, h, l, c) n = n + 1 return n end"
@@ -269,38 +269,38 @@ const LUA_PANE: str = "name = \"Count\" pane = true n = 0 function bar(o, h, l, 
 test "a Lua line with pane = true gets a pane of its own under the others" {
     let s = shown(0, 300)
     let _ = s.on(.AddIndicator(.Rsi))
-    let plot = s.plot_h()
-    assert s.panes() == 1
+    let plot = s.chart.plot_h()
+    assert s.chart.panes() == 1
     with_lua(mut s, LUA_PANE)
     // Read but not shown yet: no pane.
-    assert s.panes() == 1 && s.plot_h() == plot
+    assert s.chart.panes() == 1 && s.chart.plot_h() == plot
     let _ = s.on(.ToggleLua("a.lua"))
-    assert drawn(s) && s.panes() == 2 && s.plot_h() < plot
-    assert lua_top(s, 0) == .Some(s.plot_h() + s.pane_h())
+    assert drawn(s) && s.chart.panes() == 2 && s.chart.plot_h() < plot
+    assert lua_top(s.chart, 0) == .Some(s.chart.plot_h() + s.chart.pane_h())
     // The RSI pane stays right under the prices.
-    let under = panes(s)
-    assert under.len() == 1 && under[0].pane.top == s.plot_h()
+    let under = panes(s.chart)
+    assert under.len() == 1 && under[0].pane.top == s.chart.plot_h()
     let _ = s.on(.ToggleLua("a.lua"))
-    assert s.panes() == 1 && lua_top(s, 0) is .None && s.plot_h() == plot
+    assert s.chart.panes() == 1 && lua_top(s.chart, 0) is .None && s.chart.plot_h() == plot
     // A script without pane = true stays over the prices.
     let over = shown(0, 300)
     let _ = over.on(.AddIndicator(.Rsi))
     with_lua(mut over, LUA_COUNT)
     let _ = over.on(.ToggleLua("a.lua"))
-    assert drawn(over) && over.panes() == 1 && lua_top(over, 0) is .None && over.plot_h() == plot
+    assert drawn(over) && over.chart.panes() == 1 && lua_top(over.chart, 0) is .None && over.chart.plot_h() == plot
 }
 
 test "the Lua line is drawn in its own pane, or else over the prices" {
     let s = shown(0, 300)
     with_lua(mut s, LUA_PANE)
     let _ = s.on(.ToggleLua("a.lua"))
-    let top = lua_top(s, 0) ?? fail std.Malformed { at: 0 }
+    let top = lua_top(s.chart, 0) ?? fail std.Malformed { at: 0 }
     let sc = s.scale() ?? fail std.Malformed { at: 0 }
     let drawn: u64 = 0
-    for st in chart_strokes(s, sc, panes(s)) {
+    for st in chart_strokes(s, s.chart, sc, panes(s.chart)) {
         if st.ink != lua_ink(0) { continue }
         drawn += 1
-        assert st.top == top && st.bottom == top + s.pane_h()
+        assert st.top == top && st.bottom == top + s.chart.pane_h()
     }
     assert drawn > 0
     // Values inside the price range, so the line over the prices shows.
@@ -309,10 +309,10 @@ test "the Lua line is drawn in its own pane, or else over the prices" {
     let _ = over.on(.ToggleLua("a.lua"))
     let osc = over.scale() ?? fail std.Malformed { at: 0 }
     let on_prices: u64 = 0
-    for st in chart_strokes(over, osc, panes(over)) {
+    for st in chart_strokes(over, over.chart, osc, panes(over.chart)) {
         if st.ink != lua_ink(0) { continue }
         on_prices += 1
-        assert st.top == 0.0 && st.bottom == over.plot_h()
+        assert st.top == 0.0 && st.bottom == over.chart.plot_h()
     }
     assert on_prices > 0
 }
@@ -323,16 +323,16 @@ test "the Lua pane scales to its own values and leaves the price scale alone" {
     let s = shown(0, 300)
     with_lua(mut s, "pane = true function bar(o, h, l, c) return c * 1e6 end")
     let _ = s.on(.ToggleLua("a.lua"))
-    let p = lua_pane(s, 0) ?? fail std.Malformed { at: 0 }
-    assert p.scale.top >= 1.5e6 && p.scale.bottom <= 1.5e6 && p.scale.h == s.pane_h()
+    let p = lua_pane(s.chart, 0) ?? fail std.Malformed { at: 0 }
+    assert p.scale.top >= 1.5e6 && p.scale.bottom <= 1.5e6 && p.scale.h == s.chart.pane_h()
     let after = s.scale() ?? fail std.Malformed { at: 0 }
     assert after.top == before.top && after.bottom == before.bottom
     // Only gaps: the pane keeps its place with nothing to scale.
     let gaps = shown(0, 300)
     with_lua(mut gaps, "pane = true function bar() return nil end")
     let _ = gaps.on(.ToggleLua("a.lua"))
-    assert gaps.panes() == 1 && lua_top(gaps, 0) is .Some(_) && lua_pane(gaps, 0) is .None
-    assert lua_legend(gaps, 0, 9) == "a   –"
+    assert gaps.chart.panes() == 1 && lua_top(gaps.chart, 0) is .Some(_) && lua_pane(gaps.chart, 0) is .None
+    assert lua_legend(gaps.chart, 0, 9) == "a   –"
 }
 
 test "a failing Lua script in a pane takes its pane away" {
@@ -340,10 +340,10 @@ test "a failing Lua script in a pane takes its pane away" {
     let _ = s.on(.AddIndicator(.Macd))
     with_lua(mut s, "pane = true function bar() return {} end")
     let _ = s.on(.ToggleLua("a.lua"))
-    assert !drawn(s) && !s.scripts[0].why.is_empty() && s.panes() == 1 && lua_top(s, 0) is .None
+    assert !drawn(s) && !s.chart.scripts[0].why.is_empty() && s.chart.panes() == 1 && lua_top(s.chart, 0) is .None
     // Fixed and saved again: the pane comes back.
     assert s.reload_lua(one(LUA_PANE))
-    assert drawn(s) && s.panes() == 2
+    assert drawn(s) && s.chart.panes() == 2
 }
 
 test "the Lua pane follows the mouse through the real view" {
@@ -364,15 +364,15 @@ test "the Lua pane follows the mouse through the real view" {
     let _ = w.step_with(s, mut sh, text, paint)
     w.input_with(mut s, ui.Input.Key { key: .Escape, mods: ui.Mods {} }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    assert s.menu == .Shut && drawn(s) && s.panes() == 2
-    let top = lua_top(s, 0) ?? fail std.Malformed { at: 0 }
-    let y = (top + s.pane_h() / 2.0).to_f32() + HEADER
+    assert s.menu == .Shut && drawn(s) && s.chart.panes() == 2
+    let top = lua_top(s.chart, 0) ?? fail std.Malformed { at: 0 }
+    let y = (top + s.chart.pane_h() / 2.0).to_f32() + HEADER
     w.input_with(mut s, ui.Input.Move { x: over(400.0), y }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let at = s.at ?? fail std.Malformed { at: 0 }
-    assert at.1.to_f64() >= top && at.1.to_f64() < top + s.pane_h()
-    let i = s.cam.pick(400.0, s.plot_w(), s.bars.len()) ?? fail std.Malformed { at: 0 }
-    assert lua_legend(s, 0, lua_candle(s, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.decimals)}"
+    let at = s.chart.at ?? fail std.Malformed { at: 0 }
+    assert at.1.to_f64() >= top && at.1.to_f64() < top + s.chart.pane_h()
+    let i = s.chart.cam.pick(400.0, s.chart.plot_w(), s.chart.bars.len()) ?? fail std.Malformed { at: 0 }
+    assert lua_legend(s.chart, 0, lua_candle(s.chart, .Some(i))) == "Count   ${charts.chart.show_price((i + 1).to_f64(), s.chart.decimals)}"
 }
 
 test "each Lua script has its own menu row, pane, colour and legend" {
@@ -389,22 +389,68 @@ test "each Lua script has its own menu row, pane, colour and legend" {
         let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua $i")) ?? fail std.Malformed { at: i }
         w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
         w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
-        assert s.lua_on.len() == i + 1 && s.lua_shown(i)
+        assert s.chart.lua_on.len() == i + 1 && s.chart.lua_shown(i)
     }
     // RSI first, then the two panes in order, and the last one ends where the chart does.
-    assert s.panes() == 3 && lua_top(s, 1) is .None
-    assert lua_top(s, 0) == .Some(s.plot_h() + s.pane_h()) && lua_top(s, 2) == .Some(s.plot_h() + s.pane_h() * 2.0)
+    assert s.chart.panes() == 3 && lua_top(s.chart, 1) is .None
+    assert lua_top(s.chart, 0) == .Some(s.chart.plot_h() + s.chart.pane_h()) && lua_top(s.chart, 2) == .Some(s.chart.plot_h() + s.chart.pane_h() * 2.0)
     let sc = s.scale() ?? fail std.Malformed { at: 0 }
     let tops: [f64; 3] = [-1.0, -1.0, -1.0]
-    for st in chart_strokes(s, sc, panes(s)) { for i in 0..3u64 { if st.ink == lua_ink(i) { tops[i] = st.top } } }
-    assert tops == [s.plot_h() + s.pane_h(), 0.0, s.plot_h() + s.pane_h() * 2.0]
+    for st in chart_strokes(s, s.chart, sc, panes(s.chart)) { for i in 0..3u64 { if st.ink == lua_ink(i) { tops[i] = st.top } } }
+    assert tops == [s.chart.plot_h() + s.chart.pane_h(), 0.0, s.chart.plot_h() + s.chart.pane_h() * 2.0]
     let want: [(str, f64); 3] = [("Count", 10.0), ("Mid", 1.25), ("Up", 32_400.0)]
-    for i in 0..3u64 { assert lua_legend(s, i, 9) == "${want[i].0}   ${charts.chart.show_price(want[i].1, s.decimals)}" }
+    for i in 0..3u64 { assert lua_legend(s.chart, i, 9) == "${want[i].0}   ${charts.chart.show_price(want[i].1, s.chart.decimals)}" }
     // Without the first pane, the other one moves up.
     let _ = s.on(.ToggleLua("a.lua"))
-    assert s.panes() == 2 && lua_top(s, 2) == .Some(s.plot_h() + s.pane_h())
+    assert s.chart.panes() == 2 && lua_top(s.chart, 2) == .Some(s.chart.plot_h() + s.chart.pane_h())
     // The header names the file that fails.
     assert lua_trouble(s) is .None
     let _ = s.reload_lua(found(["b.lua", "function bar("]))
     assert (lua_trouble(s) ?? "").starts_with("b.lua: syntax")
+}
+
+test "two charts take the mouse and the tools through the real view" {
+    let s = two()
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let body = ui.key("root").child("main").child("body")
+    let right = w.rect_of(body.child("right").child("chart")) ?? fail std.Malformed { at: 0 }
+    let left = w.rect_of(body.child("left").child("chart")) ?? fail std.Malformed { at: 0 }
+    assert left.x == TOOLS.to_f32() && right.x == left.x + left.w + 1.0 && right.y == HEADER + STRIP
+    // Hovering looks at the right chart without choosing it; its own corner is 0, 0.
+    w.input_with(mut s, ui.Input.Move { x: right.x + 100.0, y: right.y + 50.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert !s.on_right && s.beside[0].at == .Some((100.0, 50.0))
+    w.input_with(mut s, ui.Input.Down { x: right.x + 100.0, y: right.y + 50.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: right.x + 100.0, y: right.y + 50.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.on_right && s.chart.tf == .D1 && s.held is .None
+    // The name above the left chart chooses it.
+    w.input_with(mut s, ui.Input.Move { x: left.x + 60.0, y: HEADER + 13.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Down { x: left.x + 60.0, y: HEADER + 13.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: left.x + 60.0, y: HEADER + 13.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert !s.on_right && s.chart.tf == .H1
+    // The measuring tool, picked up with its button.
+    let tool = w.rect_of(body.child("tools").child("measure")) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Move { x: tool.x + 5.0, y: tool.y + 5.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Down { x: tool.x + 5.0, y: tool.y + 5.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: tool.x + 5.0, y: tool.y + 5.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.measuring
+    w.input_with(mut s, ui.Input.Move { x: left.x + 100.0, y: 200.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Down { x: left.x + 100.0, y: 200.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Move { x: left.x + 220.0, y: 160.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    w.input_with(mut s, ui.Input.Up { x: left.x + 220.0, y: 160.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert !s.measuring && s.chart.measure is .Some(_) && s.beside[0].measure is .None
+    let split = w.rect_of(body.child("tools").child("split")) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Move { x: split.x + 5.0, y: split.y + 5.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Down { x: split.x + 5.0, y: split.y + 5.0 }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x: split.x + 5.0, y: split.y + 5.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert !s.split() && w.rect_of(body.child("chart")) is .Some(_)
 }

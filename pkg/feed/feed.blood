@@ -82,7 +82,8 @@ const RECHECK: u64 = 20
 const SETTLE_NS: u64 = 1_000_000_000
 
 /// A chart to keep up to date. `have_ms` is the newest candle you already hold; everything after it
-/// is downloaded first. `tag` comes back on every event, so late ones can be told apart.
+/// is downloaded first. `tag` comes back on every event, so late ones can be told apart. With an empty
+/// `symbol` there is no chart to follow any more.
 pub struct Target { pub tag: u64, pub symbol: str, pub tf: charts.core.Timeframe, pub have_ms: Option<i64> }
 
 /// What the feed reports. `Page` may repeat or correct candles you already have, and can come before
@@ -138,7 +139,7 @@ fn ask(mut conn: http.WsConn, what: str, streams: Vec<str>) needs { std.sys.Net,
 
 /// Follows `t`, and then every newer target its connection can carry, so changing charts doesn't wait
 /// for a new one. Returns when the newest target, left in `t`, needs another connection, because
-/// futures have their own. Otherwise it only ends by failing.
+/// futures have their own, or none. Otherwise it only ends by failing.
 fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
     // Opening a stream takes longer than loading candles, so those are shown first.
@@ -155,7 +156,7 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
     let opened = true
     loop {
         if newer(mut t, targets) is .Some(before) {
-            if is_contract(t.symbol) != contracts { return }
+            if t.symbol.is_empty() || is_contract(t.symbol) != contracts { return }
             if !left.contains(before) { left.push(before) }
             let now = stream(t)
             left.retain(|x| x != now)
@@ -232,6 +233,13 @@ pub fn follow(targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
     let wait: u64 = 1000
     loop {
         if newer(mut t, targets) is .Some(_) { wait = 1000 }
+        if t.symbol.is_empty() {
+            let next: Option<Target> = try { .Some(targets.recv()?) } catch { _ => .None }
+            let .Some(after) = move next else { return }
+            t = move after
+            wait = 1000
+            continue
+        }
         let (tag, before) = (t.tag, t.have_ms)
         let why: Option<str> = try { session(mut t, targets, out)?; .None } catch { FeedError { why } => .Some(why) }
         if t.tag != tag { wait = 1000 }

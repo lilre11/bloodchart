@@ -1,0 +1,298 @@
+/// One chart: its candles, what part of them shows, and its indicators. Pure.
+namespace charts
+
+const DAY_MS: i64 = 86_400_000
+
+/// Whether older candles can be loaded.
+@derive(Copy, Eq, Show)
+pub enum Older { Ready, Asked, Failed, NoMore }
+
+/// One of the user's Lua indicators.
+pub struct Script {
+    /// Its file's name, by which it is remembered.
+    pub file: str
+    pub source: Vec<u8> = []
+    /// The name it gives its line, or else its file's name without the ending.
+    pub name: str = ""
+    /// Its line, worked out for the closed candles in `bars`, while it is shown.
+    pub line: Option<charts.script.Line> = .None
+    /// Why it can't be drawn, while it is meant to be shown.
+    pub why: str = ""
+    /// How many times it was run, for tests.
+    pub runs: u64 = 0
+    /// How many times in a row its file was missing.
+    pub missed: u64 = 0
+}
+
+/// A Lua file as it was read: its text, or why it can't be read.
+pub struct Found { pub file: str, pub source: Vec<u8> = [], pub why: str = "" }
+
+/// Every Lua file there is, in order of name, and how many more there are than `MOST_SCRIPTS`.
+pub struct Scan { pub files: Vec<Found> = [], pub skipped: u64 = 0 }
+
+pub struct Chart {
+    /// The pair, or the name of an opened file.
+    pub symbol: str
+    pub tf: charts.core.Timeframe = .H1
+    pub file: bool = false
+    pub step_ms: i64 = 3_600_000
+    pub bars: Vec<charts.core.Bar> = []
+    pub decimals: u64 = 2
+    pub zone: Vec<charts.chart.Shift> = []
+    pub cam: charts.chart.Camera = charts.chart.Camera { right: 0.0 }
+    /// Its room, with the axes.
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    /// The mouse, while it is over this chart.
+    pub at: Option<(f32, f32)> = .None
+    pub note: str = "Connecting"
+    /// Which opened chart this is, so late answers for an earlier one are ignored.
+    pub tag: u64 = 0
+    /// Which of the two live feeds keeps it up to date, 0 or 1.
+    pub feed: u64 = 0
+    /// Two places being measured between, or measured last.
+    pub measure: Option<(charts.chart.Point, charts.chart.Point)> = .None
+    pub older: Older = .Ready
+    /// What the user asked to see here, for the main loop to open.
+    pub want: Option<(str, charts.core.Timeframe)> = .None
+    /// The indicators in use, worked out for `bars`.
+    pub series: Vec<charts.indicators.Series> = []
+    /// Their settings as typed, which may not make sense yet.
+    pub settings: Vec<str> = []
+    /// The user's Lua indicators in order of file name, read at start and again whenever a file changes.
+    pub scripts: Vec<Script> = []
+    /// The files of those to show, even if they fail or aren't there now.
+    pub lua_on: Vec<str> = []
+    /// The closed candles their lines were worked out for: how many, and the newest one's open time.
+    pub lua_count: u64 = 0
+    pub lua_last_ms: i64 = 0
+}
+
+/// Width of the part with the candles.
+pub fn Chart.plot_w(c: Chart) -> f64 { std.num.max<f64>(c.w - AXIS_W.to_f64(), 1.0) }
+
+/// Height of the price chart and the panes under it.
+pub fn Chart.area_h(c: Chart) -> f64 { std.num.max<f64>(c.h - AXIS_H.to_f64(), 1.0) }
+
+/// How many indicators have a pane of their own, with the Lua lines that are drawn in one.
+pub fn Chart.panes(c: Chart) -> u64 {
+    let n: u64 = 0
+    for x in c.series { if !x.spec.kind.over_price() { n += 1 } }
+    for x in c.scripts { if x.line is .Some(line) && line.pane { n += 1 } }
+    n
+}
+
+/// Height of each pane. The price chart keeps at least 40% of the room.
+pub fn Chart.pane_h(c: Chart) -> f64 {
+    std.num.min<f64>(130.0, c.area_h() * 0.6 / std.num.max<f64>(c.panes().to_f64(), 1.0)).floor()
+}
+
+/// Height of the price chart alone.
+pub fn Chart.plot_h(c: Chart) -> f64 { std.num.max<f64>(c.area_h() - c.pane_h() * c.panes().to_f64(), 1.0) }
+
+pub fn Chart.scale(c: Chart, log: bool) -> Option<charts.chart.Scale> { charts.chart.fit(c.bars, c.cam, c.plot_w(), c.plot_h(), log) }
+
+/// Empties the chart for another pair or timeframe. Answers for it will carry `tag`.
+fn Chart.open(mut c: Chart, symbol: str, tf: charts.core.Timeframe, tag: u64) {
+    c.symbol = symbol.clone()
+    c.tf = tf
+    c.step_ms = tf.ms()
+    c.bars = []
+    c.zone = []
+    c.note = "Connecting"
+    c.older = .Ready
+    c.measure = .None
+    c.tag = tag
+    c.rework()
+}
+
+/// Works every indicator out again, after candles were added anywhere but at the end.
+fn Chart.rework(mut c: Chart) {
+    let all: Vec<charts.indicators.Series> = []
+    for x in c.series { all.push(charts.indicators.Series.new(x.spec, c.bars)) }
+    c.series = move all
+    c.relua(true)
+}
+
+/// Which script comes from `file`.
+fn Chart.script_at(c: Chart, file: str) -> Option<u64> {
+    for i in 0..c.scripts.len() { if c.scripts[i].file == file { return .Some(i) } }
+    .None
+}
+
+/// Whether script `i` is meant to be shown, even if it failed.
+pub fn Chart.lua_shown(c: Chart, i: u64) -> bool { c.lua_on.contains(c.scripts[i].file) }
+
+/// The closed candles a Lua line depends on. The newest candle counts only once it has closed.
+fn Chart.closed_key(c: Chart) -> (u64, i64) {
+    let n = c.bars.len()
+    let end = if n > 0 && !c.bars[n - 1].closed { n - 1 } else { n }
+    (end, if end > 0 { c.bars[end - 1].open_ms } else { 0 })
+}
+
+/// Runs the shown Lua indicators again when the closed candles changed, or always with `force`,
+/// after candles changed anywhere.
+fn Chart.relua(mut c: Chart, force: bool) {
+    let (count, last_ms) = c.closed_key()
+    if !force && count == c.lua_count && last_ms == c.lua_last_ms { return }
+    c.lua_count = count
+    c.lua_last_ms = last_ms
+    for i in 0..c.scripts.len() { if c.lua_shown(i) { c.run_lua(i) } }
+}
+
+/// Works script `i`'s line out, or notes why it can't be.
+fn Chart.run_lua(mut c: Chart, i: u64) {
+    c.scripts[i].runs += 1
+    try {
+        c.scripts[i].line = .Some(charts.script.run(c.scripts[i].source.view_of(), c.bars)?)
+        c.scripts[i].why = ""
+    } catch {
+        charts.script.ScriptError { why } => {
+            c.scripts[i].line = .None
+            c.scripts[i].why = why
+        }
+    }
+}
+
+/// Takes the Lua files as they were read again. Returns whether anything changed.
+fn Chart.take_scripts(mut c: Chart, files: [Found]) -> bool {
+    let changed = false
+    let i = c.scripts.len()
+    while i > 0 {
+        i -= 1
+        let there = false
+        for f in files { if f.file == c.scripts[i].file { there = true } }
+        c.scripts[i].missed = if there { 0 } else { c.scripts[i].missed + 1 }
+        if c.scripts[i].missed >= GONE_AFTER {
+            try { let _ = c.scripts.remove(i)? } catch { std.NotFound { .. } => {} }
+            changed = true
+        }
+    }
+    for f in files { if !f.source.is_empty() && c.take_script(f) { changed = true } }
+    changed
+}
+
+/// Takes one Lua file's text. Returns whether it is new or changed. A script that can't load keeps
+/// the last name, so the menu still says which line it is.
+fn Chart.take_script(mut c: Chart, f: Found) -> bool {
+    let i: u64 = 0
+    if c.script_at(f.file) is .Some(at) {
+        i = at
+        if std.bytes.cmp(f.source.view_of(), c.scripts[i].source.view_of()) == .Equal { return false }
+    } else {
+        let name = std.text.ascii_lower_str(f.file)
+        while i < c.scripts.len() && std.text.ascii_lower_str(c.scripts[i].file).cmp(name) == .Less { i += 1 }
+        try { c.scripts.insert(i, Script { file: f.file.clone() })? } catch { std.NotFound { .. } => return false }
+    }
+    let name = charts.script.named(f.source.view_of())
+    if name is .Some(given) { c.scripts[i].name = given.clone() }
+    if c.scripts[i].name.is_empty() || name == .Some("Lua") {
+        let end = f.file.len()
+        if std.text.ascii_lower_str(f.file).ends_with(".lua") && end > 4 { end -= 4 }
+        c.scripts[i].name = f.file[0..end].clone()
+    }
+    c.scripts[i].source = f.source.clone()
+    if c.lua_shown(i) { c.run_lua(i) }
+    true
+}
+
+/// Shows exactly the Lua lines from these files.
+pub fn Chart.show_lua(mut c: Chart, files: [str]) {
+    let before = c.lua_on.clone()
+    c.lua_on = files.to_vec()
+    for i in 0..c.scripts.len() {
+        if !c.lua_shown(i) {
+            c.scripts[i].line = .None
+            c.scripts[i].why = ""
+        } else if !before.contains(c.scripts[i].file) { c.run_lua(i) }
+    }
+}
+
+/// Uses these indicators instead of the ones in use.
+pub fn Chart.use_indicators(mut c: Chart, specs: [charts.indicators.Spec]) {
+    c.series = []
+    c.settings = []
+    for spec in specs {
+        if c.series.len() == MOST_INDICATORS { break }
+        c.series.push(charts.indicators.Series.new(spec, c.bars))
+        c.settings.push(spec.text())
+    }
+}
+
+pub fn Chart.specs(c: Chart) -> Vec<charts.indicators.Spec> {
+    let out: Vec<charts.indicators.Spec> = []
+    for x in c.series { out.push(x.spec) }
+    out
+}
+
+/// Joins candles onto the chart without moving what the user is looking at. `known_ms` is the newest
+/// candle there is, when a replay holds some back.
+fn Chart.join(mut c: Chart, fresh: [charts.core.Bar], known_ms: i64) {
+    if fresh.len == 0 { return }
+    let n = c.bars.len()
+    if n > 0 && fresh[0].open_ms - c.bars[n - 1].open_ms > charts.feed.MAX_GAP.to_i64() * c.step_ms {
+        // Too long ago to join up. It comes back from disk when the user scrolls there.
+        c.bars = []
+        n = 0
+        c.older = .Ready
+    }
+    let first = if n > 0 { c.bars[0].open_ms } else { 0 }
+    let last = if n > 0 { c.bars[n - 1].open_ms } else { 0 }
+    let following = c.cam.right >= n.to_f64()
+    let edge = std.num.clamp<f64>(c.cam.right.floor(), 0.0, std.num.max<f64>(n.to_f64() - 1.0, 0.0)).to_u64()
+    let edge_ms = if n > 0 { c.bars[edge].open_ms } else { 0 }
+    c.bars = charts.core.union(c.bars, fresh)
+    let now = c.bars.len()
+    if n == 0 { c.cam.right = now.to_f64() + 6.0 }
+    else if following { c.cam.right += now.to_f64() - n.to_f64() }
+    else {
+        let i = now
+        while i > 0 && c.bars[i - 1].open_ms > edge_ms { i -= 1 }
+        c.cam.right += i.to_f64() - 1.0 - edge.to_f64()
+    }
+    c.decimals = std.num.max<u64>(charts.core.decimals(fresh), if n == 0 { 0 } else { c.decimals })
+    if n == 0 || c.bars[0].open_ms != first || c.bars[now - 1].open_ms != last { c.set_zone(known_ms) }
+    c.rework()
+}
+
+fn Chart.add(mut c: Chart, b: charts.core.Bar) {
+    let following = c.cam.right >= c.bars.len().to_f64()
+    if charts.core.apply_live(mut c.bars, b) && following { c.cam.right += 1.0 }
+    for i in 0..c.series.len() { c.series[i].tick(c.bars) }
+    // A change to the open candle alone leaves the lines as they are.
+    c.relua(false)
+    c.decimals = std.num.max<u64>(c.decimals, charts.core.decimals([b]))
+}
+
+/// Days and weeks open at midnight UTC, so they keep their UTC date. Shorter candles show local time.
+fn Chart.set_zone(mut c: Chart, known_ms: i64) {
+    c.zone = if c.step_ms >= DAY_MS { [] } else {
+        charts.chart.shifts(c.bars[0].open_ms, std.num.max<i64>(c.bars[c.bars.len() - 1].open_ms, known_ms), { t => offset_ms(t) })
+    }
+}
+
+/// Whether to load older candles: the left edge is close to the first one.
+pub fn Chart.needs_older(c: Chart) -> bool {
+    !c.file && c.older == .Ready && c.bars.len() > 0 && c.cam.at(0.0, c.plot_w()) < 100.0
+}
+
+/// A price with no more decimals than the pair uses.
+fn Chart.rounded(c: Chart, price: f64) -> f64 {
+    let unit = std.f64.pow(10.0, c.decimals.to_f64())
+    (price * unit).round() / unit
+}
+
+/// Zooms with the wheel turned by `dy` over `x`.
+fn Chart.wheel(mut c: Chart, dy: f32, x: f32) {
+    c.cam.zoom((dy.to_f64() * -0.002).exp(), std.num.min<f64>(x.to_f64(), c.plot_w()), c.plot_w())
+    c.moved()
+}
+
+fn Chart.moved(mut c: Chart) {
+    c.cam.keep_in_view(c.bars.len(), c.plot_w())
+    if c.older == .Failed { c.older = .Ready }
+}
+
+fn offset_ms(utc_ms: i64) -> i64 {
+    try { std.sys.win_zone_offset(std.time.Timestamp { ns: utc_ms * 1_000_000 })? * 1000 } catch { _ => 0 }
+}

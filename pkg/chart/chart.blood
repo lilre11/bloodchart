@@ -102,27 +102,28 @@ pub fn grid(ys: [f64], xs: [f64], w: f64, h: f64, mut out: Vec<ui.PaintRect>) {
 }
 
 /// How many bars to merge into one column: enough to make it a point wide and to stay within
-/// `MOST_RECTS`, with `extra` rectangles more per column for histograms.
-fn merged(per_bar: f64, w: f64, extra: u64) -> u64 {
+/// `most` rectangles, with `extra` rectangles more per column for histograms.
+fn merged(per_bar: f64, w: f64, extra: u64, most: u64) -> u64 {
     let step: u64 = if per_bar >= 1.0 { 1 } else { (1.0 / per_bar).ceil().to_u64() }
     loop {
         let width = per_bar * step.to_f64()
         // Volume and wick, and a body when there is room for one. Two columns can be cut at the edges.
         let each = extra.to_f64() + if width >= 3.0 { 3.0 } else { 2.0 }
-        if (w / width + 2.0) * each <= MOST_RECTS.to_f64() { return step }
+        if (w / width + 2.0) * each <= most.to_f64() { return step }
         step += 1
     }
 }
 
 /// Adds the visible volume bars and candles. Bars too narrow to draw are merged, keeping each
-/// column's high, low and total volume. `extra` is how many histograms share the room.
-pub fn candles(bars: [charts.core.Bar], cam: Camera, scale: Scale, w: f64, extra: u64, mut out: Vec<ui.PaintRect>) {
+/// column's high, low and total volume. `extra` is how many histograms share the room, and `most` how
+/// many rectangles they may use together, at most `MOST_RECTS` for the whole window.
+pub fn candles(bars: [charts.core.Bar], cam: Camera, scale: Scale, w: f64, extra: u64, most: u64, mut out: Vec<ui.PaintRect>) {
     let (lo, hi) = cam.span(w, bars.len)
     if lo >= hi { return }
-    let step = merged(cam.per_bar, w, extra)
+    let step = merged(cam.per_bar, w, extra, most)
     let width = cam.per_bar * step.to_f64()
     let columns: Vec<(f64, charts.core.Bar)> = []
-    let most: f64 = 0.0
+    let busiest: f64 = 0.0
     // Columns start at multiples of `step`, so panning doesn't regroup them.
     let i = lo - lo % step
     while i < hi {
@@ -133,14 +134,14 @@ pub fn candles(bars: [charts.core.Bar], cam: Camera, scale: Scale, w: f64, extra
             b.close = bars[j].close
             b.volume += bars[j].volume
         }
-        most = std.num.max<f64>(most, b.volume)
+        busiest = std.num.max<f64>(busiest, b.volume)
         columns.push((cam.x(i.to_f64(), w), b))
         i += step
     }
     let gap = if width >= 3.0 { width * 0.15 } else { 0.0 }
-    if most > 0.0 {
+    if busiest > 0.0 {
         for (x, b) in columns {
-            let tall = b.volume / most * scale.h * VOLUME_SHARE
+            let tall = b.volume / busiest * scale.h * VOLUME_SHARE
             quad(mut out, x + gap, scale.h - tall, x + width - gap, scale.h, if b.close >= b.open { UP_SOFT } else { DOWN_SOFT })
         }
     }

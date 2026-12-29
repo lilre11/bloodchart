@@ -103,7 +103,7 @@ test "candles merge when they are too narrow to see" {
     let cam = Camera { right: 1000.0, per_bar: 0.1 }
     let out: Vec<ui.PaintRect> = []
     let scale = fit(data, cam, 100.0, 100.0, false) ?? fail std.Malformed { at: 0 }
-    candles(data, cam, scale, 100.0, 0, mut out)
+    candles(data, cam, scale, 100.0, 0, MOST_RECTS, mut out)
     // 100 columns, each one volume bar and one wick.
     assert out.len() == 200
 }
@@ -151,11 +151,16 @@ test "every zoom fits the renderer and reaches the right edge" {
         let cam = Camera { right: 80_000.0, per_bar: 0.05 }
         while cam.per_bar < 80.0 {
             let out: Vec<ui.PaintRect> = []
-            candles(data, cam, Scale { top: 90_000.0, bottom: 0.0, h: 600.0 }, w, 0, mut out)
+            candles(data, cam, Scale { top: 90_000.0, bottom: 0.0, h: 600.0 }, w, 0, MOST_RECTS, mut out)
             assert out.len() <= MOST_RECTS
             let last = out[out.len() - 1].at
-            assert last.x.to_f64() + cam.per_bar + 2.0 >= w - merged(cam.per_bar, w, 0).to_f64() * cam.per_bar
+            assert last.x.to_f64() + cam.per_bar + 2.0 >= w - merged(cam.per_bar, w, 0, MOST_RECTS).to_f64() * cam.per_bar
             assert out[0].at.x <= 0.0f32 + cam.per_bar.to_f32()
+            // Two charts share the renderer, so each gets half of it.
+            let half: Vec<ui.PaintRect> = []
+            candles(data, cam, Scale { top: 90_000.0, bottom: 0.0, h: 600.0 }, w / 2.0, 1, MOST_RECTS / 2, mut half)
+            assert half.len() <= MOST_RECTS / 2
+            assert half[half.len() - 1].at.x.to_f64() + cam.per_bar + 2.0 >= w / 2.0 - merged(cam.per_bar, w / 2.0, 1, MOST_RECTS / 2).to_f64() * cam.per_bar
             cam.per_bar *= 1.13
         }
     }
@@ -199,9 +204,9 @@ test "many rough lines and histograms still fit the renderer" {
             let all = strokes(traces, MOST_STROKES)
             assert all.len() > 0 && all.len() <= MOST_STROKES
             let rects: Vec<ui.PaintRect> = []
-            candles(data, cam, Scale { top: 90_000.0, bottom: 0.0, h: 300.0 }, w, 2, mut rects)
-            histogram(at, 2, cam, pane, w, 2, mut rects)
-            histogram(at, 2, cam, pane, w, 2, mut rects)
+            candles(data, cam, Scale { top: 90_000.0, bottom: 0.0, h: 300.0 }, w, 2, MOST_RECTS, mut rects)
+            histogram(at, 2, cam, pane, w, 2, MOST_RECTS, mut rects)
+            histogram(at, 2, cam, pane, w, 2, MOST_RECTS, mut rects)
             assert rects.len() <= MOST_RECTS
         }
     }
@@ -237,4 +242,28 @@ test "the mouse finds ends, lines and nothing" {
     // Half way between 80 and 40.
     assert d.lines(data, 60_000, cam, sc, 1000.0)[3].2 == 60.0
     assert d.hit((300.0, 40.0), data, 60_000, cam, sc, 1000.0) == .Some(.Whole)
+}
+
+/// The middle of an hour.
+fn mid(h: i64) -> i64 { h * 3_600_000 + 1_800_000 }
+
+test "measuring counts candles, not the time in a gap" {
+    let bars: Vec<charts.core.Bar> = []
+    // Hourly candles with five hours missing after the third.
+    for h in [0i64, 1, 2, 8, 9] { bars.push(charts.core.Bar { open_ms: h * 3_600_000, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 0.0 }) }
+    let up = measure(bars, 3_600_000, Point { ms: mid(1), price: 200.0 }, Point { ms: mid(8), price: 250.0 })
+    assert up == Measured { price: 50.0, percent: 25.0, candles: 2, ms: 7 * 3_600_000 }
+    let back = measure(bars, 3_600_000, Point { ms: mid(9), price: 200.0 }, Point { ms: mid(8), price: 150.0 })
+    assert back.candles == -1 && back.percent == -25.0 && back.ms == -3_600_000
+    // Past the last candle it goes on at the same pace.
+    assert measure(bars, 3_600_000, Point { ms: mid(9), price: 1.0 }, Point { ms: mid(12), price: 1.0 }).candles == 3
+}
+
+test "a length of time shows its two largest units" {
+    let minute: i64 = 60_000
+    assert show_span(0) == "0m" && show_span(45 * minute) == "45m" && show_span(60 * minute) == "1h"
+    assert show_span(135 * minute) == "2h 15m" && show_span(1440 * minute) == "1d"
+    assert show_span((3 * 1440 + 4 * 60 + 5) * minute) == "3d 4h"
+    // Nothing between days and minutes: "1d 5m" would look exact when it isn't needed.
+    assert show_span((1440 + 5) * minute) == "1d" && show_span(-90 * minute) == "-1h 30m"
 }

@@ -14,10 +14,12 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 
 ## What it does
 
-- **Charts:** live candles from 1 minute to 1 week, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk.
+- **Charts:** live candles from 1 minute to 1 week, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk, and those of your watchlist are loaded ahead.
+- **Two charts side by side**, both live, each with its own pair, timeframe and indicators.
 - **Indicators:** SMA, EMA, Bollinger Bands, VWAP, RSI, MACD and ATR, up to 8 at once, each with your own settings.
 - **[Your own indicators](#write-an-indicator)**, in small Lua files.
 - **Drawings:** trendlines, horizontal levels and Fibonacci levels. They belong to their pair and show on every timeframe.
+- **A ruler** that measures a move: in price and percent, in candles and in time.
 - **Layouts:** save a pair, timeframe and set of indicators under a name.
 - **Watchlist and price alerts.** Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks.
 - **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees, short selling, and results such as your win rate and biggest drop.
@@ -35,6 +37,8 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Add an indicator or change its settings | **Indicators** at the top |
 | Draw | **Trend**, **Level** or **Fib** on the left, then click the chart: once for a level, twice for the others |
 | Change or remove a drawing | Drag it or one of its ends. Click it and press Delete to remove it. |
+| Measure a move | **Ruler** on the left, or hold Shift, then drag across the chart. The next click clears it. |
+| Show two charts | **Split** at the bottom left. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. **Split** again closes the other one. |
 | Set an alert | Right-click the chart at a price, or type a price under **Alerts** and press Enter |
 | Replay the past | **Replay** at the bottom left, then click a candle. → shows the next candle, and Space plays and pauses. |
 | Close a menu or put a tool down | Esc |
@@ -125,7 +129,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 30 paper orders over three days of real candles | Every fill, fee and gain matches a separate calculation |
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 6.1 ms and 99% under 11.3 ms, on one PC with integrated graphics |
-| Automated tests | 160 pass |
+| Automated tests | 171 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

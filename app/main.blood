@@ -11,7 +11,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     // The title shows in the taskbar, so an alert can be noticed from another program.
     let fired = s.fired()
     let mark = if fired > 0 { "($fired alert${if fired > 1 { "s" } else { "" }}) " } else { "" }
-    sh.window_with(ui.app.MAIN, if s.file { "$mark${s.symbol} - Blood Charts" } else { "$mark${s.symbol} ${s.tf.code()}${if s.replay.on { " replay" } else { "" }} - Blood Charts" }, ui.app.WindowSpec.standard(1200.0, 720.0))
+    sh.window_with(ui.app.MAIN, if s.chart.file { "$mark${s.chart.symbol} - Blood Charts" } else { "$mark${s.chart.symbol} ${s.chart.tf.code()}${if s.replay.on { " replay" } else { "" }} - Blood Charts" }, ui.app.WindowSpec.standard(1200.0, 720.0))
 }
 
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -20,25 +20,26 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 /// Applies everything the feed and the worker sent. Returns whether the picture changed.
 /// `lua_asked` goes down once the Lua files that were asked for have been read.
-fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>, mut lua_asked: bool) -> bool {
+fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, targets_b: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>, mut lua_asked: bool) -> bool {
     let changed = false
     while answers.try_recv() is .Ok(a) {
         // Reading the Lua files every second changes the picture only when one of them changed.
         let moved = true
         match a {
             .Stored { tag, bars } => {
-                if tag != s.tag { continue }
-                s.take(bars)
+                let .Some(of) = s.tagged(tag) else { continue }
+                s.page(tag, bars)
                 let have: Option<i64> = if bars.len() > 0 { .Some(bars[bars.len() - 1].open_ms) } else { .None }
-                let _ = targets.try_send(charts.feed.Target { tag, symbol: s.symbol.clone(), tf: s.tf, have_ms: have })
+                let t = charts.feed.Target { tag, symbol: of.0.clone(), tf: of.1, have_ms: have }
+                let _ = if of.2 == 0 { targets.try_send(t) } else { targets_b.try_send(t) }
             }
             .Older { tag, bars } => {
-                if tag != s.tag { continue }
-                s.older = if bars.is_empty() { .NoMore } else { .Ready }
-                s.take(bars)
+                s.set_older(tag, if bars.is_empty() { .NoMore } else { .Ready })
+                s.page(tag, bars)
             }
-            .OlderFailed { tag } => if tag == s.tag { s.older = .Failed }
+            .OlderFailed { tag } => s.set_older(tag, .Failed)
             .Symbols(list) => s.symbols = list
+            .Warmed => { s.warming = false; moved = false }
             .Book { symbol, text, why } => s.book(symbol, text, why)
             .Trouble(why) => s.trouble = why
             .Lua(scan) => {
@@ -49,19 +50,19 @@ fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std
         if moved { changed = true }
     }
     while events.try_recv() is .Ok(e) {
-        if e.tag != s.tag { continue }
+        let .Some(of) = s.tagged(e.tag) else { continue }
         changed = true
         match e.news {
             .Page(bars) => {
-                s.take(bars)
-                let _ = asks.try_send(.Save { symbol: s.symbol.clone(), tf: s.tf, bars })
+                s.page(e.tag, bars)
+                let _ = asks.try_send(.Save { symbol: of.0.clone(), tf: of.1, bars })
             }
-            .Up => s.note = "Live"
+            .Up => s.noted(e.tag, "Live")
             .Live(b) => {
-                s.live(b)
-                if b.closed { let _ = asks.try_send(.Save { symbol: s.symbol.clone(), tf: s.tf, bars: [b] }) }
+                s.tick(e.tag, b)
+                if b.closed { let _ = asks.try_send(.Save { symbol: of.0.clone(), tf: of.1, bars: [b] }) }
             }
-            .Down(why) => s.note = "Reconnecting: $why"
+            .Down(why) => s.noted(e.tag, "Reconnecting: $why")
         }
     }
     changed
@@ -102,19 +103,20 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let paper = charts.store.setting("paper")? ?? ""
     let lua_on = charts.store.setting("lua")? ?? "[]"
     let log = charts.store.setting("log")? ?? "false"
+    let beside = charts.store.setting("beside")? ?? "null"
     opened = true
-    let s = file ?? State { symbol: "" }
-    if read<Vec<str>>(lua_on) is .Some(list) { s.lua_on = list }
+    let s = file ?? State { chart: Chart { symbol: "" } }
+    if read<Vec<str>>(lua_on) is .Some(list) { s.chart.lua_on = list }
     else { s.cannot_read("lua") }
     if read<bool>(log) is .Some(yes) { s.log = yes }
     else { s.cannot_read("log") }
     let _ = s.reload_lua(lua)
     if !trouble.is_empty() { s.trouble = trouble.clone() }
-    if !s.file { s.want = .Some((symbol, tf)) }
+    if !s.chart.file { s.chart.want = .Some((symbol, tf)) }
     for name in watched.split(",") { if charts.feed.usable(name) { s.watched.push(name.clone()) } }
     if charts.alerts.read(alerts) is .Some(list) { s.alerts = list }
     else { s.cannot_read("alerts") }
-    if read<Vec<charts.indicators.Spec>>(indicators) is .Some(list) { s.use_indicators(list) }
+    if read<Vec<charts.indicators.Spec>>(indicators) is .Some(list) { s.chart.use_indicators(list) }
     else { s.cannot_read("indicators") }
     if read<Vec<charts.chart.Drawing>>(drawings) is .Some(list) { s.drawings = list }
     else { s.cannot_read("drawings") }
@@ -124,10 +126,16 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         if read<charts.paper.Account>(paper) is .Some(a) { s.paper = a }
         else { s.cannot_read("paper") }
     }
+    if read<Option<Beside>>(beside) is .Some(b) {
+        if b is .Some(two) && two.on { s.put_beside(two) }
+        s.put_by = b
+    } else { s.cannot_read("beside") }
     s.relist = true
     let events: std.sync.Channel<charts.feed.Event> = std.sync.Channel.unbounded()
     let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
     let targets: std.sync.Channel<charts.feed.Target> = std.sync.Channel.unbounded()
+    // The second chart's feed.
+    let targets_b: std.sync.Channel<charts.feed.Target> = std.sync.Channel.unbounded()
     let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
     let gets: std.sync.Channel<Get> = std.sync.Channel.unbounded()
     let lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
@@ -140,6 +148,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         let worker = fork { work(asks, gets, replies) }
         let downloads = fork { download(gets, asks, replies) }
         let feed = fork { charts.feed.follow(targets, news) }
+        let feed_b = fork { charts.feed.follow(targets_b, news) }
         let watch = fork { charts.feed.watch(false, lists, quotes) }
         let contracts = fork { charts.feed.watch(true, contract_lists, quotes) }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -150,7 +159,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         let lua_asked_ms: i64 = 0
         while r.next(mut s, shell, draw, update) {
             s.now_ms = std.sys.Clock.wall().ns / 1_000_000
-            let changed = drain(mut s, events, answers, targets, asks, mut lua_asked)
+            let changed = drain(mut s, events, answers, targets, targets_b, asks, mut lua_asked)
             if !lua_asked && s.now_ms - lua_asked_ms >= LUA_POLL_MS {
                 lua_asked = true
                 lua_asked_ms = s.now_ms
@@ -164,6 +173,16 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
                 let _ = lists.try_send(all.part(false))
                 let _ = contract_lists.try_send(all.part(true))
             }
+            if s.hush is .Some(which) {
+                s.hush = .None
+                let none = charts.feed.Target { tag: 0, symbol: "", tf: .H1, have_ms: .None }
+                let _ = if which == 0 { targets.try_send(none) } else { targets_b.try_send(none) }
+            }
+            for x in s.wanted() {
+                let _ = asks.try_send(.Open { tag: x.0, symbol: x.1.clone(), tf: x.2 })
+                changed = true
+            }
+            if s.next_warm() is .Some(next) { let _ = asks.try_send(.Warm { symbol: next.0.clone(), tf: next.1, now_ms: s.now_ms }) }
             if s.resave {
                 s.resave = false
                 for x in s.saves() { let _ = asks.try_send(.Set { name: x.0.clone(), value: x.1.clone() }) }
@@ -173,15 +192,9 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
                 if s.w != info.w.to_f64() || s.h != info.h.to_f64() {
                     s.w = info.w.to_f64()
                     s.h = info.h.to_f64()
+                    s.arrange()
                     changed = true
                 }
-            }
-            let asked: Option<(str, charts.core.Timeframe)> = std.mem.replace(mut s.want, .None)
-            if asked is .Some(want) {
-                s.file = false
-                s.open(want.0, want.1)
-                let _ = asks.try_send(.Open { tag: s.tag, symbol: want.0.clone(), tf: want.1 })
-                changed = true
             }
             if s.need_book {
                 s.need_book = false
@@ -191,10 +204,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
                 listed = true
                 let _ = gets.try_send(.Symbols)
             }
-            if s.needs_older() {
-                s.older = .Asked
-                let _ = asks.try_send(.Older { tag: s.tag, symbol: s.symbol.clone(), tf: s.tf, before_ms: s.bars[0].open_ms })
-            }
+            for x in s.older_wanted() { let _ = asks.try_send(.Older { tag: x.0, symbol: x.1.clone(), tf: x.2, before_ms: x.3 }) }
             if changed { r.invalidate_all() }
         }
         r.close()
@@ -205,6 +215,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         std.sync.Channel.close(gets)
         std.tasks.Task.cancel(move downloads)
         std.tasks.Task.cancel(move feed)
+        std.tasks.Task.cancel(move feed_b)
         std.tasks.Task.cancel(move watch)
         std.tasks.Task.cancel(move contracts)
     }
@@ -217,6 +228,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     std.sync.Channel.release(move events)
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move targets)
+    std.sync.Channel.release(move targets_b)
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move gets)
 }
@@ -227,7 +239,7 @@ fn open_file(path: str) -> State needs { std.sys.Fs } fails { charts.core.CsvErr
     let bars = charts.core.parse_csv(data.view_of())?
     let step: i64 = if bars.len() > 1 { bars[1].open_ms - bars[0].open_ms } else { DAY_MS }
     for i in 1..bars.len() { step = std.num.min<i64>(step, bars[i].open_ms - bars[i - 1].open_ms) }
-    let s = State { symbol: try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() }, file: true, step_ms: step, note: "${bars.len()} candles from a file" }
+    let s = State { chart: Chart { symbol: try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() }, file: true, step_ms: step, note: "${bars.len()} candles from a file" } }
     s.take(bars)
     s
 }

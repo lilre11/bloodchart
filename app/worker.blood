@@ -5,6 +5,11 @@ namespace charts
 /// Candles read from disk when a chart opens.
 const OPENING: i64 = 3000
 
+/// A saved chart isn't loaded ahead when it has this many candles in a row, and none newer than the
+/// last `FRESH` are missing.
+const ENOUGH: u64 = 500
+const FRESH: i64 = 200
+
 /// Longest Lua indicator read, in bytes.
 const LUA_MOST: u64 = 65_536
 
@@ -48,6 +53,8 @@ pub enum Ask {
     Open { tag: u64, symbol: str, tf: charts.core.Timeframe }
     Older { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64 }
     Save { symbol: str, tf: charts.core.Timeframe, bars: Vec<charts.core.Bar> }
+    /// Has a chart saved that may be opened later, so that it then shows at once.
+    Warm { symbol: str, tf: charts.core.Timeframe, now_ms: i64 }
     Set { name: str, value: str }
     /// The Lua indicators, read again to see whether they changed.
     ReadLua(LuaPlace)
@@ -59,9 +66,12 @@ pub enum Get {
     Book(str)
     /// Candles that weren't on disk.
     Older { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64 }
+    Warm { symbol: str, tf: charts.core.Timeframe }
 }
 
 pub enum Answer {
+    /// A chart was loaded ahead, or can't be, and the next one can be asked for.
+    Warmed
     Stored { tag: u64, bars: Vec<charts.core.Bar> }
     Older { tag: u64, bars: Vec<charts.core.Bar> }
     OlderFailed { tag: u64 }
@@ -86,6 +96,12 @@ fn older(symbol: str, tf: charts.core.Timeframe, before_ms: i64) -> Vec<charts.c
     if near.len > 0 && near[near.len - 1].open_ms + tf.ms() == before_ms { near.to_vec() } else { [] }
 }
 
+/// Whether these saved candles are enough to show a chart at once.
+fn ready(saved: [charts.core.Bar], step_ms: i64, now_ms: i64) -> bool {
+    let near = charts.core.unbroken_tail(saved, step_ms)
+    near.len >= ENOUGH && near[near.len - 1].open_ms + FRESH * step_ms >= now_ms
+}
+
 /// Downloads what is asked for, one after another, until `gets` closes. Candles go to `asks` to be saved.
 pub fn download(gets: std.sync.Channel<Get>, asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { http.Client } {
     loop {
@@ -98,6 +114,11 @@ pub fn download(gets: std.sync.Channel<Get>, asks: std.sync.Channel<Ask>, out: s
                     let _ = asks.try_send(.Save { symbol: symbol.clone(), tf, bars: bars.clone() })
                     let _ = out.try_send(.Older { tag, bars })
                 } else { let _ = out.try_send(.OlderFailed { tag }) }
+            }
+            .Warm { symbol, tf } => {
+                let bars: Vec<charts.core.Bar> = try { charts.feed.history(symbol, tf, .None)? } catch { _ => [] }
+                if !bars.is_empty() { let _ = asks.try_send(.Save { symbol, tf, bars }) }
+                let _ = out.try_send(.Warmed)
             }
             .Book(symbol) => {
                 try { let _ = out.try_send(.Book { symbol: symbol.clone(), text: charts.feed.depth(symbol)?, why: "" }) } catch {
@@ -125,8 +146,6 @@ pub fn work(asks: std.sync.Channel<Ask>, gets: std.sync.Channel<Get>, out: std.s
             .Open { tag, symbol, tf } => {
                 let bars: Vec<charts.core.Bar> = []
                 try {
-                    charts.store.set_setting("symbol", symbol)?
-                    charts.store.set_setting("timeframe", tf.code())?
                     bars = charts.core.unbroken_tail(charts.store.load(symbol, tf, std.i64.MAX, OPENING)?, tf.ms()).to_vec()
                 } catch { e => trouble(out, e) }
                 let _ = out.try_send(.Stored { tag, bars })
@@ -135,6 +154,11 @@ pub fn work(asks: std.sync.Channel<Ask>, gets: std.sync.Channel<Get>, out: std.s
                 let bars = try { older(symbol, tf, before_ms)? } catch { e => { trouble(out, e); [] } }
                 if bars.is_empty() { let _ = gets.try_send(.Older { tag, symbol, tf, before_ms }) }
                 else { let _ = out.try_send(.Older { tag, bars }) }
+            }
+            .Warm { symbol, tf, now_ms } => {
+                let saved: Vec<charts.core.Bar> = try { charts.store.load(symbol, tf, std.i64.MAX, OPENING)? } catch { e => { trouble(out, e); [] } }
+                if ready(saved, tf.ms(), now_ms) { let _ = out.try_send(.Warmed) }
+                else { let _ = gets.try_send(.Warm { symbol, tf }) }
             }
             .Save { symbol, tf, bars } => {
                 try { charts.store.save(symbol, tf, bars)? } catch { e => trouble(out, e) }

@@ -116,10 +116,10 @@ pub fn fit_values(at: [[f64; 3]], lines: u64, zero: bool, cam: Camera, w: f64, h
 }
 
 /// Adds a histogram of value `k`, merged like the candles, keeping the value furthest from 0.
-pub fn histogram(at: [[f64; 3]], k: u64, cam: Camera, pane: Pane, w: f64, extra: u64, mut out: Vec<ui.PaintRect>) {
+pub fn histogram(at: [[f64; 3]], k: u64, cam: Camera, pane: Pane, w: f64, extra: u64, most: u64, mut out: Vec<ui.PaintRect>) {
     let (lo, hi) = cam.span(w, at.len)
     if lo >= hi { return }
-    let step = merged(cam.per_bar, w, extra)
+    let step = merged(cam.per_bar, w, extra, most)
     let width = cam.per_bar * step.to_f64()
     let gap = if width >= 3.0 { width * 0.15 } else { 0.0 }
     let zero = pane.top + pane.scale.y(0.0)

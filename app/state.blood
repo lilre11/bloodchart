@@ -23,14 +23,33 @@ pub const MOST_WATCHED: u64 = 40
 pub const MOST_ALERTS: u64 = 40
 /// Rows in the symbol search.
 pub const FOUND: u64 = 10
-const DAY_MS: i64 = 86_400_000
 
-pub enum Msg {
+/// Narrowest room for two charts. With less, only the active one shows.
+const SPLIT_FROM: f64 = 560.0
+/// Height of the name above each of two charts.
+pub const STRIP: f32 = 26.0
+
+/// What the mouse does over a chart.
+@derive(Copy, Eq, Show)
+pub enum Act {
     Zoom { dy: f32, x: f32 }
-    Grab { x: f32, y: f32, clicks: u32 }
+    Grab { x: f32, y: f32, clicks: u32, shift: bool }
     Move { x: f32, y: f32 }
     Drop
     Leave
+    /// An alert at a height in the plot.
+    AlertAt(f32)
+}
+
+pub enum Msg {
+    /// The mouse over the left or the right chart. With one chart, both mean that one.
+    On { right: bool, act: Act }
+    /// Shows a second chart, or closes the one that isn't active.
+    Split
+    /// Makes the left or the right chart the active one.
+    Activate(bool)
+    /// Picks up the measuring tool, or puts it down again.
+    Measure
     Frame(charts.core.Timeframe)
     OpenFind
     CloseFind
@@ -54,8 +73,6 @@ pub enum Msg {
     Watch
     Unwatch(u64)
     OpenWatched(u64)
-    /// An alert at a height in the plot.
-    AlertAt(f32)
     AlertText(str)
     AlertEnter
     /// Deletes an alert, waiting or gone off.
@@ -85,10 +102,6 @@ pub enum Msg {
     /// Changes between the plain and the log price scale.
     ToggleLog
 }
-
-/// Whether older candles can be loaded.
-@derive(Copy, Eq, Show)
-pub enum Older { Ready, Asked, Failed, NoMore }
 
 @derive(Copy, Eq, Show)
 pub enum Menu { Shut, Indicators, Layouts }
@@ -133,49 +146,39 @@ pub struct Layout {
     pub lua: Option<Vec<str>> = .None
 }
 
-/// One of the user's Lua indicators.
-pub struct Script {
-    /// Its file's name, by which it is remembered.
-    pub file: str
-    pub source: Vec<u8> = []
-    /// The name it gives its line, or else its file's name without the ending.
-    pub name: str = ""
-    /// Its line, worked out for the closed candles in `bars`, while it is shown.
-    pub line: Option<charts.script.Line> = .None
-    /// Why it can't be drawn, while it is meant to be shown.
-    pub why: str = ""
-    /// How many times it was run, for tests.
-    pub runs: u64 = 0
-    /// How many times in a row its file was missing.
-    pub missed: u64 = 0
-}
-
-/// A Lua file as it was read: its text, or why it can't be read.
-pub struct Found { pub file: str, pub source: Vec<u8> = [], pub why: str = "" }
-
-/// Every Lua file there is, in order of name, and how many more there are than `MOST_SCRIPTS`.
-pub struct Scan { pub files: Vec<Found> = [], pub skipped: u64 = 0 }
-
 /// A drawing being moved: how it was, and where the mouse took hold of it.
 pub struct Drag { pub grip: charts.chart.Grip, pub was: charts.chart.Drawing, pub from: (f64, f64) }
 
-pub struct State {
-    /// The pair, or the name of an opened file.
+/// The second chart as it is remembered. `right` says whether the active one is on the right.
+@derive(Eq, Show, std.Json)
+pub struct Beside {
+    pub on: bool
+    pub right: bool = false
     pub symbol: str
-    pub tf: charts.core.Timeframe = .H1
-    pub file: bool = false
-    pub step_ms: i64 = 3_600_000
-    pub bars: Vec<charts.core.Bar> = []
-    pub decimals: u64 = 2
-    pub zone: Vec<charts.chart.Shift> = []
-    pub cam: charts.chart.Camera = charts.chart.Camera { right: 0.0 }
+    pub tf: str
+    pub indicators: Vec<charts.indicators.Spec> = []
+    pub lua: Vec<str> = []
+}
+
+pub struct State {
+    /// The chart that the tools, menus and panels are about.
+    pub chart: Chart
+    /// The other chart, if there are two, and whether the active one is on the right.
+    pub beside: Vec<Chart> = []
+    pub on_right: bool = false
+    /// The second chart that was closed, to open again.
+    pub put_by: Option<Beside> = .None
+    /// The main loop must stop this feed.
+    pub hush: Option<u64> = .None
+    /// Charts loaded ahead since the start, and whether one is being loaded.
+    pub warmed: Vec<(str, charts.core.Timeframe)> = []
+    pub warming: bool = false
     /// Whether the prices are on a log scale. The panes under them never are.
     pub log: bool = false
+    /// The window's size.
     pub w: f64 = 0.0
     pub h: f64 = 0.0
     pub held: Option<f32> = .None
-    pub at: Option<(f32, f32)> = .None
-    pub note: str = "Connecting"
     pub trouble: str = ""
     /// The search text while the symbol search is open.
     pub find: Option<str> = .None
@@ -183,9 +186,6 @@ pub struct State {
     pub symbols: Vec<charts.feed.Symbol> = []
     /// Counts opened charts, so late answers for an earlier one are ignored.
     pub tag: u64 = 0
-    pub older: Older = .Ready
-    /// A chart the user asked for, for the main loop to open.
-    pub want: Option<(str, charts.core.Timeframe)> = .None
     pub watched: Vec<str> = []
     pub quotes: Vec<charts.feed.Quote> = []
     /// Alerts waiting, and those that went off and haven't been dismissed.
@@ -202,16 +202,15 @@ pub struct State {
     /// Saved settings that couldn't be read. They are never written over, so nothing in them is lost.
     pub unread: Vec<str> = []
     pub menu: Menu = .Shut
-    /// The indicators in use, worked out for `bars`.
-    pub series: Vec<charts.indicators.Series> = []
-    /// Their settings as typed, which may not make sense yet.
-    pub settings: Vec<str> = []
     pub tool: Option<charts.chart.Shape> = .None
     /// The first point of a drawing being made.
     pub first: Option<charts.chart.Point> = .None
     pub drawings: Vec<charts.chart.Drawing> = []
     pub picked: Option<u64> = .None
     pub drag: Option<Drag> = .None
+    /// The measuring tool is picked up, and the mouse is measuring.
+    pub measuring: bool = false
+    pub stretching: bool = false
     pub layouts: Vec<Layout> = []
     pub layout_name: str = ""
     pub layout_why: str = ""
@@ -228,13 +227,6 @@ pub struct State {
     /// The time, set by the main loop.
     pub now_ms: i64 = 0
     pub replay: Replay = Replay {}
-    /// The user's Lua indicators in order of file name, read at start and again whenever a file changes.
-    pub scripts: Vec<Script> = []
-    /// The files of those to show, even if they fail or aren't there now.
-    pub lua_on: Vec<str> = []
-    /// The closed candles their lines were worked out for: how many, and the newest one's open time.
-    pub lua_count: u64 = 0
-    pub lua_last_ms: i64 = 0
     /// Why Lua files couldn't be read last time, so the same trouble is told only once.
     pub lua_file_why: str = ""
     /// Lua files left out because there are too many.
@@ -242,91 +234,183 @@ pub struct State {
 }
 
 pub fn State.side(s: State) -> f64 { if s.w < SIDE_FROM { 0.0 } else { SIDE } }
-pub fn State.plot_w(s: State) -> f64 { std.num.max<f64>(s.w - s.side() - TOOLS - AXIS_W.to_f64(), 1.0) }
-/// Height of the price chart and the panes under it.
-pub fn State.area_h(s: State) -> f64 { std.num.max<f64>(s.h - HEADER.to_f64() - AXIS_H.to_f64(), 1.0) }
 
-/// How many indicators have a pane of their own, with the Lua lines that are drawn in one.
-pub fn State.panes(s: State) -> u64 {
-    let n: u64 = 0
-    for x in s.series { if !x.spec.kind.over_price() { n += 1 } }
-    for x in s.scripts { if x.line is .Some(line) && line.pane { n += 1 } }
-    n
+/// Whether there is room for two charts.
+pub fn State.roomy(s: State) -> bool { s.w - s.side() - TOOLS >= SPLIT_FROM }
+
+/// Whether two charts show. A replay hides the other one, which would tell what happens next.
+pub fn State.split(s: State) -> bool { s.beside.len() > 0 && s.roomy() && !s.replay.on }
+
+/// Gives the charts their room. Call it after anything that changes it.
+pub fn State.arrange(mut s: State) {
+    let split = s.split()
+    let room = s.w - s.side() - TOOLS
+    s.chart.w = if split { ((room - 1.0) / 2.0).floor() } else { room }
+    s.chart.h = s.h - HEADER.to_f64() - if split { STRIP.to_f64() } else { 0.0 }
+    if split {
+        s.beside[0].w = s.chart.w
+        s.beside[0].h = s.chart.h
+    }
 }
 
-/// Height of each pane. The price chart keeps at least 40% of the room.
-pub fn State.pane_h(s: State) -> f64 {
-    std.num.min<f64>(130.0, s.area_h() * 0.6 / std.num.max<f64>(s.panes().to_f64(), 1.0)).floor()
+/// Makes the other chart the active one.
+fn State.turn(mut s: State) {
+    if s.beside.is_empty() { return }
+    std.mem.swap<Chart>(mut s.chart, mut s.beside[0])
+    s.on_right = !s.on_right
+    // What the mouse was doing belongs to the chart it was on.
+    s.held = .None
+    s.first = .None
+    s.picked = .None
+    s.drag = .None
+    s.stretching = false
+    s.ticket.why = ""
+    s.alert_why = ""
+    s.resave = true
 }
 
-/// Height of the price chart alone.
-pub fn State.plot_h(s: State) -> f64 { std.num.max<f64>(s.area_h() - s.pane_h() * s.panes().to_f64(), 1.0) }
+/// Puts a second chart beside the active one, for the main loop to open.
+pub fn State.put_beside(mut s: State, b: Beside) {
+    let tf = charts.core.timeframe(b.tf) ?? .H1
+    let c = Chart { symbol: b.symbol.clone(), tf, step_ms: tf.ms(), feed: 1 - s.chart.feed, want: .Some((b.symbol.clone(), tf)) }
+    c.use_indicators(b.indicators)
+    for x in s.chart.scripts { c.scripts.push(Script { file: x.file.clone(), source: x.source.clone(), name: x.name.clone() }) }
+    c.show_lua(b.lua)
+    s.beside = [move c]
+    s.on_right = b.right
+}
 
-pub fn State.scale(s: State) -> Option<charts.chart.Scale> { charts.chart.fit(s.bars, s.cam, s.plot_w(), s.plot_h(), s.log) }
+/// The second chart as it should be remembered: the one that isn't active, or else the last one.
+fn State.remembered(s: State) -> Option<Beside> {
+    if s.beside.is_empty() || s.beside[0].file { return s.put_by.clone() }
+    .Some(Beside { on: true, right: s.on_right, symbol: s.beside[0].symbol.clone(), tf: s.beside[0].tf.code(), indicators: s.beside[0].specs(), lua: s.beside[0].lua_on.clone() })
+}
+
+/// Shows a second chart, or closes the one that isn't active.
+fn State.toggle_split(mut s: State) {
+    if s.replay.on {
+        s.replay.why = "Leave the replay first"
+        return
+    }
+    if s.beside.is_empty() {
+        // The same pair on another timeframe, until there is one to remember.
+        let new = Beside { on: true, symbol: if s.chart.file { "BTCUSDT" } else { s.chart.symbol.clone() }, tf: if s.chart.tf == .H1 { "1d" } else { "1h" } }
+        let b = s.put_by.clone() ?? new
+        b.right = false
+        s.put_beside(b)
+    } else {
+        if s.remembered() is .Some(b) {
+            b.on = false
+            s.put_by = .Some(b)
+        }
+        s.hush = .Some(s.beside[0].feed)
+        s.beside = []
+        s.on_right = false
+    }
+    s.resave = true
+}
+
+/// Opens the charts the user asked for, and returns what to load: a tag, a pair and a timeframe.
+pub fn State.wanted(mut s: State) -> Vec<(u64, str, charts.core.Timeframe)> {
+    let out: Vec<(u64, str, charts.core.Timeframe)> = []
+    let mine: Option<(str, charts.core.Timeframe)> = std.mem.replace(mut s.chart.want, .None)
+    if mine is .Some(want) {
+        s.chart.file = false
+        s.open(want.0, want.1)
+        out.push((s.chart.tag, want.0.clone(), want.1))
+    }
+    if s.beside.is_empty() { return out }
+    let other: Option<(str, charts.core.Timeframe)> = std.mem.replace(mut s.beside[0].want, .None)
+    if other is .Some(want) {
+        s.tag += 1
+        s.beside[0].file = false
+        s.beside[0].open(want.0, want.1, s.tag)
+        s.resave = true
+        out.push((s.tag, want.0.clone(), want.1))
+    }
+    out
+}
+
+/// The pair, timeframe and feed of an open chart, or `.None` when `tag` belongs to an earlier one.
+pub fn State.tagged(s: State, tag: u64) -> Option<(str, charts.core.Timeframe, u64)> {
+    if tag == s.chart.tag { return .Some((s.chart.symbol.clone(), s.chart.tf, s.chart.feed)) }
+    for c in s.beside { if tag == c.tag { return .Some((c.symbol.clone(), c.tf, c.feed)) } }
+    .None
+}
+
+/// Takes in candles for the chart with this tag, if it is still open.
+pub fn State.page(mut s: State, tag: u64, bars: [charts.core.Bar]) {
+    if tag == s.chart.tag { s.take(bars) }
+    else if s.beside.len() > 0 && tag == s.beside[0].tag { s.beside[0].join(bars, 0) }
+}
+
+/// The same for a live candle.
+pub fn State.tick(mut s: State, tag: u64, b: charts.core.Bar) {
+    if tag == s.chart.tag { s.live(b) }
+    else if s.beside.len() > 0 && tag == s.beside[0].tag {
+        s.beside[0].note = "Live"
+        s.beside[0].add(b)
+    }
+}
+
+/// Says how the feed of the chart with this tag is doing.
+pub fn State.noted(mut s: State, tag: u64, note: str) {
+    if tag == s.chart.tag { s.chart.note = note.clone() }
+    else if s.beside.len() > 0 && tag == s.beside[0].tag { s.beside[0].note = note.clone() }
+}
+
+pub fn State.set_older(mut s: State, tag: u64, older: Older) {
+    if tag == s.chart.tag { s.chart.older = older }
+    else if s.beside.len() > 0 && tag == s.beside[0].tag { s.beside[0].older = older }
+}
+
+/// Which charts need older candles: a tag, a pair, a timeframe and what they must come before.
+pub fn State.older_wanted(mut s: State) -> Vec<(u64, str, charts.core.Timeframe, i64)> {
+    let out: Vec<(u64, str, charts.core.Timeframe, i64)> = []
+    if s.chart.needs_older() {
+        s.chart.older = .Asked
+        out.push((s.chart.tag, s.chart.symbol.clone(), s.chart.tf, s.chart.bars[0].open_ms))
+    }
+    if s.split() && s.beside[0].needs_older() {
+        s.beside[0].older = .Asked
+        out.push((s.beside[0].tag, s.beside[0].symbol.clone(), s.beside[0].tf, s.beside[0].bars[0].open_ms))
+    }
+    out
+}
+
+/// The next chart of the watchlist to load ahead, one at a time, on the timeframes that show. It
+/// waits until the open chart is live.
+pub fn State.next_warm(mut s: State) -> Option<(str, charts.core.Timeframe)> {
+    if s.warming || s.chart.file || s.chart.note != "Live" { return .None }
+    let frames: Vec<charts.core.Timeframe> = [s.chart.tf]
+    for c in s.beside { if !c.file { frames.push(c.tf) } }
+    for tf in frames {
+        for name in s.watched {
+            let open = tf == s.chart.tf && name == s.chart.symbol
+            for c in s.beside { if tf == c.tf && name == c.symbol { open = true } }
+            let done = false
+            for x in s.warmed { if x.0 == name && x.1 == tf { done = true } }
+            if open || done { continue }
+            s.warmed.push((name.clone(), tf))
+            s.warming = true
+            return .Some((name.clone(), tf))
+        }
+    }
+    .None
+}
+
+pub fn State.scale(s: State) -> Option<charts.chart.Scale> { s.chart.scale(s.log) }
 
 /// Empties the chart for another pair or timeframe.
 pub fn State.open(mut s: State, symbol: str, tf: charts.core.Timeframe) {
-    s.symbol = symbol.clone()
-    s.tf = tf
-    s.step_ms = tf.ms()
-    s.bars = []
-    s.zone = []
-    s.note = "Connecting"
-    s.older = .Ready
     s.tag += 1
+    s.chart.open(symbol, tf, s.tag)
     s.first = .None
     s.picked = .None
     s.drag = .None
     s.replay = Replay {}
-    s.rework()
-}
-
-/// Works every indicator out again, after candles were added anywhere but at the end.
-fn State.rework(mut s: State) {
-    let all: Vec<charts.indicators.Series> = []
-    for x in s.series { all.push(charts.indicators.Series.new(x.spec, s.bars)) }
-    s.series = move all
-    s.relua(true)
-}
-
-/// Which script comes from `file`.
-fn State.script_at(s: State, file: str) -> Option<u64> {
-    for i in 0..s.scripts.len() { if s.scripts[i].file == file { return .Some(i) } }
-    .None
-}
-
-/// Whether script `i` is meant to be shown, even if it failed.
-pub fn State.lua_shown(s: State, i: u64) -> bool { s.lua_on.contains(s.scripts[i].file) }
-
-/// The closed candles a Lua line depends on. The newest candle counts only once it has closed.
-fn State.closed_key(s: State) -> (u64, i64) {
-    let n = s.bars.len()
-    let end = if n > 0 && !s.bars[n - 1].closed { n - 1 } else { n }
-    (end, if end > 0 { s.bars[end - 1].open_ms } else { 0 })
-}
-
-/// Runs the shown Lua indicators again when the closed candles changed, or always with `force`,
-/// after candles changed anywhere.
-fn State.relua(mut s: State, force: bool) {
-    let (count, last_ms) = s.closed_key()
-    if !force && count == s.lua_count && last_ms == s.lua_last_ms { return }
-    s.lua_count = count
-    s.lua_last_ms = last_ms
-    for i in 0..s.scripts.len() { if s.lua_shown(i) { s.run_lua(i) } }
-}
-
-/// Works script `i`'s line out, or notes why it can't be.
-fn State.run_lua(mut s: State, i: u64) {
-    s.scripts[i].runs += 1
-    try {
-        s.scripts[i].line = .Some(charts.script.run(s.scripts[i].source.view_of(), s.bars)?)
-        s.scripts[i].why = ""
-    } catch {
-        charts.script.ScriptError { why } => {
-            s.scripts[i].line = .None
-            s.scripts[i].why = why
-        }
-    }
+    s.stretching = false
+    s.resave = true
 }
 
 /// Takes the Lua files as they were read again. A shown line is worked out again with a changed
@@ -348,55 +432,9 @@ pub fn State.reload_lua(mut s: State, scan: Scan) -> bool {
         s.lua_file_why = why
         changed = true
     }
-    let i = s.scripts.len()
-    while i > 0 {
-        i -= 1
-        let there = false
-        for f in scan.files { if f.file == s.scripts[i].file { there = true } }
-        s.scripts[i].missed = if there { 0 } else { s.scripts[i].missed + 1 }
-        if s.scripts[i].missed >= GONE_AFTER {
-            try { let _ = s.scripts.remove(i)? } catch { std.NotFound { .. } => {} }
-            changed = true
-        }
-    }
-    for f in scan.files { if !f.source.is_empty() && s.take_script(f) { changed = true } }
+    if s.chart.take_scripts(scan.files) { changed = true }
+    if s.beside.len() > 0 && s.beside[0].take_scripts(scan.files) { changed = true }
     changed
-}
-
-/// Takes one Lua file's text. Returns whether it is new or changed. A script that can't load keeps
-/// the last name, so the menu still says which line it is.
-fn State.take_script(mut s: State, f: Found) -> bool {
-    let i: u64 = 0
-    if s.script_at(f.file) is .Some(at) {
-        i = at
-        if std.bytes.cmp(f.source.view_of(), s.scripts[i].source.view_of()) == .Equal { return false }
-    } else {
-        let name = std.text.ascii_lower_str(f.file)
-        while i < s.scripts.len() && std.text.ascii_lower_str(s.scripts[i].file).cmp(name) == .Less { i += 1 }
-        try { s.scripts.insert(i, Script { file: f.file.clone() })? } catch { std.NotFound { .. } => return false }
-    }
-    let name = charts.script.named(f.source.view_of())
-    if name is .Some(given) { s.scripts[i].name = given.clone() }
-    if s.scripts[i].name.is_empty() || name == .Some("Lua") {
-        let end = f.file.len()
-        if std.text.ascii_lower_str(f.file).ends_with(".lua") && end > 4 { end -= 4 }
-        s.scripts[i].name = f.file[0..end].clone()
-    }
-    s.scripts[i].source = f.source.clone()
-    if s.lua_shown(i) { s.run_lua(i) }
-    true
-}
-
-/// Shows exactly the Lua lines from these files.
-pub fn State.show_lua(mut s: State, files: [str]) {
-    let before = s.lua_on.clone()
-    s.lua_on = files.to_vec()
-    for i in 0..s.scripts.len() {
-        if !s.lua_shown(i) {
-            s.scripts[i].line = .None
-            s.scripts[i].why = ""
-        } else if !before.contains(s.scripts[i].file) { s.run_lua(i) }
-    }
 }
 
 /// Notes a saved setting that can't be read, and says so.
@@ -407,124 +445,73 @@ pub fn State.cannot_read(mut s: State, name: str) {
 
 /// The settings to save, by name, without those that couldn't be read.
 pub fn State.saves(s: State) -> Vec<(str, str)> {
-    let all: Vec<(str, str)> = [
+    let all: Vec<(str, str)> = if s.chart.file { [] } else { [("symbol", s.chart.symbol.clone()), ("timeframe", s.chart.tf.code())] }
+    let more: Vec<(str, str)> = [
+        ("beside", std.json.encode(s.remembered()))
         ("watchlist", std.text.join(s.watched, ","))
         ("alerts", charts.alerts.write(s.alerts))
-        ("indicators", std.json.encode(s.specs()))
+        ("indicators", std.json.encode(s.chart.specs()))
         ("drawings", std.json.encode(s.drawings))
         ("layouts", std.json.encode(s.layouts))
         ("paper", std.json.encode(s.paper))
-        ("lua", std.json.encode(s.lua_on))
+        ("lua", std.json.encode(s.chart.lua_on))
         ("log", std.json.encode(s.log))
     ]
+    for x in more { all.push(x.clone()) }
     let out: Vec<(str, str)> = []
     for x in all { if !s.unread.contains(x.0) { out.push(x.clone()) } }
-    out
-}
-
-/// Uses these indicators instead of the ones in use.
-pub fn State.use_indicators(mut s: State, specs: [charts.indicators.Spec]) {
-    s.series = []
-    s.settings = []
-    for spec in specs {
-        if s.series.len() == MOST_INDICATORS { break }
-        s.series.push(charts.indicators.Series.new(spec, s.bars))
-        s.settings.push(spec.text())
-    }
-}
-
-pub fn State.specs(s: State) -> Vec<charts.indicators.Spec> {
-    let out: Vec<charts.indicators.Spec> = []
-    for x in s.series { out.push(x.spec) }
     out
 }
 
 /// Takes in downloaded or saved candles. A replay only wants older ones than it has.
 pub fn State.take(mut s: State, fresh: [charts.core.Bar]) {
     if !s.replay.on {
-        s.join(fresh)
+        s.chart.join(fresh, 0)
         return
     }
     let older: Vec<charts.core.Bar> = []
-    for b in fresh { if b.open_ms < s.bars[0].open_ms { older.push(b) } }
+    for b in fresh { if b.open_ms < s.chart.bars[0].open_ms { older.push(b) } }
     s.replay.all = charts.core.union(s.replay.all, older)
-    s.join(older)
-}
-
-/// Joins candles onto the chart without moving what the user is looking at.
-fn State.join(mut s: State, fresh: [charts.core.Bar]) {
-    if fresh.len == 0 { return }
-    let n = s.bars.len()
-    if n > 0 && fresh[0].open_ms - s.bars[n - 1].open_ms > charts.feed.MAX_GAP.to_i64() * s.step_ms {
-        // Too long ago to join up. It comes back from disk when the user scrolls there.
-        s.bars = []
-        n = 0
-        s.older = .Ready
-    }
-    let first = if n > 0 { s.bars[0].open_ms } else { 0 }
-    let last = if n > 0 { s.bars[n - 1].open_ms } else { 0 }
-    let following = s.cam.right >= n.to_f64()
-    let edge = std.num.clamp<f64>(s.cam.right.floor(), 0.0, std.num.max<f64>(n.to_f64() - 1.0, 0.0)).to_u64()
-    let edge_ms = if n > 0 { s.bars[edge].open_ms } else { 0 }
-    s.bars = charts.core.union(s.bars, fresh)
-    let now = s.bars.len()
-    if n == 0 { s.cam.right = now.to_f64() + 6.0 }
-    else if following { s.cam.right += now.to_f64() - n.to_f64() }
-    else {
-        let i = now
-        while i > 0 && s.bars[i - 1].open_ms > edge_ms { i -= 1 }
-        s.cam.right += i.to_f64() - 1.0 - edge.to_f64()
-    }
-    s.decimals = std.num.max<u64>(charts.core.decimals(fresh), if n == 0 { 0 } else { s.decimals })
-    if n == 0 || s.bars[0].open_ms != first || s.bars[now - 1].open_ms != last { s.set_zone() }
-    s.rework()
+    s.chart.join(older, s.replay.all[s.replay.all.len() - 1].open_ms)
 }
 
 /// Applies a live candle, following it if the newest one was in view.
 pub fn State.live(mut s: State, b: charts.core.Bar) {
-    s.note = "Live"
-    if !s.replay.on { s.add(b) }
-}
-
-fn State.add(mut s: State, b: charts.core.Bar) {
-    let following = s.cam.right >= s.bars.len().to_f64()
-    if charts.core.apply_live(mut s.bars, b) && following { s.cam.right += 1.0 }
-    for i in 0..s.series.len() { s.series[i].tick(s.bars) }
-    // A change to the open candle alone leaves the lines as they are.
-    s.relua(false)
-    s.decimals = std.num.max<u64>(s.decimals, charts.core.decimals([b]))
+    s.chart.note = "Live"
+    if !s.replay.on { s.chart.add(b) }
 }
 
 /// Starts a replay with candle `i` as the last one shown.
 fn State.start_replay(mut s: State, i: u64) {
-    let all = s.bars.clone()
+    let all = s.chart.bars.clone()
     // The newest candle may still be changing.
     if all.len() > 0 && !all[all.len() - 1].closed { all = all[0..all.len() - 1].to_vec() }
     if i + 1 >= all.len() {
         s.replay.why = "Pick an earlier candle"
         return
     }
-    s.bars = all[0..i + 1].to_vec()
+    s.chart.bars = all[0..i + 1].to_vec()
     s.replay = Replay { on: true, all }
+    s.arrange()
     s.ticket.why = ""
     s.sure = false
     s.first = .None
-    s.rework()
-    s.cam.right = s.bars.len().to_f64() + 6.0
-    s.moved()
+    s.chart.rework()
+    s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
+    s.chart.moved()
 }
 
 /// Shows the next candle of a replay and checks the practice orders against it.
 fn State.next_bar(mut s: State) {
-    let n = s.bars.len()
+    let n = s.chart.bars.len()
     if !s.replay.on { return }
     s.replay.why = ""
     if n < s.replay.all.len() {
         let b = s.replay.all[n]
-        s.add(b)
-        for x in s.replay.account.minute(s.symbol, b) { s.fills.push("Replay: $x") }
+        s.chart.add(b)
+        for x in s.replay.account.minute(s.chart.symbol, b) { s.fills.push("Replay: $x") }
     }
-    if s.bars.len() == s.replay.all.len() {
+    if s.chart.bars.len() == s.replay.all.len() {
         s.replay.playing = false
         s.replay.why = "No more candles"
     }
@@ -544,37 +531,21 @@ pub fn State.play(mut s: State) -> bool {
 /// Goes back to the present. A live chart is opened afresh, as it ignored prices in the meantime.
 fn State.leave_replay(mut s: State) {
     let r = std.mem.replace(mut s.replay, Replay {})
-    s.bars = r.all
-    s.rework()
-    s.cam.right = s.bars.len().to_f64() + 6.0
-    s.moved()
+    s.arrange()
+    s.chart.bars = r.all
+    s.chart.rework()
+    s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
+    s.chart.moved()
     s.ticket.why = ""
     s.sure = false
-    if !s.file { s.want = .Some((s.symbol.clone(), s.tf)) }
+    if !s.chart.file { s.chart.want = .Some((s.chart.symbol.clone(), s.chart.tf)) }
 }
 
 /// The account on screen: the practice one during a replay.
 pub fn State.account(s: State) -> charts.paper.Account { if s.replay.on { s.replay.account.clone() } else { s.paper.clone() } }
 
 /// The end of the newest candle shown, which is "now" in a replay.
-fn State.replay_ms(s: State) -> i64 { s.bars[s.bars.len() - 1].open_ms + s.step_ms }
-
-/// Days and weeks open at midnight UTC, so they keep their UTC date. Shorter candles show local time.
-fn State.set_zone(mut s: State) {
-    s.zone = if s.step_ms >= DAY_MS { [] } else {
-        let last = if s.replay.on { s.replay.all[s.replay.all.len() - 1] } else { s.bars[s.bars.len() - 1] }
-        charts.chart.shifts(s.bars[0].open_ms, last.open_ms, { t => offset_ms(t) })
-    }
-}
-
-fn offset_ms(utc_ms: i64) -> i64 {
-    try { std.sys.win_zone_offset(std.time.Timestamp { ns: utc_ms * 1_000_000 })? * 1000 } catch { _ => 0 }
-}
-
-/// Whether to load older candles: the left edge is close to the first one.
-pub fn State.needs_older(s: State) -> bool {
-    !s.file && s.older == .Ready && s.bars.len() > 0 && s.cam.at(0.0, s.plot_w()) < 100.0
-}
+fn State.replay_ms(s: State) -> i64 { s.chart.bars[s.chart.bars.len() - 1].open_ms + s.chart.step_ms }
 
 pub fn State.found(s: State) -> Vec<str> {
     if s.find is .Some(text) { charts.feed.find(s.symbols, text, FOUND) } else { [] }
@@ -584,52 +555,118 @@ pub fn State.found(s: State) -> Vec<str> {
 pub fn State.on(mut s: State, move msg: Msg) -> bool {
     let typing = s.react(move msg)
     // Another chart would throw the practice account away.
-    if s.replay.on && s.want is .Some(_) {
-        s.want = .None
+    if s.replay.on && s.chart.want is .Some(_) {
+        s.chart.want = .None
         s.replay.why = "Leave the replay first"
     }
+    s.arrange()
     typing
 }
 
-fn State.react(mut s: State, move msg: Msg) -> bool {
-    match msg {
-        .Zoom { dy, x } => {
-            s.cam.zoom((dy.to_f64() * -0.002).exp(), std.num.min<f64>(x.to_f64(), s.plot_w()), s.plot_w())
-            s.moved()
-        }
-        .Grab { x, y, clicks } => {
-            s.at = .Some((x, y))
-            let inside = x.to_f64() < s.plot_w() && y.to_f64() < s.plot_h()
-            if s.replay.picking && inside {
-                if s.cam.pick(x.to_f64(), s.plot_w(), s.bars.len()) is .Some(i) { s.start_replay(i) }
+/// The mouse over the left or the right chart. Pressing a chart makes it the active one; it can be
+/// zoomed and looked at without that.
+fn State.over(mut s: State, right: bool, act: Act) {
+    if s.split() && right != s.on_right {
+        match act {
+            .Zoom { dy, x } => {
+                s.beside[0].wheel(dy, x)
+                return
             }
-            else if s.tool is .Some(shape) && inside { s.put_point(shape, (x.to_f64(), y.to_f64())) }
-            else if inside && s.take_drawing((x.to_f64(), y.to_f64())) { }
+            .Move { x, y } => {
+                if s.held is .None && s.drag is .None && !s.stretching { s.beside[0].at = .Some((x, y)) }
+                return
+            }
+            .Leave => {
+                s.beside[0].at = .None
+                return
+            }
+            .Grab { .. } | .AlertAt(_) => s.turn()
+            .Drop => {}
+        }
+    }
+    s.act(act)
+}
+
+/// The mouse over the active chart.
+fn State.act(mut s: State, act: Act) {
+    match act {
+        .Zoom { dy, x } => s.chart.wheel(dy, x)
+        .Grab { x, y, clicks, shift } => {
+            s.chart.at = .Some((x, y))
+            s.chart.measure = .None
+            let p = (x.to_f64(), y.to_f64())
+            let inside = p.0 < s.chart.plot_w() && p.1 < s.chart.plot_h()
+            if s.replay.picking && inside {
+                if s.chart.cam.pick(p.0, s.chart.plot_w(), s.chart.bars.len()) is .Some(i) { s.start_replay(i) }
+            }
+            else if s.tool is .Some(shape) && inside { s.put_point(shape, p) }
+            else if (s.measuring || shift) && inside {
+                if s.point(p) is .Some(a) {
+                    s.chart.measure = .Some((a, a))
+                    s.stretching = true
+                    s.picked = .None
+                }
+            }
+            else if inside && s.take_drawing(p) { }
             else {
                 s.picked = .None
                 if clicks == 2 {
-                    s.cam.right = s.bars.len().to_f64() + 6.0
-                    s.moved()
+                    s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
+                    s.chart.moved()
                 } else { s.held = .Some(x) }
             }
         }
         .Move { x, y } => {
+            if s.stretching { s.stretch((x.to_f64(), y.to_f64())) }
             if s.drag is .Some(_) { s.pull((x.to_f64(), y.to_f64())) }
             if s.held is .Some(from) {
-                s.cam.right -= (x - from).to_f64() / s.cam.per_bar
+                s.chart.cam.right -= (x - from).to_f64() / s.chart.cam.per_bar
                 s.held = .Some(x)
-                s.moved()
+                s.chart.moved()
             }
-            s.at = .Some((x, y))
+            s.chart.at = .Some((x, y))
         }
         .Drop => {
             s.held = .None
+            if s.stretching {
+                s.stretching = false
+                // A click without a move measures nothing, and leaves the tool in hand.
+                if s.chart.measure is .Some((a, b)) && a != b { s.measuring = false }
+                else { s.chart.measure = .None }
+            }
             if s.drag is .Some(_) {
                 s.drag = .None
                 s.resave = true
             }
         }
-        .Leave => s.at = .None
+        .Leave => s.chart.at = .None
+        .AlertAt(y) => {
+            if s.scale() is .Some(sc) && y.to_f64() < s.chart.plot_h() {
+                s.add_alert(s.chart.rounded(sc.price(y.to_f64())))
+            }
+        }
+    }
+}
+
+/// Moves the far end of what is being measured to the mouse, kept inside the plot.
+fn State.stretch(mut s: State, p: (f64, f64)) {
+    let to = s.point((std.num.clamp<f64>(p.0, 0.0, s.chart.plot_w() - 1.0), std.num.clamp<f64>(p.1, 0.0, s.chart.plot_h())))
+    if s.chart.measure is .Some((a, _)) && to is .Some(b) { s.chart.measure = .Some((a, b)) }
+}
+
+fn State.react(mut s: State, move msg: Msg) -> bool {
+    match msg {
+        .On { right, act } => s.over(right, act)
+        .Split => s.toggle_split()
+        .Activate(right) => if s.split() && right != s.on_right { s.turn() }
+        .Measure => {
+            s.measuring = !s.measuring
+            if s.measuring { s.chart.measure = .None }
+            s.replay.picking = false
+            s.tool = .None
+            s.first = .None
+            s.picked = .None
+        }
         .Menu(m) => {
             s.menu = if s.menu == m { .Shut } else { m }
             s.layout_why = ""
@@ -640,35 +677,38 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             else if s.tool is .Some(_) {
                 s.tool = .None
                 s.first = .None
-            } else { s.picked = .None }
+            } else if s.measuring { s.measuring = false }
+            else if s.chart.measure is .Some(_) { s.chart.measure = .None }
+            else { s.picked = .None }
         }
         .AddIndicator(kind) => {
-            if s.series.len() < MOST_INDICATORS {
+            if s.chart.series.len() < MOST_INDICATORS {
                 let spec = charts.indicators.usual(kind)
-                s.series.push(charts.indicators.Series.new(spec, s.bars))
-                s.settings.push(spec.text())
+                s.chart.series.push(charts.indicators.Series.new(spec, s.chart.bars))
+                s.chart.settings.push(spec.text())
                 s.resave = true
             }
         }
         .DropIndicator(i) => {
-            if i < s.series.len() {
-                let specs = s.specs()
+            if i < s.chart.series.len() {
+                let specs = s.chart.specs()
                 try { let _ = specs.remove(i)? } catch { std.NotFound { .. } => {} }
-                s.use_indicators(specs)
+                s.chart.use_indicators(specs)
                 s.resave = true
             }
         }
         .Settings { i, text } => {
-            if i < s.series.len() {
-                if charts.indicators.parse(s.series[i].spec.kind, text) is .Some(spec) && spec != s.series[i].spec {
-                    s.series[i] = charts.indicators.Series.new(spec, s.bars)
+            if i < s.chart.series.len() {
+                if charts.indicators.parse(s.chart.series[i].spec.kind, text) is .Some(spec) && spec != s.chart.series[i].spec {
+                    s.chart.series[i] = charts.indicators.Series.new(spec, s.chart.bars)
                     s.resave = true
                 }
-                s.settings[i] = text
+                s.chart.settings[i] = text
             }
         }
         .Tool(shape) => {
             s.tool = if s.tool == .Some(shape) { .None } else { .Some(shape) }
+            s.measuring = false
             s.replay.picking = false
             s.first = .None
             s.picked = .None
@@ -691,10 +731,10 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .OpenLayout(i) => {
             if i < s.layouts.len() {
                 let l = s.layouts[i].clone()
-                s.use_indicators(l.indicators)
-                if l.lua is .Some(files) { s.show_lua(files) }
-                let tf = charts.core.timeframe(l.tf) ?? s.tf
-                if s.file || l.symbol != s.symbol || tf != s.tf { s.want = .Some((l.symbol.clone(), tf)) }
+                s.chart.use_indicators(l.indicators)
+                if l.lua is .Some(files) { s.chart.show_lua(files) }
+                let tf = charts.core.timeframe(l.tf) ?? s.chart.tf
+                if s.chart.file || l.symbol != s.chart.symbol || tf != s.chart.tf { s.chart.want = .Some((l.symbol.clone(), tf)) }
                 s.menu = .Shut
                 s.resave = true
             }
@@ -705,7 +745,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
                 s.resave = true
             }
         }
-        .Frame(tf) => if tf != s.tf { s.want = .Some((s.symbol.clone(), tf)) }
+        .Frame(tf) => if tf != s.chart.tf { s.chart.want = .Some((s.chart.symbol.clone(), tf)) }
         .OpenFind => {
             s.find = .Some("")
             s.pick = 0
@@ -723,13 +763,13 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .Choose(i) => {
             let found = s.found()
             if i < found.len() {
-                if s.file || found[i] != s.symbol { s.want = .Some((found[i].clone(), s.tf)) }
+                if s.chart.file || found[i] != s.chart.symbol { s.chart.want = .Some((found[i].clone(), s.chart.tf)) }
                 s.find = .None
             }
         }
         .Watch => {
-            if !s.file && !s.watched.contains(s.symbol) && s.watched.len() < MOST_WATCHED {
-                s.watched.push(s.symbol.clone())
+            if !s.chart.file && !s.watched.contains(s.chart.symbol) && s.watched.len() < MOST_WATCHED {
+                s.watched.push(s.chart.symbol.clone())
                 s.relist = true
                 s.resave = true
             }
@@ -742,11 +782,6 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             }
         }
         .OpenWatched(i) => if i < s.watched.len() { s.go(s.watched[i].clone()) }
-        .AlertAt(y) => {
-            if s.scale() is .Some(sc) && y.to_f64() < s.plot_h() {
-                s.add_alert(s.rounded(sc.price(y.to_f64())))
-            }
-        }
         .AlertText(text) => {
             s.alert_text = text
             s.alert_why = ""
@@ -808,6 +843,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .PickReplay => {
             if s.replay.on { return false }
             s.replay = Replay { picking: !s.replay.picking }
+            s.measuring = false
             s.tool = .None
             s.first = .None
             s.picked = .None
@@ -817,7 +853,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.next_bar()
         }
         .PlayPause => {
-            s.replay.playing = s.replay.on && !s.replay.playing && s.bars.len() < s.replay.all.len()
+            s.replay.playing = s.replay.on && !s.replay.playing && s.chart.bars.len() < s.replay.all.len()
             s.replay.due_ms = s.now_ms
         }
         .Speed(n) => {
@@ -826,11 +862,11 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         }
         .LeaveReplay => if s.replay.on { s.leave_replay() }
         .ToggleLua(file) => {
-            let i = s.script_at(file) ?? return false
+            let i = s.chart.script_at(file) ?? return false
             let files: Vec<str> = []
-            for x in s.lua_on { if x != file { files.push(x.clone()) } }
-            if !s.lua_shown(i) { files.push(file) }
-            s.show_lua(files)
+            for x in s.chart.lua_on { if x != file { files.push(x.clone()) } }
+            if !s.chart.lua_shown(i) { files.push(file) }
+            s.chart.show_lua(files)
             s.resave = true
         }
         .ToggleLog => {
@@ -841,16 +877,10 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
     false
 }
 
-/// A price with no more decimals than the pair uses.
-fn State.rounded(s: State, price: f64) -> f64 {
-    let unit = std.f64.pow(10.0, s.decimals.to_f64())
-    (price * unit).round() / unit
-}
-
 /// The moment and price under the mouse, at the middle of a candle.
 pub fn State.point(s: State, p: (f64, f64)) -> Option<charts.chart.Point> {
     if s.scale() is .Some(sc) {
-        .Some(charts.chart.Point { ms: charts.chart.when(s.bars, s.step_ms, s.cam.at(p.0, s.plot_w()).floor() + 0.5), price: s.rounded(sc.price(p.1)) })
+        .Some(charts.chart.Point { ms: charts.chart.when(s.chart.bars, s.chart.step_ms, s.chart.cam.at(p.0, s.chart.plot_w()).floor() + 0.5), price: s.chart.rounded(sc.price(p.1)) })
     } else { .None }
 }
 
@@ -860,7 +890,7 @@ fn State.put_point(mut s: State, shape: charts.chart.Shape, p: (f64, f64)) {
     let here: u64 = 0
     let id: u64 = 1
     for d in s.drawings {
-        if d.symbol == s.symbol { here += 1 }
+        if d.symbol == s.chart.symbol { here += 1 }
         id = std.num.max<u64>(id, d.id + 1)
     }
     if here >= MOST_DRAWINGS {
@@ -876,7 +906,7 @@ fn State.put_point(mut s: State, shape: charts.chart.Shape, p: (f64, f64)) {
             return
         }
     }
-    s.drawings.push(charts.chart.Drawing { id, symbol: s.symbol.clone(), shape, a, b })
+    s.drawings.push(charts.chart.Drawing { id, symbol: s.chart.symbol.clone(), shape, a, b })
     s.tool = .None
     s.first = .None
     s.picked = .Some(id)
@@ -889,8 +919,8 @@ fn State.take_drawing(mut s: State, p: (f64, f64)) -> bool {
     let i = s.drawings.len()
     while i > 0 {
         i -= 1
-        if s.drawings[i].symbol != s.symbol { continue }
-        if s.drawings[i].hit(p, s.bars, s.step_ms, s.cam, sc, s.plot_w()) is .Some(grip) {
+        if s.drawings[i].symbol != s.chart.symbol { continue }
+        if s.drawings[i].hit(p, s.chart.bars, s.chart.step_ms, s.chart.cam, sc, s.chart.plot_w()) is .Some(grip) {
             let was = s.drawings[i].clone()
             s.picked = .Some(was.id)
             s.drag = .Some(Drag { grip, was, from: p })
@@ -910,7 +940,7 @@ fn State.pull(mut s: State, p: (f64, f64)) {
         .A => now.a = to
         .B => now.b = to
         .Whole => {
-            let bars = ((p.0 - drag.from.0) / s.cam.per_bar).round()
+            let bars = ((p.0 - drag.from.0) / s.chart.cam.per_bar).round()
             let down = p.1 - drag.from.1
             now.a = s.shifted(now.a, bars, sc, down)
             now.b = s.shifted(now.b, bars, sc, down)
@@ -922,8 +952,8 @@ fn State.pull(mut s: State, p: (f64, f64)) {
 
 /// A point moved by whole bars and by a height on screen, so a drawing keeps its look on any scale.
 fn State.shifted(s: State, p: charts.chart.Point, bars: f64, sc: charts.chart.Scale, down: f64) -> charts.chart.Point {
-    let ms = if bars == 0.0 { p.ms } else { charts.chart.when(s.bars, s.step_ms, charts.chart.place(s.bars, s.step_ms, p.ms) + bars) }
-    charts.chart.Point { ms, price: s.rounded(sc.price(sc.y(p.price) + down)) }
+    let ms = if bars == 0.0 { p.ms } else { charts.chart.when(s.chart.bars, s.chart.step_ms, charts.chart.place(s.chart.bars, s.chart.step_ms, p.ms) + bars) }
+    charts.chart.Point { ms, price: s.chart.rounded(sc.price(sc.y(p.price) + down)) }
 }
 
 /// Saves what is on screen under the typed name, replacing a layout of that name.
@@ -933,12 +963,12 @@ fn State.save_layout(mut s: State) {
         s.layout_why = "Give it a name"
         return
     }
-    if s.file {
+    if s.chart.file {
         s.layout_why = "Layouts need a live pair"
         return
     }
-    let lua: Option<Vec<str>> = if s.scripts.is_empty() { .None } else { .Some(s.lua_on.clone()) }
-    let new = Layout { name: name.clone(), symbol: s.symbol.clone(), tf: s.tf.code(), indicators: s.specs(), lua: lua }
+    let lua: Option<Vec<str>> = if s.chart.scripts.is_empty() { .None } else { .Some(s.chart.lua_on.clone()) }
+    let new = Layout { name: name.clone(), symbol: s.chart.symbol.clone(), tf: s.chart.tf.code(), indicators: s.chart.specs(), lua: lua }
     let at = s.layouts.len()
     for i in 0..s.layouts.len() { if s.layouts[i].name == new.name { at = i } }
     if at < s.layouts.len() { s.layouts[at] = move new }
@@ -952,7 +982,7 @@ fn State.save_layout(mut s: State) {
 }
 
 fn State.go(mut s: State, symbol: str) {
-    if s.file || symbol != s.symbol { s.want = .Some((symbol.clone(), s.tf)) }
+    if s.chart.file || symbol != s.chart.symbol { s.chart.want = .Some((symbol.clone(), s.chart.tf)) }
 }
 
 fn State.alert_index(s: State, id: u64) -> Option<u64> {
@@ -961,20 +991,20 @@ fn State.alert_index(s: State, id: u64) -> Option<u64> {
 }
 
 fn State.add_alert(mut s: State, price: f64) {
-    let n = s.bars.len()
+    let n = s.chart.bars.len()
     let waiting: u64 = 0
     let id: u64 = 1
     for a in s.alerts {
         if a.fired_ms == 0 { waiting += 1 }
         id = std.num.max<u64>(id, a.id + 1)
     }
-    if s.file { s.alert_why = "Alerts need a live pair" }
+    if s.chart.file { s.alert_why = "Alerts need a live pair" }
     else if s.replay.on { s.alert_why = "Alerts need live prices. Leave the replay first." }
     else if n == 0 { s.alert_why = "Wait for the chart to load" }
     else if price <= 0.0 { s.alert_why = "Write a price above 0" }
     else if waiting >= MOST_ALERTS { s.alert_why = "That's the most alerts at once: $MOST_ALERTS" }
     else {
-        s.alerts.push(charts.alerts.Alert { id, symbol: s.symbol.clone(), price, above: price >= s.bars[n - 1].close })
+        s.alerts.push(charts.alerts.Alert { id, symbol: s.chart.symbol.clone(), price, above: price >= s.chart.bars[n - 1].close })
         s.alert_text = ""
         s.alert_why = ""
         s.relist = true
@@ -986,12 +1016,12 @@ fn State.add_alert(mut s: State, price: f64) {
 fn State.trade(mut s: State, side: charts.paper.Side) {
     s.sure = false
     if s.deal is .Some(_) && !s.replay.on { return }
-    if s.file || !charts.feed.in_usdt(s.symbol) {
+    if s.chart.file || !charts.feed.in_usdt(s.chart.symbol) {
         s.ticket.why = "Paper trading needs a pair priced in USDT"
         return
     }
-    let n = s.bars.len()
-    if n == 0 || (s.note != "Live" && !s.replay.on) {
+    let n = s.chart.bars.len()
+    if n == 0 || (s.chart.note != "Live" && !s.replay.on) {
         s.ticket.why = "Wait for live prices"
         return
     }
@@ -1004,7 +1034,7 @@ fn State.trade(mut s: State, side: charts.paper.Side) {
         return
     }
     if s.ticket.kind == .Market {
-        s.deal = .Some(Deal { symbol: s.symbol.clone(), side, size })
+        s.deal = .Some(Deal { symbol: s.chart.symbol.clone(), side, size })
         s.need_book = true
         s.ticket.why = ""
         return
@@ -1014,7 +1044,7 @@ fn State.trade(mut s: State, side: charts.paper.Side) {
         return
     }
     try {
-        s.paper.place(s.symbol, side, s.ticket.kind, size, price, charts.paper.exact(s.bars[n - 1].close), s.now_ms)?
+        s.paper.place(s.chart.symbol, side, s.ticket.kind, size, price, charts.paper.exact(s.chart.bars[n - 1].close), s.now_ms)?
         s.traded()
     } catch { charts.paper.Refused { why } => s.ticket.why = why }
 }
@@ -1022,13 +1052,13 @@ fn State.trade(mut s: State, side: charts.paper.Side) {
 /// Places the order in the ticket on the practice account. Nobody kept the order book of the past,
 /// so a market order gets the closing price of the newest candle shown.
 fn State.practise(mut s: State, side: charts.paper.Side, size: charts.paper.Size) {
-    let last = charts.paper.exact(s.bars[s.bars.len() - 1].close)
+    let last = charts.paper.exact(s.chart.bars[s.chart.bars.len() - 1].close)
     let price = charts.paper.parse_price(s.ticket.price)
     try {
-        if s.ticket.kind == .Market { s.replay.account.market(s.symbol, side, size, charts.paper.flat_book(last), s.replay_ms())? }
+        if s.ticket.kind == .Market { s.replay.account.market(s.chart.symbol, side, size, charts.paper.flat_book(last), s.replay_ms())? }
         else if price is .Some(p) {
             // A moment before the next candle, so all of it counts.
-            s.replay.account.place(s.symbol, side, s.ticket.kind, size, p, last, s.replay_ms() - 1)?
+            s.replay.account.place(s.chart.symbol, side, s.ticket.kind, size, p, last, s.replay_ms() - 1)?
         } else {
             s.ticket.why = "Write a price like 1234.5"
             return
@@ -1069,7 +1099,7 @@ fn State.traded(mut s: State) {
 
 /// The last price of a pair, if one is known. In a replay, that of the newest candle shown.
 pub fn State.last(s: State, symbol: str) -> Option<f64> {
-    if s.replay.on { return if symbol == s.symbol { .Some(s.bars[s.bars.len() - 1].close) } else { .None } }
+    if s.replay.on { return if symbol == s.chart.symbol { .Some(s.chart.bars[s.chart.bars.len() - 1].close) } else { .None } }
     for q in s.quotes { if q.symbol == symbol { return .Some(q.last) } }
     .None
 }
@@ -1135,9 +1165,4 @@ pub fn State.fired(s: State) -> u64 {
     let n: u64 = 0
     for a in s.alerts { if a.fired_ms != 0 { n += 1 } }
     n
-}
-
-fn State.moved(mut s: State) {
-    s.cam.keep_in_view(s.bars.len(), s.plot_w())
-    if s.older == .Failed { s.older = .Ready }
 }
