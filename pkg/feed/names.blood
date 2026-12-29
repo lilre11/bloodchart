@@ -1,0 +1,38 @@
+/// Remembers where Binance's downloads come from. Windows can take half a second to look an address
+/// up, and the HTTP client asks before every download, even on a connection that is already open.
+namespace charts.feed
+
+/// Only these are remembered. Each has several addresses, which stay good for far longer than this.
+/// The live streams are looked up every time, so a reconnect always goes to where Binance is now.
+const REMEMBERED: [str; 2] = ["api.binance.com", "fapi.binance.com"]
+const REMEMBER_NS: u64 = 600_000_000_000
+
+/// How long an unused connection for downloads is kept. The HTTP client connects again by itself when
+/// Binance closed it first.
+pub const KEEP_MS: u64 = 600_000
+
+struct Known { host: str, at_ns: u64, found: Vec<str> }
+
+fn recall(known: [Known], host: str, now_ns: u64) -> Option<Vec<str>> {
+    for k in known { if k.host == host && now_ns - k.at_ns < REMEMBER_NS { return .Some(k.found.clone()) } }
+    .None
+}
+
+pub layer Names: http.HostLookup needs { std.sys.Dns, std.sys.Clock } {
+    let known: std.sync.Mutex<Vec<Known>> = std.sync.Mutex.new([])
+
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        let now = std.sys.Clock.now()
+        if std.sync.Mutex.with(known, |mut k: Vec<Known>| recall(k, host, now)) is .Some(found) { return found }
+        let found = provide { http.DnsLookup } { http.HostLookup.resolve(host)? }
+        for name in REMEMBERED {
+            if name == host {
+                std.sync.Mutex.with(known, |mut k: Vec<Known>| {
+                    k.retain(|x| x.host != host)
+                    k.push(Known { host: host.clone(), at_ns: now, found: found.clone() })
+                })
+            }
+        }
+        found
+    }
+}

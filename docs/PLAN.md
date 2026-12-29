@@ -73,7 +73,7 @@ One workspace. Everything that can be pure is pure, so it can be tested without 
 ### Design decisions
 
 1. **`Feed` stays plain functions.** The plan was to make it a Blood service once replay gave it a second source. Replay turned out not to need one: it shows the first part of the candles the chart already has.
-2. **No gaps between history and live.** Open the stream first and hold its messages, fetch history, then merge by candle open time. Repeat after every reconnect.
+2. **No gaps between history and live.** On an open connection, ask for the stream first and hold its messages, fetch history, then merge by candle open time. A new connection takes longer than the history, so then history is fetched and shown first, and its newest candles again once the stream is open. Repeat after every reconnect.
 3. **Indicators update one bar at a time.** A new tick must not recompute the whole series. A property test checks that the incremental and full results match.
 4. **Draw only what is visible.** A candle is up to 3 rectangles: volume, wick and body. When there are too many for the pixels or the renderer, merge neighbours and keep each high and low.
 5. **`f64` for charts, `pkg/decimal` for paper-trading money.**
@@ -366,6 +366,27 @@ Binance's futures market lists contracts on these (`TRADIFI_PERPETUAL`), 273 on 
 |---|---|
 | The 25 trades from the short-selling check, in the app | Wins, averages, biggest drop and fees match a separate Python calculation. |
 | Tests | 158 of 158 pass. |
+
+## Faster chart changes (29 December 2026)
+
+A chart that wasn't saved yet took 2.2 to 3.4 seconds to appear. Reading from disk took 2 to 15 milliseconds, and working out three Lua indicators under 4. The time went here:
+
+| Cause | Fix |
+|---|---|
+| Every change closed the live connection and opened another (about 1.5 s), and candles were only asked for after that. | The connection stays open and changes its stream. Candles are asked for right away. |
+| Every download looked Binance's address up again. Windows took 0.3 to 0.5 s for that on this PC, and didn't remember it. | The app remembers the download addresses for 10 minutes, and keeps the download connection for as long. |
+| The disk waited behind other downloads, such as the symbol lists after the start (2.5 s). | Downloads have their own task. |
+
+| Check | Before | After |
+|---|---|---|
+| New chart | 2.6 to 3.1 s | 0.5 to 1.3 s, 0.7 s in the middle of 15 changes |
+| New chart 0.4 s after the start | 4.3 s | 2.3 s |
+| 7 forced drops while recording 1-minute candles of two pairs | | All reconnected. All 2,001 candles match Binance. |
+| First stock or commodity chart after a crypto one | 2.2 s | 1.6 s, and 0.8 s for the next one |
+
+- **Crypto and contracts** still have a connection each, and only one is open. Changing between them shows candles as fast, but live prices follow about 2 seconds later.
+- **Quick clicks:** a chart that is skipped still finishes its download, so the last one can take about a second.
+- **Limit:** Binance closes a connection that sends it more than 5 messages a second. Streams of charts that were left are therefore given up together, after a second on the same chart.
 
 ## Setup
 

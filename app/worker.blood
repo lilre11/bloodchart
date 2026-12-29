@@ -1,4 +1,5 @@
-/// The one task that touches the disk, and downloads that aren't the live feed.
+/// The one task that touches the disk, and another for downloads that aren't the live feed, so that
+/// opening a chart never waits for a download.
 namespace charts
 
 /// Candles read from disk when a chart opens.
@@ -47,11 +48,17 @@ pub enum Ask {
     Open { tag: u64, symbol: str, tf: charts.core.Timeframe }
     Older { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64 }
     Save { symbol: str, tf: charts.core.Timeframe, bars: Vec<charts.core.Bar> }
-    Symbols
     Set { name: str, value: str }
-    Book(str)
     /// The Lua indicators, read again to see whether they changed.
     ReadLua(LuaPlace)
+}
+
+/// What has to be downloaded.
+pub enum Get {
+    Symbols
+    Book(str)
+    /// Candles that weren't on disk.
+    Older { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64 }
 }
 
 pub enum Answer {
@@ -72,18 +79,45 @@ fn trouble(out: std.sync.Sink<Answer>, e: sql.Error) {
     let _ = out.try_send(.Trouble("Can't use the saved data: $why"))
 }
 
-/// Saved candles that run right up to `before_ms`, or else a page from Binance.
-fn older(symbol: str, tf: charts.core.Timeframe, before_ms: i64) -> Vec<charts.core.Bar> needs { sql.Db, http.Client } fails { sql.Error, charts.feed.FeedError } {
+/// Saved candles that run right up to `before_ms`. Empty when they have to be downloaded.
+fn older(symbol: str, tf: charts.core.Timeframe, before_ms: i64) -> Vec<charts.core.Bar> needs { sql.Db } fails { sql.Error } {
     let saved = charts.store.load(symbol, tf, before_ms, 1000)?
     let near = charts.core.unbroken_tail(saved, tf.ms())
-    if near.len > 0 && near[near.len - 1].open_ms + tf.ms() == before_ms { return near.to_vec() }
-    let page = charts.feed.history(symbol, tf, .Some(before_ms))?
-    charts.store.save(symbol, tf, page)?
-    page
+    if near.len > 0 && near[near.len - 1].open_ms + tf.ms() == before_ms { near.to_vec() } else { [] }
+}
+
+/// Downloads what is asked for, one after another, until `gets` closes. Candles go to `asks` to be saved.
+pub fn download(gets: std.sync.Channel<Get>, asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { http.Client } {
+    loop {
+        let next: Option<Get> = try { .Some(gets.recv()?) } catch { _ => .None }
+        let .Some(get) = move next else { return }
+        match get {
+            .Older { tag, symbol, tf, before_ms } => {
+                let got: Option<Vec<charts.core.Bar>> = try { .Some(charts.feed.history(symbol, tf, .Some(before_ms))?) } catch { _ => .None }
+                if got is .Some(bars) {
+                    let _ = asks.try_send(.Save { symbol: symbol.clone(), tf, bars: bars.clone() })
+                    let _ = out.try_send(.Older { tag, bars })
+                } else { let _ = out.try_send(.OlderFailed { tag }) }
+            }
+            .Book(symbol) => {
+                try { let _ = out.try_send(.Book { symbol: symbol.clone(), text: charts.feed.depth(symbol)?, why: "" }) } catch {
+                    charts.feed.FeedError { why } => { let _ = out.try_send(.Book { symbol: symbol.clone(), text: "", why }) }
+                }
+            }
+            .Symbols => {
+                // The contracts take longer, and either list is useful without the other.
+                let pairs: Vec<charts.feed.Symbol> = try { charts.feed.symbols()? } catch { _ => [] }
+                if !pairs.is_empty() { let _ = out.try_send(.Symbols(charts.feed.busiest_first(pairs, []))) }
+                let more: Vec<charts.feed.Symbol> = try { charts.feed.contracts()? } catch { _ => [] }
+                if !more.is_empty() { let _ = out.try_send(.Symbols(charts.feed.busiest_first(pairs, more))) }
+            }
+        }
+    }
 }
 
 /// Answers requests until `asks` closes. Nothing asked is dropped, so every save reaches the disk.
-pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql.Db, http.Client, std.sys.Fs } {
+/// Older candles that aren't saved are passed on to `gets`.
+pub fn work(asks: std.sync.Channel<Ask>, gets: std.sync.Channel<Get>, out: std.sync.Sink<Answer>) needs { sql.Db, std.sys.Fs } {
     loop {
         let next: Option<Ask> = try { .Some(asks.recv()?) } catch { _ => .None }
         let .Some(ask) = move next else { return }
@@ -98,9 +132,9 @@ pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql
                 let _ = out.try_send(.Stored { tag, bars })
             }
             .Older { tag, symbol, tf, before_ms } => {
-                let got: Option<Vec<charts.core.Bar>> = try { .Some(older(symbol, tf, before_ms)?) } catch { _ => .None }
-                if got is .Some(bars) { let _ = out.try_send(.Older { tag, bars }) }
-                else { let _ = out.try_send(.OlderFailed { tag }) }
+                let bars = try { older(symbol, tf, before_ms)? } catch { e => { trouble(out, e); [] } }
+                if bars.is_empty() { let _ = gets.try_send(.Older { tag, symbol, tf, before_ms }) }
+                else { let _ = out.try_send(.Older { tag, bars }) }
             }
             .Save { symbol, tf, bars } => {
                 try { charts.store.save(symbol, tf, bars)? } catch { e => trouble(out, e) }
@@ -108,19 +142,7 @@ pub fn work(asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { sql
             .Set { name, value } => {
                 try { charts.store.set_setting(name, value)? } catch { e => trouble(out, e) }
             }
-            .Book(symbol) => {
-                try { let _ = out.try_send(.Book { symbol: symbol.clone(), text: charts.feed.depth(symbol)?, why: "" }) } catch {
-                    charts.feed.FeedError { why } => { let _ = out.try_send(.Book { symbol: symbol.clone(), text: "", why }) }
-                }
-            }
             .ReadLua(place) => { let _ = out.try_send(.Lua(read_scripts(place))) }
-            .Symbols => {
-                // The contracts take longer, and either list is useful without the other.
-                let pairs: Vec<charts.feed.Symbol> = try { charts.feed.symbols()? } catch { _ => [] }
-                if !pairs.is_empty() { let _ = out.try_send(.Symbols(charts.feed.busiest_first(pairs, []))) }
-                let more: Vec<charts.feed.Symbol> = try { charts.feed.contracts()? } catch { _ => [] }
-                if !more.is_empty() { let _ = out.try_send(.Symbols(charts.feed.busiest_first(pairs, more))) }
-            }
         }
     }
 }

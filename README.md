@@ -125,7 +125,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 30 paper orders over three days of real candles | Every fill, fee and gain matches a separate calculation |
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 6.1 ms and 99% under 11.3 ms, on one PC with integrated graphics |
-| Automated tests | 158 pass |
+| Automated tests | 160 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

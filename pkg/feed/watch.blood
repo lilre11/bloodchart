@@ -118,7 +118,7 @@ fn watch_session(mut w: Watch, contracts: bool, lists: std.sync.Channel<Watch>, 
             http.WsConnError.Transport(http.FetchError.Timeout {}) => {
                 quiet += LOOK_MS
                 if quiet >= STALE_MS { fail FeedError { why: "Binance went quiet" } }
-                if quiet == ASK_MS { try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch { e => fail broken(e) } }
+                if quiet == ASK_MS { try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), SEND_MS))? } catch { e => fail broken(e) } }
                 continue
             }
             e => fail broken(e)

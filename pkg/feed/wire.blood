@@ -2,15 +2,17 @@
 namespace charts.feed
 
 @derive(std.Json)
-struct WireKline { t: i64, o: str, h: str, l: str, c: str, v: str, x: bool }
+struct WireKline { t: i64, s: str, i: str, o: str, h: str, l: str, c: str, v: str, x: bool }
 
 @derive(std.Json)
 struct WireEvent { k: WireKline }
 
-/// Decodes one live candle, or `None` when the message is something else.
-pub fn parse_live(text: str) -> Option<charts.core.Bar> {
+/// Decodes one live candle of this pair, by Binance's name, and timeframe, or `None` when the message
+/// is something else. A connection can still send candles of the chart that was open before.
+pub fn parse_live(text: str, name: str, tf: charts.core.Timeframe) -> Option<charts.core.Bar> {
     try {
         let k = std.json.decode<WireEvent>(text)?.k
+        if k.s != name || k.i != tf.code() { return .None }
         .Some(charts.core.Bar {
             open_ms: k.t
             open: std.num.parse_f64(k.o)?

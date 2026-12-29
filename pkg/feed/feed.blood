@@ -24,6 +24,9 @@ pub const MAX_GAP: u64 = PAGE * MAX_PAGES
 const STALE_MS: u64 = 45_000
 const ASK_MS: u64 = 25_000
 
+/// Longest wait to hand Binance a message.
+const SEND_MS: u64 = 2000
+
 /// Why a download failed, in words for the screen.
 @derive(Eq, Show)
 pub struct FeedError { pub why: str }
@@ -43,8 +46,12 @@ fn get(url: str) -> str needs { http.Client } fails { FeedError } {
 
 /// The newest candles, or those that open before `before_ms`. Empty when there are none.
 pub fn history(symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>) -> Vec<charts.core.Bar> needs { http.Client } fails { FeedError } {
+    page(symbol, tf, before_ms, PAGE)?
+}
+
+fn page(symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>, most: u64) -> Vec<charts.core.Bar> needs { http.Client } fails { FeedError } {
     let end = if before_ms is .Some(t) { "&endTime=${t - 1}" } else { "" }
-    let text = get("${rest(is_contract(symbol))}/klines?symbol=${wire_name(symbol)}&interval=${tf.code()}&limit=$PAGE$end")?
+    let text = get("${rest(is_contract(symbol))}/klines?symbol=${wire_name(symbol)}&interval=${tf.code()}&limit=$most$end")?
     try { parse_history(text, before_ms is .None)? } catch { _ => fail FeedError { why: "Binance sent candles that can't be read" } }
 }
 
@@ -65,14 +72,22 @@ pub fn contracts() -> Vec<Symbol> needs { http.Client } fails { FeedError } {
 pub fn depth(symbol: str) -> str needs { http.Client } fails { FeedError } { get("${rest(is_contract(symbol))}/depth?symbol=${wire_name(symbol)}&limit=1000")? }
 
 /// How often a waiting stream looks for a new target.
-const LOOK_MS: u64 = 250
+const LOOK_MS: u64 = 50
+
+/// Candles loaded again once a new stream is open, for what changed while it was opening.
+const RECHECK: u64 = 20
+
+/// How long to stay on a chart before giving up the streams of the charts before it. Binance closes a
+/// connection that sends it more than 5 messages in a second, which quick switching could otherwise do.
+const SETTLE_NS: u64 = 1_000_000_000
 
 /// A chart to keep up to date. `have_ms` is the newest candle you already hold; everything after it
 /// is downloaded first. `tag` comes back on every event, so late ones can be told apart.
 pub struct Target { pub tag: u64, pub symbol: str, pub tf: charts.core.Timeframe, pub have_ms: Option<i64> }
 
-/// What the feed reports. `Page` may repeat or correct candles you already have.
-pub enum News { Page(Vec<charts.core.Bar>), Live(charts.core.Bar), Down(str) }
+/// What the feed reports. `Page` may repeat or correct candles you already have, and can come before
+/// `Up`, which says that live prices follow.
+pub enum News { Page(Vec<charts.core.Bar>), Up, Live(charts.core.Bar), Down(str) }
 
 pub struct Event { pub tag: u64, pub news: News }
 
@@ -112,22 +127,70 @@ fn broken(e: http.WsConnError) -> FeedError {
     FeedError { why }
 }
 
-/// Runs one connection until a new target is waiting. Otherwise it only ends by failing.
+/// The name of a target's stream.
+fn stream(t: Target) -> str { "${std.text.ascii_lower_str(wire_name(t.symbol))}@kline_${t.tf.code()}" }
+
+/// Asks for streams, or for no more of them, on an open connection.
+fn ask(mut conn: http.WsConn, what: str, streams: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { FeedError } {
+    let text = "{\"method\":\"$what\",\"params\":[\"${std.text.join(streams, "\",\"")}\"],\"id\":1}"
+    try { conn.send_text(text, http.read_deadline(std.sys.Clock.now(), SEND_MS))? } catch { e => fail broken(e) }
+}
+
+/// Follows `t`, and then every newer target its connection can carry, so changing charts doesn't wait
+/// for a new one. Returns when the newest target, left in `t`, needs another connection, because
+/// futures have their own. Otherwise it only ends by failing.
 fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
-    let url = "${live(is_contract(t.symbol))}/ws/${std.text.ascii_lower_str(wire_name(t.symbol))}@kline_${t.tf.code()}"
-    let conn = try { http.WsConn.connect(url, [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
-    defer conn.abort()
-    // The stream is already open and buffering, so nothing is missed while history loads.
+    // Opening a stream takes longer than loading candles, so those are shown first.
     let last = catch_up(t, out)?
+    t.have_ms = .Some(last.open_ms)
+    if newer(mut t, targets) is .Some(_) { return }
+    let contracts = is_contract(t.symbol)
+    let conn = try { http.WsConn.connect("${live(contracts)}/ws/${stream(t)}", [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
+    defer conn.abort()
+    // Streams this connection still sends, of charts that were left.
+    let left: Vec<str> = []
+    let since = std.sys.Clock.now()
     let quiet: u64 = 0
-    while targets.len() == 0 {
-        t.have_ms = .Some(last.open_ms)
+    let opened = true
+    loop {
+        if newer(mut t, targets) is .Some(before) {
+            if is_contract(t.symbol) != contracts { return }
+            if !left.contains(before) { left.push(before) }
+            let now = stream(t)
+            left.retain(|x| x != now)
+            ask(mut conn, "SUBSCRIBE", [now])?
+            // The stream is asked for first and buffers, so nothing is missed while history loads.
+            last = catch_up(t, out)?
+            t.have_ms = .Some(last.open_ms)
+            let _ = out.try_send(Event { tag: t.tag, news: .Up })
+            since = std.sys.Clock.now()
+            quiet = 0
+            opened = false
+            continue
+        }
+        if opened {
+            // The stream has just opened. What changed since the candles were loaded isn't in it.
+            opened = false
+            let fresh = page(t.symbol, t.tf, .None, RECHECK)?
+            if fresh.is_empty() || fresh[0].open_ms > last.open_ms { last = catch_up(t, out)? }
+            else {
+                last = fresh[fresh.len() - 1]
+                let _ = out.try_send(Event { tag: t.tag, news: .Page(move fresh) })
+            }
+            t.have_ms = .Some(last.open_ms)
+            let _ = out.try_send(Event { tag: t.tag, news: .Up })
+            continue
+        }
+        if !left.is_empty() && std.sys.Clock.now() - since > SETTLE_NS {
+            ask(mut conn, "UNSUBSCRIBE", left)?
+            left = []
+        }
         let event = try { conn.next_event(http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch {
             http.WsConnError.Transport(http.FetchError.Timeout {}) => {
                 quiet += LOOK_MS
                 if quiet >= STALE_MS { fail FeedError { why: "Binance went quiet" } }
-                if quiet == ASK_MS { try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch { e => fail broken(e) } }
+                if quiet == ASK_MS { try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), SEND_MS))? } catch { e => fail broken(e) } }
                 continue
             }
             e => fail broken(e)
@@ -135,17 +198,29 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
         quiet = 0
         match event {
             .Some(.Message(.Text(text))) => {
-                let .Some(b) = parse_live(text) else { continue }
+                let .Some(b) = parse_live(text, wire_name(t.symbol), t.tf) else { continue }
                 // A quiet minute sends nothing, not even its close. Download what was skipped.
                 if b.open_ms > last.open_ms && !follows(last, b, t.tf.ms()) { last = catch_up(t, out)? }
                 if b.open_ms < last.open_ms { continue }
                 last = b
+                t.have_ms = .Some(last.open_ms)
                 let _ = out.try_send(Event { tag: t.tag, news: .Live(b) })
             }
             .Some(.Closed(_)) | .None => fail FeedError { why: "closed by Binance" }
             _ => {}
         }
     }
+}
+
+/// Puts the newest waiting target in `t`, and returns the stream of the one it replaces. `.None`
+/// when nothing is waiting.
+fn newer(mut t: Target, targets: std.sync.Channel<Target>) -> Option<str> {
+    let before: Option<str> = .None
+    while targets.try_recv() is .Ok(next) {
+        if before is .None { before = .Some(stream(t)) }
+        t = next.clone()
+    }
+    before
 }
 
 /// Keeps one chart at a time up to date: always the newest target sent. Reconnects by itself, and
@@ -156,18 +231,17 @@ pub fn follow(targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
     let .Some(t) = move first else { return }
     let wait: u64 = 1000
     loop {
-        while targets.try_recv() is .Ok(newer) {
-            t = newer.clone()
-            wait = 1000
-        }
-        let before = t.have_ms
-        let why = try { session(mut t, targets, out)?; "" } catch { FeedError { why } => why }
+        if newer(mut t, targets) is .Some(_) { wait = 1000 }
+        let (tag, before) = (t.tag, t.have_ms)
+        let why: Option<str> = try { session(mut t, targets, out)?; .None } catch { FeedError { why } => .Some(why) }
+        if t.tag != tag { wait = 1000 }
         if targets.len() > 0 { continue }
-        let _ = out.try_send(Event { tag: t.tag, news: .Down(why) })
+        let .Some(problem) = why else { continue }
+        let _ = out.try_send(Event { tag: t.tag, news: .Down(problem) })
         // Back off while it keeps failing, so a refusal isn't hammered. A new target ends the wait.
         wait = if t.have_ms == before { std.num.min<u64>(wait * 2, 30_000) } else { 1000 }
         match targets.recv_timeout(wait * 1_000_000) {
-            .Ok(newer) => t = newer.clone()
+            .Ok(next) => t = next.clone()
             .Err(.Timeout) => {}
             .Err(_) => return
         }

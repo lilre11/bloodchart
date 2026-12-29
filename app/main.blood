@@ -53,11 +53,10 @@ fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std
         changed = true
         match e.news {
             .Page(bars) => {
-                // The stream opens before the first page loads, so a page means it is up.
-                s.note = "Live"
                 s.take(bars)
                 let _ = asks.try_send(.Save { symbol: s.symbol.clone(), tf: s.tf, bars })
             }
+            .Up => s.note = "Live"
             .Live(b) => {
                 s.live(b)
                 if b.closed { let _ = asks.try_send(.Save { symbol: s.symbol.clone(), tf: s.tf, bars: [b] }) }
@@ -130,6 +129,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
     let targets: std.sync.Channel<charts.feed.Target> = std.sync.Channel.unbounded()
     let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    let gets: std.sync.Channel<Get> = std.sync.Channel.unbounded()
     let lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
     let contract_lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
     let prices: std.sync.Channel<charts.feed.WatchNews> = std.sync.Channel.unbounded()
@@ -137,14 +137,15 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let news = events.sink()
     let replies = answers.sink()
     scope {
-        let worker = fork { work(asks, replies) }
+        let worker = fork { work(asks, gets, replies) }
+        let downloads = fork { download(gets, asks, replies) }
         let feed = fork { charts.feed.follow(targets, news) }
         let watch = fork { charts.feed.watch(false, lists, quotes) }
         let contracts = fork { charts.feed.watch(true, contract_lists, quotes) }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         r.set_idle_wait_ms(16)
         let listed = false
-        // One read of the Lua files at a time, so they don't pile up behind a long download.
+        // One read of the Lua files at a time, so they don't pile up behind other work.
         let lua_asked = false
         let lua_asked_ms: i64 = 0
         while r.next(mut s, shell, draw, update) {
@@ -184,11 +185,11 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
             }
             if s.need_book {
                 s.need_book = false
-                if s.deal is .Some(deal) { let _ = asks.try_send(.Book(deal.symbol.clone())) }
+                if s.deal is .Some(deal) { let _ = gets.try_send(.Book(deal.symbol.clone())) }
             }
             if !listed {
                 listed = true
-                let _ = asks.try_send(.Symbols)
+                let _ = gets.try_send(.Symbols)
             }
             if s.needs_older() {
                 s.older = .Asked
@@ -197,9 +198,12 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
             if changed { r.invalidate_all() }
         }
         r.close()
-        // Let the worker finish its saves, then stop the feeds, which never end by themselves.
+        // Let the worker finish its saves, then stop the downloads, which nobody needs any more, and
+        // the feeds, which never end by themselves.
         std.sync.Channel.close(asks)
         std.tasks.Task.join_ok(move worker)
+        std.sync.Channel.close(gets)
+        std.tasks.Task.cancel(move downloads)
         std.tasks.Task.cancel(move feed)
         std.tasks.Task.cancel(move watch)
         std.tasks.Task.cancel(move contracts)
@@ -214,6 +218,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move targets)
     std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move gets)
 }
 
 /// Reads a CSV file into a chart, or says why it can't.
@@ -228,7 +233,7 @@ fn open_file(path: str) -> State needs { std.sys.Fs } fails { charts.core.CsvErr
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, ui.WindowHost } {
+    provide { std.sys.Host, std.tasks.PoolTasks, charts.feed.Names, http.Client.Reactor(http.ClientReactorConfig { idle_pool_timeout_ms: charts.feed.KEEP_MS }), ui.WindowHost } {
         let args = std.os.args()
         let data = ""
         let lua_files: Vec<str> = []

@@ -18,9 +18,15 @@ test "bad history is refused" {
 }
 
 test "live candles decode, other messages are skipped" {
-    let b = parse_live("{\"e\":\"kline\",\"k\":{\"t\":60000,\"o\":\"1.5\",\"h\":\"2\",\"l\":\"1\",\"c\":\"1.75\",\"v\":\"9\",\"x\":true}}")
-    assert b == .Some(charts.core.Bar { open_ms: 60_000, open: 1.5, high: 2.0, low: 1.0, close: 1.75, volume: 9.0 })
-    assert parse_live("{\"result\":null}") is .None
+    let text = "{\"e\":\"kline\",\"k\":{\"t\":60000,\"s\":\"BTCUSDT\",\"i\":\"1m\",\"o\":\"1.5\",\"h\":\"2\",\"l\":\"1\",\"c\":\"1.75\",\"v\":\"9\",\"x\":true}}"
+    assert parse_live(text, "BTCUSDT", .M1) == .Some(charts.core.Bar { open_ms: 60_000, open: 1.5, high: 2.0, low: 1.0, close: 1.75, volume: 9.0 })
+    assert parse_live("{\"result\":null}", "BTCUSDT", .M1) is .None
+}
+
+test "candles of the chart before don't get into this one" {
+    let text = "{\"e\":\"kline\",\"k\":{\"t\":60000,\"s\":\"BTCUSDT\",\"i\":\"1m\",\"o\":\"1.5\",\"h\":\"2\",\"l\":\"1\",\"c\":\"1.75\",\"v\":\"9\",\"x\":true}}"
+    assert parse_live(text, "ETHUSDT", .M1) is .None
+    assert parse_live(text, "BTCUSDT", .M5) is .None
 }
 
 test "symbols are ordered and searched sensibly" {
@@ -82,4 +88,11 @@ test "pairs and contracts are watched separately" {
     let quote = parse_watch("{\"stream\":\"spyusdt@miniTicker\",\"data\":{\"e\":\"24hrMiniTicker\",\"s\":\"SPYUSDT\",\"c\":\"739.5\",\"o\":\"730\"}}", true)
     assert quote is .Some(.Quote(q)) && q == Quote { symbol: "SPYUSDT.P", last: 739.5, before: 730.0 }
     assert parse_quotes("[{\"symbol\":\"SPYUSDT\",\"openPrice\":\"1\",\"lastPrice\":\"2\"}]", true)?[0].symbol == "SPYUSDT.P"
+}
+
+test "an address is remembered for ten minutes, for its own host only" {
+    let known: Vec<Known> = [Known { host: "api.binance.com", at_ns: 1000, found: ["1.2.3.4"] }]
+    assert recall(known, "api.binance.com", 1000 + REMEMBER_NS - 1) == .Some(["1.2.3.4"])
+    assert recall(known, "api.binance.com", 1000 + REMEMBER_NS) is .None
+    assert recall(known, "fapi.binance.com", 2000) is .None
 }
