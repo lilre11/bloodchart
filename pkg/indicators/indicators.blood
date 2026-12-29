@@ -5,10 +5,12 @@ const DAY_MS: i64 = 86_400_000
 /// Longest length allowed.
 pub const LONGEST: u64 = 500
 
+/// `Profile` shows what was traded at each price by the candles on screen. It depends on what is looked
+/// at, so it has no values of its own and is worked out where it is drawn.
 @derive(Copy, Eq, Show, std.Json)
-pub enum Kind { Sma, Ema, Bollinger, Vwap, Rsi, Macd, Atr }
+pub enum Kind { Sma, Ema, Bollinger, Vwap, Rsi, Macd, Atr, Profile }
 
-pub const KINDS: [Kind; 7] = [.Sma, .Ema, .Bollinger, .Vwap, .Rsi, .Macd, .Atr]
+pub const KINDS: [Kind; 8] = [.Sma, .Ema, .Bollinger, .Vwap, .Rsi, .Macd, .Atr, .Profile]
 
 pub fn Kind.name(k: Kind) -> str {
     match k {
@@ -19,13 +21,14 @@ pub fn Kind.name(k: Kind) -> str {
         .Rsi => "RSI"
         .Macd => "MACD"
         .Atr => "ATR"
+        .Profile => "Volume profile"
     }
 }
 
 /// Whether it is drawn over the candles, in prices, rather than in a pane of its own.
 pub fn Kind.over_price(k: Kind) -> bool {
     match k {
-        .Sma | .Ema | .Bollinger | .Vwap => true
+        .Sma | .Ema | .Bollinger | .Vwap | .Profile => true
         .Rsi | .Macd | .Atr => false
     }
 }
@@ -46,7 +49,7 @@ pub fn usual(kind: Kind) -> Spec {
     match kind {
         .Sma | .Ema => Spec { kind, a: 20 }
         .Bollinger => Spec { kind, a: 20, width: 2.0 }
-        .Vwap => Spec { kind }
+        .Vwap | .Profile => Spec { kind }
         .Rsi | .Atr => Spec { kind, a: 14 }
         .Macd => Spec { kind, a: 12, b: 26, c: 9 }
     }
@@ -55,7 +58,7 @@ pub fn usual(kind: Kind) -> Spec {
 /// The settings as people write them: "20", "20 2" or "12 26 9".
 pub fn Spec.text(s: Spec) -> str {
     match s.kind {
-        .Vwap => ""
+        .Vwap | .Profile => ""
         .Macd => "${s.a} ${s.b} ${s.c}"
         .Bollinger => {
             let out = "${s.a} "
@@ -76,7 +79,7 @@ pub fn parse(kind: Kind, text: str) -> Option<Spec> {
     let parts: Vec<str> = []
     for p in text.replace(",", " ").split(" ") { if !p.is_empty() { parts.push(p.clone()) } }
     match kind {
-        .Vwap => if parts.is_empty() { .Some(usual(kind)) } else { .None }
+        .Vwap | .Profile => if parts.is_empty() { .Some(usual(kind)) } else { .None }
         .Macd => {
             if parts.len() != 3 { return .None }
             let a = length(parts[0])?
@@ -188,6 +191,7 @@ fn step(s: Spec, mut c: Carry, bars: [charts.core.Bar], i: u64) -> [f64; 3] {
             }
             [c.x.push(range), none, none]
         }
+        .Profile => [none, none, none]
     }
 }
 
@@ -227,6 +231,7 @@ pub fn Series.tick(mut s: Series, bars: [charts.core.Bar]) {
 pub fn Kind.lines(k: Kind) -> u64 {
     match k {
         .Bollinger | .Macd => 3
+        .Profile => 0
         _ => 1
     }
 }

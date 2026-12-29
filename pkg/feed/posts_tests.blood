@@ -1,0 +1,7 @@
+namespace charts.feed
+
+test "a post's writer and words come out of X's answer" {
+    let page = "{\"url\":\"https:\\/\\/x.com\\/a\\/status\\/1\",\"author_name\":\"Ada\",\"html\":\"\\u003Cblockquote class=\\\"twitter-tweet\\\"\\u003E\\u003Cp lang=\\\"en\\\" dir=\\\"ltr\\\"\\u003EUp &amp; up\\u003Cbr\\u003E\\u003Ca href=\\\"https:\\/\\/t.co\\/x\\\"\\u003E#BTC\\u003C\\/a\\u003E it&#39;s on\\u003C\\/p\\u003E&mdash; Ada (@a) \\u003Ca\\u003EMay 1\\u003C\\/a\\u003E\\u003C\\/blockquote\\u003E\",\"width\":550}"
+    assert said(page) == .Some("Ada\nUp & up #BTC it's on")
+    assert said("Not found") is .None && said("{}") is .None
+}

@@ -1,0 +1,506 @@
+/// The bar on the left: a grid of icons for the cursors, the menus of drawing tools and what helps with
+/// them, and what floats next to it. The favourites have a bar of their own over the chart.
+namespace charts
+
+/// The buttons, two to a row: a key, and what it says when the mouse is on it. The menus of drawing
+/// tools say what tool they hold instead.
+const BUTTONS: [(str, str); 20] = [
+    ("cursor", "Cursor (Esc)"), ("lines", ""),
+    ("fibs", ""), ("patterns", ""),
+    ("forecast", ""), ("shapes", ""),
+    ("notes", ""), ("icons", "Icons, emojis and stickers"),
+    ("measure", "Ruler (Shift and click)"), ("zoom", "Zoom in: click two corners of a part"),
+    ("unzoom", "Zoom back out"), ("magnet", "Magnet. Hold Ctrl to turn it around."),
+    ("keep", "Keep the tool in hand after drawing"), ("lock", "Lock all drawings"),
+    ("hide", "Hide drawings (Ctrl+Alt+H). More at the arrow."), ("sync", "Where new drawings show"),
+    ("undo", "Undo (Ctrl+Z)"), ("redo", "Redo (Ctrl+Y)"),
+    ("drop", "Delete the picked drawing (Delete), or choose what to remove"), ("stars", "Show or hide the bar of favourites"),
+]
+/// Size of an icon's button.
+const ICON: f64 = 28.0
+const ROW: f64 = 30.0
+/// Room for the line between two groups, and the rows that begin a group.
+const DIVIDE: f64 = 9.0
+const GROUPS: [u64; 3] = [4, 6, 8]
+/// The lowest window that has room for the whole bar.
+const TOOLS_FROM: f64 = 548.0
+/// Sizes in the menus: their width, a line, a heading, and an icon to choose.
+const FLY_W: f64 = 262.0
+const LINE_H: f64 = 28.0
+const TITLE_H: f64 = 22.0
+const PICK: f64 = 31.0
+/// The menu of icons, emojis and stickers.
+const ICONS_MENU: u64 = 6
+const CURSORS: [(Cursor, str, str); 6] = [
+    (.Cross, "cross", "Cross"), (.Dot, "dot", "Dot"), (.Arrow, "arrow", "Arrow"),
+    (.Demonstration, "demonstration", "Demonstration: a red spot"), (.Magic, "magic", "Magic: a trail of sparks"), (.Eraser, "eraser", "Eraser: click drawings away"),
+]
+
+/// The rows of the grid.
+fn tool_rows() -> u64 { (BUTTONS.len + 1) / 2 }
+
+/// The top of a row of the grid, under the header.
+fn row_top(row: u64) -> f64 {
+    let y = 6.0 + row.to_f64() * ROW
+    for g in GROUPS { if row >= g { y += DIVIDE } }
+    y
+}
+
+/// The row of the button with this key.
+fn row_of(key: str) -> u64 {
+    for i in 0..BUTTONS.len { if BUTTONS[i].0 == key { return i / 2 } }
+    0
+}
+
+fn tools_id() -> ui.Id { ui.key("root").child("main").child("body").child("tools") }
+
+/// The button with this key.
+pub fn tool_id(key: str) -> ui.Id {
+    for i in 0..BUTTONS.len { if BUTTONS[i].0 == key { return tools_id().child("row ${i / 2}").child(key) } }
+    tools_id().child(key)
+}
+
+/// The box to write in on the chart, for keyboard focus.
+pub fn words_id() -> ui.Id { ui.key("root").child("words").child("panel").child("text") }
+
+/// Which menu of drawing tools a button is, if it is one.
+fn menu_of(key: str) -> Option<u64> {
+    for i in 0..charts.chart.GROUPS.len { if charts.chart.GROUPS[i].0 == key { return .Some(i) } }
+    .None
+}
+
+/// What the small arrow at a button's side opens, if it has one.
+fn fly_of(key: str) -> Option<Fly> {
+    if menu_of(key) is .Some(i) { return .Some(.Group(i)) }
+    match key {
+        "cursor" => .Some(.Cursors)
+        "magnet" => .Some(.Magnet)
+        "hide" => .Some(.Hide)
+        "drop" => .Some(.Bin)
+        _ => .None
+    }
+}
+
+/// Keys that pick up a tool.
+fn short_of(key: str) -> str {
+    match key {
+        "line" => " (Alt+T)"
+        "level" => " (Alt+H)"
+        "level ray" => " (Alt+J)"
+        "upright" => " (Alt+V)"
+        "cross" => " (Alt+C)"
+        "fib" => " (Alt+F)"
+        "zone" => " (Alt+Shift+R)"
+        _ => ""
+    }
+}
+
+/// What a button says when the mouse is on it.
+fn tip_of(s: State, i: u64) -> str {
+    if menu_of(BUTTONS[i].0) is .Some(group) && group != ICONS_MENU {
+        let k = s.last_of(group)
+        return "${charts.chart.KINDS[k].name}${short_of(charts.chart.KINDS[k].key)}. More at the arrow."
+    }
+    BUTTONS[i].1.clone()
+}
+
+fn tool_msg(s: State, key: str) -> Msg {
+    if menu_of(key) is .Some(group) { return if group == ICONS_MENU { .Open(.Group(group)) } else { .Tool(charts.chart.KINDS[s.last_of(group)].shape) } }
+    match key {
+        "measure" => .Measure
+        "zoom" => .Zoom
+        "unzoom" => .ZoomBack
+        "magnet" => .ToggleMagnet
+        "keep" => .ToggleKeep
+        "lock" => .ToggleLock
+        "hide" => if s.hiding() { .ShowAll } else { .ToggleHide }
+        "sync" => .Open(.Sync)
+        "undo" => .Undo
+        "redo" => .Redo
+        "drop" => .Bin
+        "stars" => .ToggleStars
+        _ => .Cursor
+    }
+}
+
+fn tool_on(s: State, key: str) -> bool {
+    if menu_of(key) is .Some(group) { return if s.tool is .Some(shape) { charts.chart.group_of(shape.index()) == group } else { false } }
+    match key {
+        "cursor" => s.tool is .None && !s.measuring && !s.zooming && !s.replay.picking
+        "measure" => s.measuring
+        "zoom" => s.zooming
+        "magnet" => s.habits.magnet
+        "keep" => s.habits.keep
+        "lock" => s.habits.locked
+        "hide" => s.hiding()
+        "sync" => s.habits.sync != .Everywhere
+        "stars" => s.shelf.shown
+        _ => false
+    }
+}
+
+/// Whether pressing it would do something now.
+fn tool_ready(s: State, key: str) -> bool {
+    match key {
+        "unzoom" => !s.chart.views.is_empty()
+        "undo" => s.can_travel(false)
+        "redo" => s.can_travel(true)
+        "drop" => s.droppable()
+        _ => true
+    }
+}
+
+/// The icon on a button: that of the cursor or the tool it holds.
+fn icon_of(s: State, key: str) -> str {
+    if key == "cursor" { for c in CURSORS { if c.0 == s.habits.cursor { return c.1.clone() } } }
+    if menu_of(key) is .Some(group) { return "tool ${charts.chart.KINDS[s.last_of(group)].key}" }
+    key.clone()
+}
+
+/// Draws an icon in a square of `ICON` points. Those of drawing tools are called "tool" and their key.
+fn draw_icon(key: str, on: bool, ink: ui.Color, mut g: ui.canvas.Ctx) {
+    let st = ui.canvas.StrokeStyle { width: 1.4, ink }
+    if key.starts_with("tool ") {
+        let dots = ui.canvas.StrokeStyle { width: 1.2, ink, dash_period: 4.0, dash_duty: 0.5, caps: ui.CAP_DASH }
+        let (paths, circles) = charts.chart.icon_parts(charts.chart.KINDS[charts.chart.tool(key[5..key.len()]) ?? 0].icon)
+        for p in paths { for i in 1..p.0.len() { g.line(pt(p.0[i - 1]), pt(p.0[i]), if p.1 { dots } else { st }) } }
+        for r in circles { g.arc(ui.canvas.Pt.new(r.0.to_f32(), r.1.to_f32()), r.2.to_f32(), 0.0, 6.2832, st) }
+        return
+    }
+    // Lines as four numbers each, then dots to mark points with small rings.
+    let lines: Vec<[f32; 4]> = []
+    let rings: Vec<[f32; 3]> = []
+    match key {
+        "cross" => lines = [[14.0, 5.0, 14.0, 11.5], [14.0, 16.5, 14.0, 23.0], [5.0, 14.0, 11.5, 14.0], [16.5, 14.0, 23.0, 14.0]]
+        "dot" => rings = [[14.0, 14.0, 2.6], [14.0, 14.0, 1.2]]
+        "arrow" => lines = [[8.0, 5.0, 8.0, 20.0], [8.0, 20.0, 11.8, 16.6], [11.8, 16.6, 14.2, 22.5], [14.2, 22.5, 17.0, 21.3], [17.0, 21.3, 14.6, 15.6], [14.6, 15.6, 19.5, 15.6], [19.5, 15.6, 8.0, 5.0]]
+        "demonstration" => {
+            lines = [[14.0, 4.0, 14.0, 7.0], [14.0, 21.0, 14.0, 24.0], [4.0, 14.0, 7.0, 14.0], [21.0, 14.0, 24.0, 14.0]]
+            rings = [[14.0, 14.0, 4.5], [14.0, 14.0, 1.4]]
+        }
+        "magic" => lines = [[5.0, 23.0, 15.5, 12.5], [18.0, 4.0, 18.0, 9.0], [15.5, 6.5, 20.5, 6.5], [22.5, 11.0, 22.5, 15.0], [20.5, 13.0, 24.5, 13.0], [9.0, 5.5, 9.0, 8.5], [7.5, 7.0, 10.5, 7.0]]
+        "eraser" => lines = [[5.0, 17.0, 15.0, 6.0], [15.0, 6.0, 22.0, 12.5], [22.0, 12.5, 13.0, 22.0], [13.0, 22.0, 9.5, 22.0], [9.5, 22.0, 5.0, 17.0], [10.0, 11.5, 17.0, 18.0], [16.0, 22.0, 23.0, 22.0]]
+        "sync" => {
+            lines = [[5.0, 7.0, 15.0, 7.0], [15.0, 7.0, 15.0, 15.0], [15.0, 15.0, 5.0, 15.0], [5.0, 15.0, 5.0, 7.0], [18.0, 12.0, 23.0, 12.0], [23.0, 12.0, 23.0, 21.0], [23.0, 21.0, 12.0, 21.0], [12.0, 21.0, 12.0, 18.0]]
+        }
+        "stars" => lines = [[14.0, 4.5, 16.8, 10.6], [16.8, 10.6, 23.5, 11.3], [23.5, 11.3, 18.5, 15.8], [18.5, 15.8, 19.9, 22.4], [19.9, 22.4, 14.0, 19.0], [14.0, 19.0, 8.1, 22.4], [8.1, 22.4, 9.5, 15.8], [9.5, 15.8, 4.5, 11.3], [4.5, 11.3, 11.2, 10.6], [11.2, 10.6, 14.0, 4.5]]
+        "measure" => lines = [[4.5, 17.5, 17.5, 4.5], [17.5, 4.5, 23.5, 10.5], [23.5, 10.5, 10.5, 23.5], [10.5, 23.5, 4.5, 17.5], [8.0, 14.0, 10.5, 16.5], [11.0, 11.0, 13.0, 13.0], [14.0, 8.0, 16.5, 10.5]]
+        "zoom" | "unzoom" => {
+            lines = [[17.4, 17.4, 23.0, 23.0], [9.0, 12.5, 16.0, 12.5]]
+            if key == "zoom" { lines.push([12.5, 9.0, 12.5, 16.0]) }
+            rings = [[12.5, 12.5, 7.0]]
+        }
+        "magnet" => {
+            lines = [[7.0, 6.0, 7.0, 13.0], [21.0, 6.0, 21.0, 13.0], [11.5, 6.0, 11.5, 13.0], [16.5, 6.0, 16.5, 13.0], [7.0, 6.0, 11.5, 6.0], [16.5, 6.0, 21.0, 6.0], [7.0, 9.5, 11.5, 9.5], [16.5, 9.5, 21.0, 9.5]]
+            g.arc(ui.canvas.Pt.new(14.0, 13.0), 7.0, 0.0, 3.1416, st)
+            g.arc(ui.canvas.Pt.new(14.0, 13.0), 2.5, 0.0, 3.1416, st)
+        }
+        "keep" => lines = [[5.0, 19.0, 6.5, 14.5], [6.5, 14.5, 14.5, 6.5], [14.5, 6.5, 17.5, 9.5], [17.5, 9.5, 9.5, 17.5], [9.5, 17.5, 5.0, 19.0], [15.0, 17.5, 23.0, 17.5], [15.0, 21.5, 23.0, 21.5]]
+        "lock" => {
+            lines = [[7.5, 13.0, 20.5, 13.0], [20.5, 13.0, 20.5, 22.0], [20.5, 22.0, 7.5, 22.0], [7.5, 22.0, 7.5, 13.0], [14.0, 16.5, 14.0, 18.5], [10.0, 13.0, 10.0, 9.5]]
+            if on { lines.push([18.0, 13.0, 18.0, 9.5]) }
+            g.arc(ui.canvas.Pt.new(14.0, 9.5), 4.0, 3.1416, 6.2832, st)
+        }
+        "hide" => {
+            g.quad_bezier(ui.canvas.Pt.new(4.0, 14.0), ui.canvas.Pt.new(14.0, 3.0), ui.canvas.Pt.new(24.0, 14.0), st)
+            g.quad_bezier(ui.canvas.Pt.new(4.0, 14.0), ui.canvas.Pt.new(14.0, 25.0), ui.canvas.Pt.new(24.0, 14.0), st)
+            rings = [[14.0, 14.0, 2.8]]
+            if on { lines = [[6.0, 22.0, 22.0, 6.0]] }
+        }
+        "undo" => {
+            lines = [[6.0, 11.0, 17.0, 11.0], [6.0, 11.0, 10.0, 7.0], [6.0, 11.0, 10.0, 15.0], [17.0, 20.0, 10.0, 20.0]]
+            g.arc(ui.canvas.Pt.new(17.0, 15.5), 4.5, -1.5708, 1.5708, st)
+        }
+        "redo" => {
+            lines = [[22.0, 11.0, 11.0, 11.0], [22.0, 11.0, 18.0, 7.0], [22.0, 11.0, 18.0, 15.0], [11.0, 20.0, 18.0, 20.0]]
+            g.arc(ui.canvas.Pt.new(11.0, 15.5), 4.5, 1.5708, 4.7124, st)
+        }
+        "drop" => lines = [[6.0, 8.5, 22.0, 8.5], [11.5, 8.5, 11.5, 5.5], [11.5, 5.5, 16.5, 5.5], [16.5, 5.5, 16.5, 8.5], [8.0, 8.5, 9.0, 22.5], [9.0, 22.5, 19.0, 22.5], [19.0, 22.5, 20.0, 8.5], [12.0, 12.0, 12.3, 19.0], [16.0, 12.0, 15.7, 19.0]]
+        _ => {}
+    }
+    for l in lines { g.line(ui.canvas.Pt.new(l[0], l[1]), ui.canvas.Pt.new(l[2], l[3]), st) }
+    for r in rings { g.arc(ui.canvas.Pt.new(r[0], r[1]), r[2], 0.0, 6.2832, st) }
+}
+
+fn pt(p: (f64, f64)) -> ui.canvas.Pt { ui.canvas.Pt.new(p.0.to_f32(), p.1.to_f32()) }
+
+/// Whether the window is too low for the whole bar, which then scrolls.
+fn low(s: State) -> bool { s.h < TOOLS_FROM }
+
+fn draw_tools(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
+    let box = ui.Box { w: .Fixed { pt: TOOLS.to_f32() }, h: .Fill, gap: 0.0, pad: ui.Insets.xy(3.0, 6.0), style: bar }
+    if low(s) { v.scroll("tools", box) { mut v => draw_buttons(s, mut v) } }
+    else { v.col("tools", box) { mut v => draw_buttons(s, mut v) } }
+}
+
+fn draw_buttons(s: State, mut v: ui.View<Msg>) {
+    let off = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let on = v.style(ui.Style { bg: .Some(DRAWN), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let line = v.style(ui.Style { bg: .Some(LINE) })
+    let wide = TOOLS.to_f32() - 8.0
+    for row in 0..tool_rows() {
+        for g in GROUPS {
+            if g != row { continue }
+            v.col("divide $row", ui.Box { w: .Fill, h: .Fixed { pt: DIVIDE.to_f32() }, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
+                v.col("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line }) { mut _v => }
+            }
+        }
+        v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: ROW.to_f32() }, gap: 2.0 }) { mut v =>
+            for i in row * 2..std.num.min<u64>(row * 2 + 2, BUTTONS.len) {
+                let key = BUTTONS[i].0
+                // The bar of favourites needs one to show.
+                if key == "stars" && s.shelf.stars.is_empty() { continue }
+                let lit = tool_on(s, key)
+                let ink = if lit { WHITE } else if !tool_ready(s, key) { HOVER } else if key == "drop" { charts.chart.DOWN } else { DIM }
+                v.stack(key, ui.Box { w: .Fixed { pt: ICON.to_f32() }, h: .Fixed { pt: ICON.to_f32() }, style: if lit { on } else { off } }) { mut v =>
+                    v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon(icon_of(s, key), lit, ink, mut g) }
+                    // More of its kind is behind the small arrow at its side.
+                    if fly_of(key) is .Some(fly) {
+                        v.row("arrow", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            v.spacer("icon", .Fixed { pt: ICON.to_f32() - 9.0 }, .Fill)
+                            v.stack("more", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fill }) { mut v =>
+                                v.canvas_static("tip", ui.Size { w: 9.0, h: ICON.to_f32() }) { mut g =>
+                                    let st = ui.canvas.StrokeStyle { width: 1.3, ink }
+                                    g.line(ui.canvas.Pt.new(3.5, 19.0), ui.canvas.Pt.new(6.5, 22.0), st)
+                                    g.line(ui.canvas.Pt.new(6.5, 22.0), ui.canvas.Pt.new(3.5, 25.0), st)
+                                }
+                            }
+                            v.on_click(.Open(fly))
+                            v.describe_click_label("More")
+                        }
+                    }
+                }
+                v.on_click(tool_msg(s, key))
+                v.describe_click_label(tip_of(s, i))
+            }
+        }
+    }
+    if low(s) { v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 }) } else { v.spacer("gap", .Fixed { pt: 1.0 }, .Fill) }
+    if s.beside.len() > 0 || s.roomy() { v.button_box("split", "Split", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.beside.len() > 0 { on } else { off }, .Split) }
+    v.spacer("gap 2", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
+    if s.beside.len() > 0 { v.button_box("link", "Link", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.habits.linked { on } else { off }, .ToggleLink) }
+    v.button_box("look", "Chart", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.fly == .Look { on } else { off }, .Open(.Look))
+    v.button_box("log", "Log", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.log { on } else { off }, .ToggleLog)
+    if !s.replay.on { v.button_box("replay", "Replay", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.replay.picking { on } else { off }, .PickReplay) }
+}
+
+/// The styles of what floats beside the bar.
+struct Flying { panel: ui.StyleId, item: ui.StyleId, on: ui.StyleId, title: ui.StyleId, text: ui.StyleId }
+
+fn flying(mut v: ui.View<Msg>) -> Flying {
+    Flying {
+        panel: v.style(ui.Style { bg: .Some(PANEL), radius: 6.0, border_w: 1.0, border: .Some(LINE) })
+        item: v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        on: v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), bg: .Some(DRAWN), radius: 5.0, color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        title: v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+        text: v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    }
+}
+
+/// The button that what is open belongs to.
+fn owner(fly: Fly) -> str {
+    match fly {
+        .Magnet => "magnet"
+        .Bin => "drop"
+        .Hide => "hide"
+        .Sync => "sync"
+        .Group(i) => charts.chart.GROUPS[i].0.clone()
+        _ => "cursor"
+    }
+}
+
+/// How high the lines of a menu are together.
+fn fly_tall(s: State) -> f64 {
+    match s.fly {
+        .Cursors => 6.0 * LINE_H
+        .Group(i) => {
+            if i == ICONS_MENU { return LINE_H + 6.0 + PICK * (if s.icon_tab == 0 { MARKS.len / 8 } else if s.icon_tab == 1 { EMOJIS.len / 8 } else { charts.chart.STICKERS.len / 2 }).to_f64() }
+            let tall: f64 = 0.0
+            for k in charts.chart.KINDS { if k.offered() && charts.chart.SECTIONS[k.section].0 == i { tall += LINE_H } }
+            for x in charts.chart.SECTIONS { if x.0 == i { tall += TITLE_H } }
+            tall
+        }
+        .Bin => {
+            let (some, more) = (!s.habits.locked && !s.showing().is_empty(), s.indicators() > 0)
+            if some && more { 3.0 * LINE_H } else { LINE_H }
+        }
+        .Magnet | .Sync | .Look => 3.0 * LINE_H
+        _ => 4.0 * LINE_H
+    }
+}
+
+/// A menu beside the bar, or what the button under the mouse is for.
+fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
+    let look = flying(mut v)
+    if s.fly != .Shut {
+        // As high as it needs, next to its button if that leaves it in the window.
+        let room = s.h - HEADER.to_f64() - 12.0
+        let tall = std.num.min<f64>(fly_tall(s) + 10.0, room)
+        let low_end = s.h - tall - 8.0
+        // The chart's own button is at the bottom of the bar.
+        let top = if s.fly == .Look { low_end } else { std.num.min<f64>(HEADER.to_f64() + row_top(row_of(owner(s.fly))), low_end) }
+        v.col("fly", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: TOOLS.to_f32() + 6.0, right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>
+            v.scroll("items", ui.Box { w: .Fixed { pt: FLY_W.to_f32() }, h: .Fixed { pt: tall.to_f32() }, gap: 0.0, pad: ui.Insets.xy(5.0, 5.0), style: look.panel }) { mut v => draw_items(s, look, mut v) }
+        }
+        return
+    }
+    for i in 0..BUTTONS.len {
+        // In a scrolled bar a hint would sit next to the wrong button.
+        if low(s) || !v.is_hovered(tool_id(BUTTONS[i].0)) { continue }
+        let top = HEADER.to_f64() + row_top(i / 2)
+        v.col("beside ${BUTTONS[i].0}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: TOOLS.to_f32() + 6.0, right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>
+            v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: look.panel }) { mut v => v.text("text", tip_of(s, i), look.text) }
+        }
+    }
+}
+
+/// One line of a menu.
+fn draw_item(key: str, text: str, on: bool, look: Flying, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() }, align: .Center, style: if on { look.on } else { look.item } }) { mut v => v.text("name", text, look.text) }
+    v.on_click(move msg)
+    v.describe_click_label(text)
+}
+
+/// A line with an icon before its name.
+fn draw_pictured(key: str, icon: str, text: str, on: bool, look: Flying, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() }, gap: 6.0, align: .Center, style: if on { look.on } else { look.item } }) { mut v =>
+        v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon(icon, on, if on { WHITE } else { TEXT }, mut g) }
+        v.text("name", text, look.text)
+    }
+    v.on_click(move msg)
+    v.describe_click_label(text)
+}
+
+fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
+    match s.fly {
+        .Cursors => { for c in CURSORS { draw_pictured(c.1, c.1, c.2, s.habits.cursor == c.0, look, .Point(c.0), mut v) } }
+        .Magnet => {
+            draw_item("weak", "Weak magnet: when near", s.habits.magnet && !s.habits.strong, look, .Pull { strong: false }, mut v)
+            draw_item("strong", "Strong magnet: always", s.habits.magnet && s.habits.strong, look, .Pull { strong: true }, mut v)
+            draw_item("lines", "Snap to indicators", s.habits.lines, look, .ToggleSnapLines, mut v)
+        }
+        .Hide => {
+            draw_item("drawings", "Hide drawings", s.habits.hidden, look, .Hide(.Drawings), mut v)
+            draw_item("indicators", "Hide indicators", s.habits.bare, look, .Hide(.Indicators), mut v)
+            draw_item("orders", "Hide positions and orders", s.habits.calm, look, .Hide(.Orders), mut v)
+            draw_item("everything", "Hide all of them", s.habits.hidden && s.habits.bare && s.habits.calm, look, .Hide(.All), mut v)
+        }
+        .Sync => {
+            let named = !s.shelf.layout.is_empty()
+            draw_item("everywhere", "New drawings show in every layout", s.habits.sync == .Everywhere, look, .Sync(.Everywhere), mut v)
+            draw_item("layout", if named { "Only in the layout ${s.shelf.layout}" } else { "Only in the open layout (save one first)" }, s.habits.sync == .Layout, look, .Sync(.Layout), mut v)
+            draw_item("chart", "Only on the chart they are made on", s.habits.sync == .Chart, look, .Sync(.Chart), mut v)
+        }
+        .Look => {
+            draw_item("candles", "Candles", s.habits.look == .Candles, look, .Look(.Candles), mut v)
+            draw_item("heikin ashi", "Heikin Ashi (averages)", s.habits.look == .HeikinAshi, look, .Look(.HeikinAshi), mut v)
+            draw_item("line", "Line", s.habits.look == .Line, look, .Look(.Line), mut v)
+        }
+        .Bin => {
+            let (n, m) = (s.showing().len(), s.indicators())
+            if n > 0 && !s.habits.locked { draw_item("all", "Remove $n drawing${if n == 1 { "" } else { "s" }}", false, look, .DropDrawings, mut v) }
+            if m > 0 { draw_item("indicators", "Remove $m indicator${if m == 1 { "" } else { "s" }}", false, look, .DropIndicators { drawings: false }, mut v) }
+            if n > 0 && m > 0 && !s.habits.locked { draw_item("both", "Remove both", false, look, .DropIndicators { drawings: true }, mut v) }
+        }
+        .Group(i) => if i == ICONS_MENU { draw_icons(s, look, mut v) } else { draw_kinds(s, i, look, mut v) }
+        .Shut => {}
+    }
+}
+
+/// The tools of one menu, each with a star to make it a favourite.
+fn draw_kinds(s: State, group: u64, look: Flying, mut v: ui.View<Msg>) {
+    let star = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let starred = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(AMBER), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    for x in 0..charts.chart.SECTIONS.len {
+        if charts.chart.SECTIONS[x].0 != group { continue }
+        v.row("section $x", ui.Box { w: .Fill, h: .Fixed { pt: TITLE_H.to_f32() }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("title", charts.chart.SECTIONS[x].1, look.title) }
+        for k in charts.chart.KINDS {
+            if k.section != x || !k.offered() { continue }
+            v.row("line ${k.key}", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() } }) { mut v =>
+                draw_pictured(k.key, "tool ${k.key}", "${k.name}${short_of(k.key)}", s.tool == .Some(k.shape), look, .Tool(k.shape), mut v)
+                v.button_box("star", if s.shelf.stars.contains(k.key) { "★" } else { "☆" }, .Fixed { pt: 26.0 }, .Fixed { pt: LINE_H.to_f32() }, if s.shelf.stars.contains(k.key) { starred } else { star }, .Star(k.key.clone()))
+            }
+        }
+    }
+}
+
+/// The icons, emojis and stickers to put on the chart.
+fn draw_icons(s: State, look: Flying, mut v: ui.View<Msg>) {
+    let tab = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let tab_on = v.style(ui.Style { bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let mark = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(17.0, ui.FACE_REGULAR) })
+    v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() + 6.0 }, gap: 3.0 }) { mut v =>
+        for i in 0u64..3 { v.button_box(["icons", "emojis", "stickers"][i], ["Icons", "Emojis", "Stickers"][i], .Fill, .Fixed { pt: LINE_H.to_f32() }, if s.icon_tab == i { tab_on } else { tab }, .IconTab(i)) }
+    }
+    if s.icon_tab == 2 {
+        for row in 0..charts.chart.STICKERS.len / 2 {
+            v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: PICK.to_f32() }, gap: 4.0 }) { mut v =>
+                for i in row * 2..row * 2 + 2 {
+                    let (text, c) = (charts.chart.STICKERS[i].0, charts.chart.STICKERS[i].1)
+                    let badge = v.style(ui.Style { bg: .Some(ui.Color.srgb(c.0, c.1, c.2, 1.0)), hover_bg: .Some(ui.Color.srgb(c.0, c.1, c.2, 0.8)), radius: 7.0, border_w: 2.0, border: .Some(WHITE), text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+                    v.button_box("sticker $text", text, .Fill, .Fixed { pt: PICK.to_f32() - 4.0 }, badge, .Mark { shape: .Sticker, text: text.clone() })
+                }
+            }
+        }
+        return
+    }
+    let all: Vec<str> = if s.icon_tab == 0 { MARKS.to_vec() } else { EMOJIS.to_vec() }
+    let shape: charts.chart.Shape = if s.icon_tab == 0 { .Mark } else { .Emoji }
+    for row in 0..all.len() / 8 {
+        v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: PICK.to_f32() } }) { mut v =>
+            for i in row * 8..row * 8 + 8 { v.button_box("mark ${all[i]}", all[i], .Fixed { pt: PICK.to_f32() }, .Fixed { pt: PICK.to_f32() }, mark, .Mark { shape, text: all[i].clone() }) }
+        }
+    }
+}
+
+/// The bar of favourite tools, over the bottom of the charts.
+fn draw_stars(s: State, mut v: ui.View<Msg>) {
+    let look = flying(mut v)
+    let off = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
+    let on = v.style(ui.Style { bg: .Some(DRAWN), radius: 6.0 })
+    let wide = s.shelf.stars.len().to_f64() * ROW + 8.0
+    let left = TOOLS + std.num.max<f64>((s.w - s.side() - TOOLS - AXIS_W.to_f64() - wide) / 2.0, 4.0)
+    v.col("stars", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: (s.h - AXIS_H.to_f64() - 46.0).to_f32(), bottom: 0.0 } }) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed { pt: wide.to_f32() }, h: .Fixed { pt: 36.0 }, gap: 2.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: look.panel }) { mut v =>
+            for key in s.shelf.stars {
+                let i = charts.chart.tool(key) ?? continue
+                let lit = s.tool == .Some(charts.chart.KINDS[i].shape)
+                v.stack(key, ui.Box { w: .Fixed { pt: ICON.to_f32() }, h: .Fixed { pt: ICON.to_f32() }, style: if lit { on } else { off } }) { mut v =>
+                    v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon("tool $key", lit, if lit { WHITE } else { TEXT }, mut g) }
+                }
+                v.on_click(.Tool(charts.chart.KINDS[i].shape))
+                v.describe_click_label(charts.chart.KINDS[i].name)
+            }
+        }
+    }
+}
+
+/// What to write for a drawing.
+fn asks_for(shape: charts.chart.Shape) -> str {
+    match shape {
+        .Table => "Rows with ; and cells with ,"
+        .Image => "Where the picture is, like C:\\chart.png"
+        .Post => "Link to a post on X, then Enter"
+        .Idea => "An idea, or a link to one"
+        _ => "Write, then press Enter"
+    }
+}
+
+/// The box to write in, just under the text it is about.
+fn draw_words(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
+    let .Some(e) = s.eye() else { return }
+    let c = s.chart
+    let f = d.frame(c.bars, e)
+    let input = v.style(ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let panel = v.style(ui.Style { bg: .Some(PANEL), radius: 8.0, border_w: 1.0, border: .Some(LINE) })
+    let left = TOOLS + std.num.clamp<f64>(f.0, 4.0, std.num.max<f64>(c.plot_w() - 280.0, 4.0)) + if s.split() && s.on_right { c.w + 1.0 } else { 0.0 }
+    let top = HEADER.to_f64() + std.num.clamp<f64>(f.1 + 24.0, 4.0, std.num.max<f64>(c.plot_h() - 44.0, 4.0)) + if s.split() { STRIP.to_f64() } else { 0.0 }
+    v.col("words", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed { pt: 272.0 }, h: .Hug, pad: ui.Insets.xy(5.0, 5.0), style: panel }) { mut v =>
+            v.field("text", asks_for(d.shape), d.text, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: input }) { move t => .Words(t) }
+            v.on_key(.Enter, ui.Mods {}, .EndWords)
+            v.on_key(.Escape, ui.Mods {}, .EndWords)
+        }
+    }
+}

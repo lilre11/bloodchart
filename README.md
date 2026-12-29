@@ -14,12 +14,12 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 
 ## What it does
 
-- **Charts:** live candles from 1 minute to 1 week, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk, and those of your watchlist are loaded ahead.
+- **Charts:** live candles from 1 minute to 1 month, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk, and those of your watchlist are loaded ahead.
 - **Two charts side by side**, both live, each with its own pair, timeframe and indicators.
-- **Indicators:** SMA, EMA, Bollinger Bands, VWAP, RSI, MACD and ATR, up to 8 at once, each with your own settings.
+- **Indicators:** SMA, EMA, Bollinger Bands, VWAP, RSI, MACD, ATR and a volume profile of the candles on screen, up to 8 at once.
 - **[Your own indicators](#write-an-indicator)**, in small Lua files.
-- **Drawings:** trendlines, horizontal levels and Fibonacci levels. They belong to their pair and show on every timeframe.
-- **A ruler** that measures a move: in price and percent, in candles and in time.
+- **Drawings:** 91 tools: lines, channels and pitchforks, Fibonacci and Gann, chart patterns and Elliott waves, planned trades, forecasts and volume profiles, shapes and brushes, notes, icons, emojis and stickers. With undo, favourites and a magnet that snaps to candle prices. They belong to their pair and show on every timeframe.
+- **A ruler** that measures a move: in price and percent, in candles, in time and in volume.
 - **Layouts:** save a pair, timeframe and set of indicators under a name.
 - **Watchlist and price alerts.** Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks.
 - **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees, short selling, and results such as your win rate and biggest drop.
@@ -33,12 +33,28 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Open another pair | Press `/`, or click the pair's name at the top left. Type, choose with ↑ and ↓, and press Enter. |
 | Zoom, move | Scroll the mouse wheel, drag the chart |
 | Show equal percentages at equal heights | **Log** at the bottom left. Charts with prices of 0 or less stay as they are. |
+| Stretch or squeeze the prices | Drag the prices at the right up or down, or scroll or pinch on them. Double-click them, or click **Auto** under them, to fit the candles again. |
+| Show Heikin Ashi candles or a line | **Chart** at the bottom left. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
 | Go back to the newest candle | Double-click the chart |
 | Add an indicator or change its settings | **Indicators** at the top |
-| Draw | **Trend**, **Level** or **Fib** on the left, then click the chart: once for a level, twice for the others |
-| Change or remove a drawing | Drag it or one of its ends. Click it and press Delete to remove it. |
-| Measure a move | **Ruler** on the left, or hold Shift, then drag across the chart. The next click clears it. |
-| Show two charts | **Split** at the bottom left. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. **Split** again closes the other one. |
+| See at which prices the most was traded | **Vol. profile** in the indicators. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
+| Draw | The buttons on the left hold the tool last used of their kind. The small arrow at their side opens the others. Then click the chart once for every point the tool needs, or drag if it needs two. Drag for the brushes. A path goes on until a double click, Enter or the right mouse button, which gives up any other tool. Alt+T is a trendline, Alt+H a level, Alt+J a horizontal ray, Alt+V a vertical line, Alt+C a cross line, Alt+F Fibonacci levels and Alt+Shift+R a rectangle. Shift keeps a line straight and a rectangle square. |
+| Change a drawing's colour or line width | Click the drawing and choose on the bar under the chart. New drawings from the same tool start the same. **Auto** brings the usual colours back. |
+| See how much to buy or sell | Click a planned trade (the long or short tool) and write your account and the percentage to risk. The chart then shows the size that loses that much at the stop, without fees. |
+| Keep favourite tools at hand | The star beside a tool in its menu puts it on a bar at the bottom of the chart. The star button on the left hides the bar. |
+| Change the cursor | The arrow at the first button: cross, dot, arrow, a red spot for presenting, a trail of sparks, or an eraser that removes the drawings it touches |
+| Write a table, a post or an idea | In a table, `;` ends a row and `,` a cell. A post takes a link to a post on X, an idea a link or your own words. |
+| Undo a change to a drawing | Ctrl+Z, and Ctrl+Y to do it again |
+| Snap to open, high, low and close | The magnet on the left, on by default. Its small arrow chooses the weak one, which snaps when a price is near, or the strong one, which always does, and whether indicators count too. Hold Ctrl to turn the magnet around for a moment. |
+| Keep a tool in hand, or lock the drawings | The buttons under the magnifying glasses |
+| Hide drawings, indicators, or positions and orders | The eye on the left hides the drawings. Its arrow has the others, and all of them. |
+| Choose where new drawings show | The button beside the eye: in every layout, only in the open one, or only on the chart they are made on |
+| Zoom in on a part | The magnifying glass with a plus, then click two corners of the part or drag across it. The one with a minus goes back. A double click, or **Auto** at the bottom right, fits the prices to the candles again. |
+| Go through the watchlist | ↑ and ↓ |
+| Change the timeframe | The buttons, from 1 minute to 1 month (`1M`). 1 to 8 are 1m, 5m, 15m, 30m, 1h, 4h, 1d and 1w. |
+| Change or remove a drawing | Drag it or one of its handles. With Shift it moves in one direction only, and with Ctrl you drag a copy. Click it and press Delete to remove it. The bin on the left removes the picked one, or with none picked offers to remove all drawings, all indicators, or both. |
+| Measure a move | The ruler on the left, or hold Shift, then click two places or drag. The next click clears it. |
+| Show two charts | **Split** at the bottom left. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. **Split** again closes the other one. The crosshair shows the same moment on both, and **Link** makes both show the same pair. |
 | Set an alert | Right-click the chart at a price, or type a price under **Alerts** and press Enter |
 | Replay the past | **Replay** at the bottom left, then click a candle. → shows the next candle, and Space plays and pauses. |
 | Close a menu or put a tool down | Esc |
@@ -83,7 +99,7 @@ Times are UTC: a date, a date and time, or Unix seconds or milliseconds. Prices 
 ## Your data
 
 - **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
-- **Online:** the app only connects to Binance's public addresses, and only to download prices. It has no accounts, keys, ads or tracking.
+- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. It connects to nothing else. It has no accounts, keys, ads or tracking.
 - **One window saves.** A second window on the same file still works, but says "Not saving" and keeps nothing.
 
 ## Build it
@@ -128,8 +144,8 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | Indicators against pandas, on 6,326 real candles | All match to 1 part in a trillion |
 | 30 paper orders over three days of real candles | Every fill, fee and gain matches a separate calculation |
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
-| 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 6.1 ms and 99% under 11.3 ms, on one PC with integrated graphics |
-| Automated tests | 171 pass |
+| 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
+| Automated tests | 244 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

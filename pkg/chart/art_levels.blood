@@ -1,0 +1,222 @@
+/// How the Fibonacci and Gann tools look.
+namespace charts.chart
+
+/// Levels of a trend-based extension, of a channel, and of circles and arcs.
+const PAST: [f64; 10] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618, 2.618, 4.236]
+/// Levels in time: how many times the first stretch.
+const NUMBERS: [f64; 11] = [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 34.0, 55.0, 89.0]
+const TIMES: [f64; 11] = [0.0, 0.382, 0.5, 0.618, 1.0, 1.382, 1.618, 2.0, 2.382, 2.618, 3.0]
+/// How far across and up the lines of a speed resistance fan and a Gann box are.
+const PARTS: [f64; 7] = [0.0, 0.25, 0.382, 0.5, 0.618, 0.75, 1.0]
+/// The slopes of Gann's fan, in prices to times, and their names.
+const SLOPES: [(f64, str); 9] = [(8.0, "8/1"), (4.0, "4/1"), (3.0, "3/1"), (2.0, "2/1"), (1.0, "1/1"), (0.5, "1/2"), (0.33333, "1/3"), (0.25, "1/4"), (0.125, "1/8")]
+
+/// `b` moved so that the box from `a` to it is as high as it is wide.
+fn squared(a: (f64, f64), b: (f64, f64)) -> (f64, f64) { square(a, b) }
+
+fn show_level(l: f64) -> str { if l == l.floor() { show_price(l, 0) } else { show_price(l, 3) } }
+
+fn level_art(mut o: Art, d: Drawing, p: [(f64, f64)], bars: [charts.core.Bar], e: Eye) {
+    let (a, b) = (p[0], p[1])
+    let reach = long(less(b, a))
+    match d.shape {
+        .Fib => {
+            let lines = d.lines(bars, e)
+            for i in 0..LEVELS.len {
+                o.line(lines[i].0, lines[i].1, ink: level_ink(i, 1.0))
+                if i > 0 { o.shade(lines[i - 1].0, lines[i].1, level_ink(i, 0.12)) }
+            }
+            o.line(a, b, ink: SIDE_INK, dashed: true)
+            level_words(mut o, lines[0..LEVELS.len], LEVELS, e)
+        }
+        .FibExtend => {
+            o.path(p, ink: SIDE_INK, dashed: true)
+            if p.len < 3 { return }
+            let wide = std.num.max<f64>((b.0 - a.0).abs(), 60.0)
+            let lines: Vec<((f64, f64), (f64, f64), f64)> = []
+            for l in PAST {
+                let price = d.more[0].price + (d.b.price - d.a.price) * l
+                lines.push(((p[2].0, e.sc.y(price)), (p[2].0 + wide, e.sc.y(price)), price))
+            }
+            for i in 0..PAST.len {
+                o.line(lines[i].0, lines[i].1, ink: level_ink(i, 1.0))
+                if i > 0 { o.shade(lines[i - 1].0, lines[i].1, level_ink(i, 0.12)) }
+            }
+            level_words(mut o, lines, PAST, e)
+        }
+        .FibChannel => {
+            o.line(a, b, .{})
+            if p.len < 3 { return }
+            let down = (0.0f64, p[2].1 - height_at(a, b, p[2].0))
+            for i in 0..PAST.len - 1 {
+                let (x, y) = (plus(a, times(down, PAST[i])), plus(b, times(down, PAST[i])))
+                o.line(x, y, ink: level_ink(i, 1.0))
+                if i > 0 { o.fill([plus(a, times(down, PAST[i - 1])), plus(b, times(down, PAST[i - 1])), y, x], level_ink(i, 0.1)) }
+                o.word(show_level(PAST[i]), std.num.min<f64>(x.0, y.0) - 44.0, (if x.0 <= y.0 { x.1 } else { y.1 }) - 8.0, 40.0, ink: level_ink(i, 1.0), align: .Right)
+            }
+        }
+        .FibZones | .FibTime => {
+            o.path(p, ink: SIDE_INK, dashed: true)
+            if d.shape == .FibTime && p.len < 3 { return }
+            let from = if d.shape == .FibTime { p[2].0 } else { a.0 }
+            for i in 0..NUMBERS.len {
+                let l = if d.shape == .FibTime { TIMES[i] } else { NUMBERS[i] }
+                let x = from + (b.0 - a.0) * l
+                o.line((x, 0.0), (x, e.sc.h), ink: level_ink(i, 1.0))
+                o.word(show_level(l), x + 4.0, e.sc.h - 20.0, 44.0, ink: level_ink(i, 1.0), align: .Left)
+            }
+        }
+        .FibFan => {
+            for i in 0..PARTS.len {
+                let l = PARTS[i]
+                let (side, end) = ((b.0, a.1 + (b.1 - a.1) * l), (a.0 + (b.0 - a.0) * l, b.1))
+                o.line(a, far(side, less(side, a), e), ink: level_ink(i, 1.0))
+                o.line((a.0, side.1), side, ink: SIDE_INK, width: 1.0, dashed: true)
+                o.word(show_level(l), if b.0 >= a.0 { b.0 + 4.0 } else { b.0 - 44.0 }, side.1 - 8.0, 40.0, ink: level_ink(i, 1.0), align: if b.0 >= a.0 { .Left } else { .Right })
+                // The line to the corner itself is the same both ways.
+                if l < 1.0 { o.line(a, far(end, less(end, a), e), ink: level_ink(i, 1.0)) }
+                o.line((end.0, a.1), end, ink: SIDE_INK, width: 1.0, dashed: true)
+                if i > 0 {
+                    let (side_0, end_0) = ((b.0, a.1 + (b.1 - a.1) * PARTS[i - 1]), (a.0 + (b.0 - a.0) * PARTS[i - 1], b.1))
+                    o.tris.push((a, side_0, side, level_ink(i, 0.1)))
+                    o.tris.push((a, end_0, end, level_ink(i, 0.1)))
+                }
+            }
+        }
+        .FibCircles => {
+            o.line(a, b, ink: SIDE_INK, dashed: true)
+            let mid = along(a, b, 0.5)
+            // The circle of level 1 goes through both points.
+            let (x, y) = ((b.0 - a.0).abs() / 1.41421356, (b.1 - a.1).abs() / 1.41421356)
+            for i in 1..PAST.len {
+                let l = PAST[i]
+                o.sweep(mid, (x * l, 0.0), (0.0, y * l), 0.0, 2.0 * std.f64.PI, e.every, ink: level_ink(i, 1.0))
+                o.word(show_level(l), mid.0 - 30.0, mid.1 + y * l - 17.0, 60.0, ink: level_ink(i, 1.0))
+            }
+        }
+        .FibSpiral => {
+            o.line(a, b, ink: SIDE_INK, dashed: true)
+            if reach < 1.0 { return }
+            let start = std.f64.atan2(b.1 - a.1, b.0 - a.0)
+            // It gets wider by the golden ratio with every quarter turn, and stops past the plot.
+            let most = 2.0 * (long((e.w, e.sc.h)) + std.num.max<f64>(a.0.abs(), a.1.abs()))
+            let pace: f64 = 0.4812118 / (std.f64.PI / 2.0)
+            let step = std.f64.PI / 6.0
+            let i: f64 = ((1.0 / reach).ln() / pace / step).ceil()
+            let from = golden(a, start, reach, pace, i * step)
+            while reach * (pace * i * step).exp() < most && i < 60.0 {
+                let to = golden(a, start, reach, pace, (i + 1.0) * step)
+                let half = golden(a, start, reach, pace, (i + 0.5) * step)
+                o.curve(from, less(times(half, 2.0), along(from, to, 0.5)), to, ink: GOLD)
+                from = to
+                i += 1.0
+            }
+        }
+        .FibArcs => {
+            o.line(a, b, ink: SIDE_INK, dashed: true)
+            // Half circles around the first point, on the side of the second one.
+            let turned = if b.1 <= a.1 { -std.f64.PI } else { 0.0 }
+            for i in 1..PAST.len - 1 {
+                let r = reach * PAST[i]
+                o.sweep(a, (r, 0.0), (0.0, r), turned, turned + std.f64.PI, e.every, ink: level_ink(i, 1.0))
+                o.word(show_level(PAST[i]), a.0 - 30.0, if b.1 <= a.1 { a.1 - r - 16.0 } else { a.1 + r }, 60.0, ink: level_ink(i, 1.0))
+            }
+        }
+        .FibWedge => {
+            o.line(a, b, .{})
+            if p.len < 3 { return }
+            let (from, to) = opening(a, b, p[2])
+            o.line(a, round(a, (reach, 0.0), (0.0, reach), to), .{})
+            for i in 1..7u64 {
+                let r = reach * PAST[i]
+                o.sweep(a, (r, 0.0), (0.0, r), from, to, e.every, ink: level_ink(i, 1.0))
+                let at = round(a, (r, 0.0), (0.0, r), to)
+                o.word(show_level(PAST[i]), at.0 + 4.0, at.1 - 4.0, 44.0, ink: level_ink(i, 1.0), align: .Left)
+            }
+            let edge = arc_points(a, (reach, 0.0), (0.0, reach), from, to)
+            fan(mut o, a, edge, SHADE)
+        }
+        .Pitchfan => {
+            o.path(p, .{})
+            if p.len < 3 { return }
+            let mid = along(b, p[2], 0.5)
+            let half = less(p[2], mid)
+            let before = a
+            for k in [-1.0f64, -0.5, 0.0, 0.5, 1.0] {
+                let at = plus(mid, times(half, k))
+                let end = far(at, less(at, a), e)
+                o.line(a, end, ink: if k == 0.0 { DOWN } else if k.abs() == 1.0 { DRAWN } else { UP })
+                if before != a { o.tris.push((a, before, end, SHADE)) }
+                before = end
+            }
+        }
+        .GannBox => {
+            for i in 0..PARTS.len {
+                let at = (a.0 + (b.0 - a.0) * PARTS[i], a.1 + (b.1 - a.1) * PARTS[i])
+                o.line((a.0, at.1), (b.0, at.1), ink: level_ink(i, 1.0))
+                o.line((at.0, a.1), (at.0, b.1), ink: level_ink(i, 1.0))
+                o.word(show_level(PARTS[i]), std.num.min<f64>(a.0, b.0) - 44.0, at.1 - 8.0, 40.0, ink: level_ink(i, 1.0), align: .Right)
+                o.word(show_level(PARTS[i]), at.0 - 20.0, std.num.max<f64>(a.1, b.1) + 2.0, 40.0, ink: level_ink(i, 1.0))
+                if i > 0 { o.shade((a.0, a.1 + (b.1 - a.1) * PARTS[i - 1]), (b.0, at.1), level_ink(i, 0.08)) }
+            }
+        }
+        .GannFixed => gann_square(mut o, a, squared(a, b), e)
+        .GannSquare => gann_square(mut o, a, b, e)
+        _ => {
+            for i in 0..SLOPES.len {
+                let (k, name) = (SLOPES[i].0, SLOPES[i].1)
+                let v = ((b.0 - a.0), (b.1 - a.1) * k)
+                o.line(a, far(a, v, e), ink: if k == 1.0 { DRAWN } else { level_ink(i, 1.0) }, width: if k == 1.0 { 2.0 } else { 1.5 })
+                let at = if k > 1.0 { (a.0 + (b.0 - a.0) / k, b.1) } else { (b.0, a.1 + (b.1 - a.1) * k) }
+                o.word(name, at.0 + 3.0, at.1 - 15.0, 34.0, ink: level_ink(i, 1.0), align: .Left)
+            }
+        }
+    }
+}
+
+/// Where a golden spiral is after turning by `at`.
+fn golden(mid: (f64, f64), start: f64, reach: f64, pace: f64, at: f64) -> (f64, f64) {
+    let r = reach * (pace * at).exp()
+    round(mid, (r, 0.0), (0.0, r), start + at)
+}
+
+/// Shades between `mid` and the points around it.
+fn fan(mut o: Art, mid: (f64, f64), edge: [(f64, f64)], ink: ui.Color) { for i in 1..edge.len { o.tris.push((mid, edge[i - 1], edge[i], ink)) } }
+
+/// The angles from `a` to `b` and to `c`, so that going from the one to the other is less than half a turn.
+fn opening(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> (f64, f64) {
+    let from = std.f64.atan2(b.1 - a.1, b.0 - a.0)
+    let to = std.f64.atan2(c.1 - a.1, c.0 - a.0)
+    if to - from > std.f64.PI { to -= 2.0 * std.f64.PI }
+    if from - to > std.f64.PI { to += 2.0 * std.f64.PI }
+    (from, to)
+}
+
+/// What levels are and their prices, where there is room between them.
+fn level_words(mut o: Art, lines: [((f64, f64), (f64, f64), f64)], levels: [f64], e: Eye) {
+    let before: f64 = -1000.0
+    for i in 0..lines.len {
+        let at = lines[i].0
+        if at.1 < 14.0 || at.1 > e.sc.h || at.0 > e.w - 60.0 || lines[i].1.0 < 0.0 || (at.1 - before).abs() < 14.0 { continue }
+        before = at.1
+        o.word("${show_price(levels[i], 3)}  (${show_price(lines[i].2, e.decimals)})", std.num.max<f64>(at.0, 0.0) + 4.0, at.1 - 16.0, 160.0, ink: level_ink(i, 1.0), align: .Left)
+    }
+}
+
+/// Five by five parts, a fan from the first corner, and arcs around it.
+fn gann_square(mut o: Art, a: (f64, f64), b: (f64, f64), e: Eye) {
+    let (u, v) = ((b.0 - a.0, 0.0f64), (0.0f64, b.1 - a.1))
+    o.shade(a, b, ui.Color.srgb(96, 146, 255, 0.06))
+    for i in 0u64..=5 {
+        let k = i.to_f64() / 5.0
+        let ink = level_ink(i + 1, 0.9)
+        o.line(plus(a, times(v, k)), plus(plus(a, u), times(v, k)), ink: ink, width: 1.0)
+        o.line(plus(a, times(u, k)), plus(plus(a, v), times(u, k)), ink: ink, width: 1.0)
+        o.word("$i", std.num.min<f64>(a.0, b.0) - 24.0, a.1 + v.1 * k - 8.0, 20.0, ink: ink, align: .Right)
+        if i > 0 { o.sweep(a, times(u, k), times(v, k), 0.0, std.f64.PI / 2.0, e.every, ink: ink) }
+    }
+    for i in 0..SLOPES.len {
+        let k = SLOPES[i].0
+        o.line(a, if k >= 1.0 { plus(plus(a, v), times(u, 1.0 / k)) } else { plus(plus(a, u), times(v, k)) }, ink: level_ink(i, 0.8), width: if k == 1.0 { 2.0 } else { 1.0 })
+    }
+}

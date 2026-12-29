@@ -8,7 +8,7 @@ fn hours(from: i64, to: i64) -> Vec<charts.core.Bar> {
 
 /// An empty chart in a window of the usual test size.
 fn blank() -> State {
-    let s = State { chart: Chart { symbol: "BTCUSDT" }, w: 1174.0, h: 600.0 }
+    let s = State { chart: Chart { symbol: "BTCUSDT" }, w: 1174.0, h: 600.0, habits: Habits { magnet: false } }
     s.arrange()
     s
 }
@@ -156,7 +156,7 @@ test "a drawing is made with two clicks, dragged and deleted" {
     let _ = s.on(.Tool(.Line))
     let _ = s.on(.On { right: false, act: .Grab { x: 200.0, y: 100.0, clicks: 1, shift: false } })
     let _ = s.on(.On { right: false, act: .Drop })
-    assert s.drawings.is_empty() && s.first is .Some(_)
+    assert s.drawings.is_empty() && s.placed.len() == 1
     let _ = s.on(.On { right: false, act: .Grab { x: 400.0, y: 200.0, clicks: 2, shift: false } })
     let _ = s.on(.On { right: false, act: .Drop })
     assert s.drawings.len() == 1 && s.tool is .None && s.resave
@@ -844,7 +844,7 @@ test "a setting that can't be read is never written over" {
     let s = shown(0, 300)
     let names: Vec<str> = []
     for x in s.saves() { names.push(x.0.clone()) }
-    assert names == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log"]
+    assert names == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "tools", "shelf"]
     s.cannot_read("layouts")
     s.cannot_read("paper")
     assert s.trouble == "Can't read saved layouts, paper: not saving changes to them"
@@ -854,7 +854,7 @@ test "a setting that can't be read is never written over" {
     assert s.resave && s.layouts.len() == 1
     let left: Vec<str> = []
     for x in s.saves() { left.push(x.0.clone()) }
-    assert left == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "lua", "log"]
+    assert left == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "lua", "log", "tools", "shelf"]
 }
 
 fn press(mut s: State, right: bool, act: Act) { let _ = s.on(.On { right, act }) }
@@ -881,13 +881,23 @@ test "dragging with the measuring tool measures, and the next press clears it" {
     press(mut s, false, .Grab { x: 300.0, y: 100.0, clicks: 1, shift: false })
     assert s.chart.measure is .None && s.held is .Some(_)
     press(mut s, false, .Drop)
-    // A click alone measures nothing and keeps the tool. Escape puts it down.
+    // Two clicks do the same as dragging. Escape in between gives it up.
     let _ = s.on(.Measure)
     press(mut s, false, .Grab { x: 300.0, y: 100.0, clicks: 1, shift: false })
     press(mut s, false, .Drop)
-    assert s.chart.measure is .None && s.measuring
+    assert s.stretching
+    press(mut s, false, .Move { x: 400.0, y: 160.0 })
+    press(mut s, false, .Grab { x: 400.0, y: 160.0, clicks: 1, shift: false })
+    press(mut s, false, .Drop)
+    assert !s.stretching && !s.measuring && s.chart.measure is .Some(_)
+    press(mut s, false, .Move { x: 500.0, y: 160.0 })
+    let kept = s.chart.measure ?? fail std.Malformed { at: 0 }
+    assert (kept.1.ms - kept.0.ms - (100.0 / s.chart.cam.per_bar).round().to_i64() * 3_600_000).abs() <= 3_600_001
+    let _ = s.on(.Measure)
+    press(mut s, false, .Grab { x: 300.0, y: 100.0, clicks: 1, shift: false })
+    press(mut s, false, .Drop)
     let _ = s.on(.Escape)
-    assert !s.measuring
+    assert !s.measuring && !s.stretching && s.chart.measure is .None
 }
 
 /// Two charts: BTCUSDT on 1h at the left, active, and on 1d at the right.
@@ -1015,4 +1025,77 @@ test "a saved chart is loaded ahead again only when it is short, broken or old" 
     let broken = hours(0, 300)
     for b in hours(301, 600) { broken.push(b) }
     assert !ready(broken, step, now)
+}
+
+test "the prices are stretched by dragging, scrolling or pinching on them" {
+    let s = shown(0, 300)
+    let own = s.scale() ?? fail std.Malformed { at: 0 }
+    let (x, mid) = ((s.chart.plot_w() + 10.0).to_f32(), (s.chart.plot_h() / 2.0).to_f32())
+    let (right, wide) = (s.chart.cam.right, s.chart.cam.per_bar)
+    press(mut s, false, .Grab { x, y: mid, clicks: 1, shift: false })
+    press(mut s, false, .Move { x, y: mid + 60.0 })
+    let low = s.scale() ?? fail std.Malformed { at: 0 }
+    assert low.top > own.top && low.bottom < own.bottom && (low.price(mid.to_f64()) - own.price(mid.to_f64())).abs() < 0.001 * own.top
+    press(mut s, false, .Move { x, y: mid })
+    let back = s.scale() ?? fail std.Malformed { at: 0 }
+    assert (back.top - own.top).abs() < 0.001 * own.top
+    press(mut s, false, .Move { x, y: mid - 60.0 })
+    press(mut s, false, .Drop)
+    let high = s.scale() ?? fail std.Malformed { at: 0 }
+    assert high.top < own.top && high.bottom > own.bottom && s.squeezing is .None
+    // The time doesn't change, and moving the mouse after letting go does nothing.
+    press(mut s, false, .Move { x, y: mid + 90.0 })
+    assert (s.scale() ?? own).top == high.top && s.chart.cam.right == right && s.chart.cam.per_bar == wide
+    // The wheel, or a pinch, keeps the price under the mouse.
+    let at = high.price(100.0)
+    press(mut s, false, .Zoom { dy: -100.0, x, y: 100.0 })
+    let rolled = s.scale() ?? fail std.Malformed { at: 0 }
+    assert (rolled.price(100.0) - at).abs() < 0.001 * at && rolled.top - rolled.bottom < high.top - high.bottom && s.chart.cam.per_bar == wide
+    // However long that goes on, the prices stay a sensible size.
+    for _ in 0..200 { press(mut s, false, .Zoom { dy: -500.0, x, y: 100.0 }) }
+    let least = s.scale() ?? fail std.Malformed { at: 0 }
+    assert (least.top - least.bottom) / (own.top - own.bottom) > 0.009
+    for _ in 0..200 { press(mut s, false, .Zoom { dy: 500.0, x, y: 100.0 }) }
+    let most = s.scale() ?? fail std.Malformed { at: 0 }
+    assert (most.top - most.bottom) / (own.top - own.bottom) < 20.1
+    // A double click there goes back.
+    press(mut s, false, .Grab { x, y: mid, clicks: 2, shift: false })
+    assert s.chart.prices is .None && s.chart.cam.right == right
+    // On a log scale too.
+    s.log = true
+    press(mut s, false, .Zoom { dy: 300.0, x, y: 100.0 })
+    let log = s.scale() ?? fail std.Malformed { at: 0 }
+    assert log.log && log.bottom > 0.0 && s.chart.prices is .Some(_)
+}
+
+test "the chart type goes for both charts and is saved" {
+    let s = two()
+    let _ = s.on(.Open(.Look))
+    let _ = s.on(.Look(.HeikinAshi))
+    assert s.fly == .Shut && s.chart.cam.look == .HeikinAshi && s.beside[0].cam.look == .HeikinAshi
+    for x in s.saves() { if x.0 == "tools" { assert (read<Habits>(x.1) ?? Habits {}).look == .HeikinAshi } }
+    // What was saved before there was a choice still reads.
+    assert (read<Habits>("{\"magnet\":false}") ?? Habits {}).look == .Candles
+    let _ = s.on(.Frame(.M5))
+    assert s.chart.cam.look == .HeikinAshi
+    // On a line, the magnet only pulls to what shows: the closing price.
+    let _ = s.on(.Look(.Line))
+    s.habits.magnet = true
+    s.habits.strong = true
+    let (sc, i) = (s.scale() ?? fail std.Malformed { at: 0 }, s.chart.bars.len() - 10)
+    let x = s.chart.cam.x(i.to_f64() + 0.5, s.chart.plot_w())
+    assert s.pulled((x, sc.y(s.chart.bars[i].high))) == .Some(s.chart.bars[i].close)
+}
+
+test "the volume profile is an indicator like the others, but only once" {
+    let s = shown(0, 300)
+    let _ = s.on(.AddIndicator(.Profile))
+    let _ = s.on(.AddIndicator(.Profile))
+    let _ = s.on(.AddIndicator(.Sma))
+    assert s.chart.specs().len() == 2 && s.chart.profiled() == .Some(0) && s.chart.panes() == 0
+    for x in s.saves() { if x.0 == "indicators" { assert read<Vec<charts.indicators.Spec>>(x.1) == .Some(s.chart.specs()) } }
+    s.tick(s.chart.tag, hours(300, 301)[0])
+    assert profile_legend(s.chart, charts.chart.on_screen(s.chart.bars, s.chart.cam, s.chart.plot_w(), s.chart.plot_h())).starts_with("Volume profile   most at ")
+    let _ = s.on(.DropIndicator(0))
+    assert s.chart.profiled() is .None && s.chart.specs().len() == 1
 }

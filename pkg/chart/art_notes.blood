@@ -1,0 +1,185 @@
+/// How words, cards, icons and stickers look.
+namespace charts.chart
+
+/// The stickers, and their colours as (red, green, blue).
+pub const STICKERS: [(str, (u8, u8, u8)); 16] = [
+    ("BUY", (38, 166, 154)), ("SELL", (239, 83, 80)), ("HOLD", (96, 146, 255)), ("WAIT", (150, 155, 170)),
+    ("LONG", (38, 166, 154)), ("SHORT", (239, 83, 80)), ("TARGET", (76, 175, 80)), ("STOP", (200, 60, 60)),
+    ("BREAKOUT", (255, 152, 0)), ("FAKEOUT", (176, 80, 196)), ("SUPPORT", (0, 150, 136)), ("RESISTANCE", (216, 67, 90)),
+    ("BULLISH", (46, 160, 90)), ("BEARISH", (190, 50, 70)), ("TO THE MOON", (110, 90, 230)), ("NEWS", (30, 136, 229)),
+]
+
+/// The name in a link to a TradingView idea, such as "BTCUSD: Time to buy", or the words themselves.
+pub fn idea_title(text: str) -> str {
+    if !text.contains("/chart/") { return text.clone() }
+    let parts: Vec<str> = []
+    for x in std.text.split(text, "/") { if !x.is_empty() { parts.push(x.clone()) } }
+    for i in 0..parts.len() {
+        if parts[i] != "chart" || i + 1 >= parts.len() { continue }
+        // After the pair comes an id, and the title's words with dashes between them.
+        let slug = parts[parts.len() - 1].clone()
+        let words = std.text.split(slug, "-")
+        if words.len() < 2 { return text.clone() }
+        let title = ""
+        for k in 1..words.len() { title.push(if k > 1 { " ${words[k]}" } else { words[k] }) }
+        return if i + 2 < parts.len() { "${parts[i + 1]}: $title" } else { title }
+    }
+    text.clone()
+}
+
+/// The cells of a table: rows are divided by `;` and cells by `,`.
+fn cells(text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for row in std.text.split(text, ";") {
+        let line: Vec<str> = []
+        for x in std.text.split(row, ",") { line.push(x.trim().clone()) }
+        out.push(move line)
+    }
+    out
+}
+
+/// The last part of a path, which is the file's name.
+fn last_part(path: str) -> str {
+    let out = path.clone()
+    for x in std.text.split(path.replace("\\", "/"), "/") { out = x.clone() }
+    out
+}
+
+fn note_art(mut o: Art, d: Drawing, p: [(f64, f64)], e: Eye) {
+    let (a, b) = (p[0], p[1])
+    let words = if d.text.is_empty() { "…" } else { d.text }
+    let price = show_price(d.a.price, e.decimals)
+    match d.shape {
+        .Text => o.word(d.text, a.0 + 4.0, a.1 - 8.0, 900.0, align: .Left)
+        .AnchoredText => o.word(d.text, a.0 + 4.0, a.1 - 8.0, 900.0, align: .Left, ink: GOLD)
+        .Note => {
+            let lines = wrap(words, 34)
+            let size = sheet_size(lines)
+            o.line(a, (a.0, a.1 - 12.0), ink: GOLD)
+            let _ = o.sheet(lines, (a.0 - 14.0, a.1 - 12.0 - size.1), border: GOLD)
+        }
+        .PriceNote => {
+            o.line(a, b, .{})
+            let lines = wrap(d.text, 34)
+            if d.text.is_empty() { lines = [price] } else { lines.push(price) }
+            let size = sheet_size(lines)
+            let _ = o.sheet(lines, (b.0 - size.0 / 2.0, if b.1 <= a.1 { b.1 - size.1 } else { b.1 }), .{})
+        }
+        .Pin => {
+            o.solid = true
+            let mid = (a.0, a.1 - 20.0)
+            o.fill(arc_points(mid, (9.0, 0.0), (0.0, 9.0), 0.0, 2.0 * std.f64.PI - std.f64.PI / 12.0), DOWN)
+            o.tris.push((a, (a.0 - 8.0, a.1 - 16.0), (a.0 + 8.0, a.1 - 16.0), DOWN))
+            o.sweep(mid, (3.0, 0.0), (0.0, 3.0), 0.0, 2.0 * std.f64.PI, 2, ink: PLAIN, width: 2.0)
+            if !d.text.is_empty() {
+                let lines = wrap(d.text, 34)
+                let size = sheet_size(lines)
+                let _ = o.sheet(lines, (a.0 - size.0 / 2.0, a.1 - 36.0 - size.1), border: DOWN)
+            }
+        }
+        .Table => {
+            let rows = cells(if d.text.is_empty() { "Item, Value; …, …" } else { d.text })
+            let wide: Vec<f64> = []
+            for r in rows { for i in 0..r.len() {
+                if i >= wide.len() { wide.push(30.0) }
+                wide[i] = std.num.max<f64>(wide[i], wide_of(r[i], 12.0) + 18.0)
+            } }
+            let full: f64 = 0.0
+            for w in wide { full += w }
+            let tall = rows.len().to_f64() * 21.0
+            o.card(a, (a.0 + full, a.1 + tall), radius: 3.0)
+            let x = a.0
+            for i in 0..wide.len() {
+                for k in 0..rows.len() { if i < rows[k].len() { o.word(rows[k][i], x + 8.0, a.1 + 2.0 + k.to_f64() * 21.0, wide[i] - 6.0, bold: k == 0, align: .Left) } }
+                if i > 0 { o.line((x, a.1), (x, a.1 + tall), ink: DRAWN_SOFT, width: 1.0) }
+                x += wide[i]
+            }
+            for k in 1..rows.len() { o.line((a.0, a.1 + k.to_f64() * 21.0), (a.0 + full, a.1 + k.to_f64() * 21.0), ink: DRAWN_SOFT, width: 1.0) }
+        }
+        .Callout => {
+            let lines = wrap(words, 34)
+            let size = sheet_size(lines)
+            let at = (b.0 - size.0 / 2.0, b.1 - size.1 / 2.0)
+            let way = unit(less(b, a))
+            let side = (-way.1 * 7.0, way.0 * 7.0)
+            o.tris.push((a, plus(b, side), less(b, side), DRAWN))
+            let _ = o.sheet(lines, at, .{})
+        }
+        .Comment => {
+            let lines = wrap(words, 34)
+            let size = sheet_size(lines)
+            // Its lower left corner points at the place.
+            o.solid = true
+            o.tris.push((a, (a.0, a.1 - 14.0), (a.0 + 14.0, a.1 - 6.0), DRAWN))
+            let _ = o.sheet(lines, (a.0, a.1 - size.1 - 5.0), fill: DEEP, radius: 11.0)
+        }
+        .PriceLabel => {
+            let size = sheet_size([price.clone()])
+            o.solid = true
+            o.tris.push((a, (a.0 + 6.0, a.1 - 12.0), (a.0 + 16.0, a.1 - 12.0), DRAWN))
+            let _ = o.sheet([price], (a.0 + 2.0, a.1 - 10.0 - size.1), fill: DEEP)
+        }
+        .Signpost => {
+            let lines = wrap(words, 30)
+            let size = sheet_size(lines)
+            o.line(a, (a.0, a.1 - 44.0), ink: GOLD, width: 2.0)
+            let _ = o.sheet(lines, (a.0 - size.0 / 2.0, a.1 - 44.0 - size.1), border: GOLD, radius: 3.0)
+        }
+        .Flag => {
+            o.solid = true
+            o.line(a, (a.0, a.1 - 30.0), ink: PLAIN, width: 2.0)
+            o.tris.push(((a.0, a.1 - 30.0), (a.0 + 22.0, a.1 - 23.5), (a.0, a.1 - 17.0), DOWN))
+        }
+        .Image => {
+            // The picture itself is painted by the window, over this frame.
+            o.card(a, b, border: DRAWN_SOFT, radius: 2.0)
+            o.word(if d.text.is_empty() { "Image" } else { last_part(d.text) }, std.num.min<f64>(a.0, b.0), (a.1 + b.1) / 2.0 - 8.0, (b.0 - a.0).abs(), ink: FAINT)
+        }
+        .Post => {
+            let (who, said) = split_note(if d.text.is_empty() { "" } else { d.note })
+            let lines = wrap(if d.text.is_empty() { "Paste the post's link" } else if d.note.is_empty() { "Loading the post…" } else { said }, 42)
+            info_card(mut o, a, if who.is_empty() { "X post" } else { who }, lines, PLAIN)
+            // The X of the site's sign, drawn as two lines.
+            o.line((a.0 + 11.0, a.1 + 9.0), (a.0 + 20.0, a.1 + 19.0), ink: PLAIN, width: 2.0)
+            o.line((a.0 + 20.0, a.1 + 9.0), (a.0 + 11.0, a.1 + 19.0), ink: PLAIN, width: 1.0)
+        }
+        _ => {
+            info_card(mut o, a, "Idea", wrap(if d.text.is_empty() { "Write it, or paste a link to one" } else { idea_title(d.text) }, 42), GOLD)
+            o.sweep((a.0 + 15.5, a.1 + 12.0), (4.5, 0.0), (0.0, 4.5), 0.0, 2.0 * std.f64.PI, 2, ink: GOLD)
+            o.line((a.0 + 13.0, a.1 + 19.5), (a.0 + 18.0, a.1 + 19.5), ink: GOLD)
+        }
+    }
+}
+
+/// The first line of a note, which says whose it is, and the rest.
+fn split_note(note: str) -> (str, str) {
+    let lines = std.text.split(note, "\n")
+    let rest = ""
+    for i in 1..lines.len() { rest.push(if i > 1 { " ${lines[i]}" } else { lines[i] }) }
+    (lines[0].clone(), rest)
+}
+
+/// A card with a title next to a small sign, and lines under it.
+fn info_card(mut o: Art, at: (f64, f64), title: str, lines: [str], ink: ui.Color) {
+    let wide = wide_of(title, 12.0) + 24.0
+    for l in lines { wide = std.num.max<f64>(wide, wide_of(l, 12.0)) }
+    o.card(at, plus(at, (wide + 24.0, lines.len.to_f64() * 17.0 + 36.0)), border: DRAWN_SOFT, radius: 8.0)
+    o.word(title, at.0 + 28.0, at.1 + 6.0, wide, bold: true, align: .Left, ink: ink)
+    for i in 0..lines.len { o.word(lines[i], at.0 + 10.0, at.1 + 28.0 + i.to_f64() * 17.0, wide + 14.0, align: .Left, ink: TEXT_INK) }
+}
+
+fn icon_art(mut o: Art, d: Drawing, bars: [charts.core.Bar], e: Eye) {
+    let f = d.frame(bars, e)
+    if d.shape == .Mark {
+        let ink = if d.text == "▲" || d.text == "✓" { UP } else if d.text == "▼" || d.text == "✗" { DOWN } else { GOLD }
+        o.word(d.text, f.0 - 4.0, f.1, 30.0, ink: ink, size: 17.0)
+    } else if d.shape == .Emoji { o.word(d.text, f.0 - 6.0, f.1, 42.0, size: 22.0) }
+    else {
+        let c: (u8, u8, u8) = (96, 146, 255)
+        for x in STICKERS { if x.0 == d.text { c = x.1 } }
+        // A white edge around the colour, as if it were cut out.
+        o.card((f.0, f.1), (f.0 + f.2, f.1 + f.3), fill: PLAIN, border: NONE, radius: 9.0)
+        o.card((f.0 + 3.0, f.1 + 3.0), (f.0 + f.2 - 3.0, f.1 + f.3 - 3.0), fill: ui.Color.srgb(c.0, c.1, c.2, 1.0), border: NONE, radius: 7.0)
+        o.word(d.text, f.0, f.1 + 6.0, f.2, size: 15.0, bold: true)
+    }
+}

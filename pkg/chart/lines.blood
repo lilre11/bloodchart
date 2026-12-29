@@ -2,10 +2,12 @@
 namespace charts.chart
 
 /// Most strokes for indicator lines. Blood's Windows renderer draws 4,096 a frame and silently drops
-/// the rest; this leaves room for drawings.
-pub const MOST_STROKES: u64 = 3200
+/// the rest; this leaves room for drawings, the toolbar's icons and the balance curve.
+pub const MOST_STROKES: u64 = 2600
+/// Most strokes for drawings.
+pub const MOST_DRAWN: u64 = 850
 
-/// A straight stroke. It shows only between the heights `top` and `bottom`.
+/// A stroke, straight or bent towards `bend`. It shows only between the heights `top` and `bottom`.
 @derive(Copy)
 pub struct Stroke {
     pub x0: f64
@@ -16,6 +18,8 @@ pub struct Stroke {
     pub width: f64 = 1.5
     pub top: f64
     pub bottom: f64
+    pub dashed: bool = false
+    pub bend: Option<(f64, f64)> = .None
 }
 
 /// Where a value shows in a pane that starts at `top`.
@@ -28,21 +32,31 @@ pub struct Trace { pub runs: Vec<Vec<(f64, f64)>>, pub ink: ui.Color, pub top: f
 /// Follows value `k` of each bar through the visible part of the plot, breaking where it is NaN. It
 /// takes at most one point per point of width.
 pub fn trace(at: [[f64; 3]], k: u64, cam: Camera, pane: Pane, w: f64, ink: ui.Color) -> Trace {
+    follow(at.len, { i => at[i][k] }, cam, pane, w, ink)
+}
+
+/// The line through the closing prices.
+pub fn closes(bars: [charts.core.Bar], cam: Camera, pane: Pane, w: f64, ink: ui.Color) -> Trace {
+    follow(bars.len, { i => bars[i].close }, cam, pane, w, ink)
+}
+
+/// Follows the `value` of each of `n` bars.
+fn follow(n: u64, value: |u64| -> f64, cam: Camera, pane: Pane, w: f64, ink: ui.Color) -> Trace {
     let out = Trace { runs: [], ink, top: pane.top, bottom: pane.top + pane.scale.h }
-    let (lo, hi) = cam.span(w, at.len)
+    let (lo, hi) = cam.span(w, n)
     if lo >= hi { return out }
     let step: u64 = if cam.per_bar >= 1.0 { 1 } else { (1.0 / cam.per_bar).ceil().to_u64() }
     // One step further on both sides, so the line runs off the edges.
     let i = lo - lo % step
     i = if i >= step { i - step } else { 0 }
-    let end = std.num.min<u64>(hi + step, at.len)
+    let end = std.num.min<u64>(hi + step, n)
     let run: Vec<(f64, f64)> = []
     while i < end {
-        let j = std.num.min<u64>(i + step, at.len) - 1
-        let value = at[j][k]
-        if value.is_nan() {
+        let j = std.num.min<u64>(i + step, n) - 1
+        let at = value(j)
+        if at.is_nan() {
             if !run.is_empty() { out.runs.push(std.mem.replace(mut run, [])) }
-        } else { run.push((cam.x(j.to_f64() + 0.5, w), pane.top + pane.scale.y(value))) }
+        } else { run.push((cam.x(j.to_f64() + 0.5, w), pane.top + pane.scale.y(at))) }
         i += step
     }
     if !run.is_empty() { out.runs.push(run) }

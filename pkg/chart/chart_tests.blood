@@ -231,17 +231,18 @@ test "the mouse finds ends, lines and nothing" {
     let data = bars(100, 0, 60_000)
     let cam = Camera { right: 100.0, per_bar: 10.0 }
     let sc = Scale { top: 100.0, bottom: 0.0, h: 100.0 }
+    let eye = Eye { step_ms: 60_000, cam, sc, w: 1000.0 }
     let d = Drawing { id: 1, symbol: "X", shape: .Line, a: Point { ms: when(data, 60_000, 10.0), price: 80.0 }, b: Point { ms: when(data, 60_000, 50.0), price: 40.0 } }
-    assert d.hit((100.0, 20.0), data, 60_000, cam, sc, 1000.0) == .Some(.A)
-    assert d.hit((501.0, 58.0), data, 60_000, cam, sc, 1000.0) == .Some(.B)
-    assert d.hit((300.0, 42.0), data, 60_000, cam, sc, 1000.0) == .Some(.Whole)
-    assert d.hit((300.0, 60.0), data, 60_000, cam, sc, 1000.0) is .None
+    assert d.hit((100.0, 20.0), data, eye) == .Some(.A)
+    assert d.hit((501.0, 58.0), data, eye) == .Some(.B)
+    assert d.hit((300.0, 42.0), data, eye) == .Some(.Whole)
+    assert d.hit((300.0, 60.0), data, eye) is .None
     d.shape = .Level
-    assert d.hit((900.0, 23.0), data, 60_000, cam, sc, 1000.0) == .Some(.Whole)
+    assert d.hit((900.0, 23.0), data, eye) == .Some(.Whole)
     d.shape = .Fib
     // Half way between 80 and 40.
-    assert d.lines(data, 60_000, cam, sc, 1000.0)[3].2 == 60.0
-    assert d.hit((300.0, 40.0), data, 60_000, cam, sc, 1000.0) == .Some(.Whole)
+    assert d.lines(data, eye)[3].2 == 60.0
+    assert d.hit((300.0, 40.0), data, eye) == .Some(.Whole)
 }
 
 /// The middle of an hour.
@@ -250,11 +251,11 @@ fn mid(h: i64) -> i64 { h * 3_600_000 + 1_800_000 }
 test "measuring counts candles, not the time in a gap" {
     let bars: Vec<charts.core.Bar> = []
     // Hourly candles with five hours missing after the third.
-    for h in [0i64, 1, 2, 8, 9] { bars.push(charts.core.Bar { open_ms: h * 3_600_000, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 0.0 }) }
+    for h in [0i64, 1, 2, 8, 9] { bars.push(charts.core.Bar { open_ms: h * 3_600_000, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 2.0 }) }
     let up = measure(bars, 3_600_000, Point { ms: mid(1), price: 200.0 }, Point { ms: mid(8), price: 250.0 })
-    assert up == Measured { price: 50.0, percent: 25.0, candles: 2, ms: 7 * 3_600_000 }
+    assert up == Measured { price: 50.0, percent: 25.0, candles: 2, ms: 7 * 3_600_000, volume: 6.0 }
     let back = measure(bars, 3_600_000, Point { ms: mid(9), price: 200.0 }, Point { ms: mid(8), price: 150.0 })
-    assert back.candles == -1 && back.percent == -25.0 && back.ms == -3_600_000
+    assert back.candles == -1 && back.percent == -25.0 && back.ms == -3_600_000 && back.volume == 4.0
     // Past the last candle it goes on at the same pace.
     assert measure(bars, 3_600_000, Point { ms: mid(9), price: 1.0 }, Point { ms: mid(12), price: 1.0 }).candles == 3
 }
@@ -266,4 +267,156 @@ test "a length of time shows its two largest units" {
     assert show_span((3 * 1440 + 4 * 60 + 5) * minute) == "3d 4h"
     // Nothing between days and minutes: "1d 5m" would look exact when it isn't needed.
     assert show_span((1440 + 5) * minute) == "1d" && show_span(-90 * minute) == "-1h 30m"
+}
+
+test "a height snaps to the nearest price within reach" {
+    let sc = Scale { top: 100.0, bottom: 0.0, h: 100.0 }
+    let prices: [f64; 5] = [90.0, 10.0, 50.0, 60.0, std.f64.NAN]
+    assert snap(prices, 13.0, sc, 12.0) == .Some(90.0)
+    assert snap(prices, 46.0, sc, 12.0) == .Some(50.0) && snap(prices, 44.0, sc, 12.0) == .Some(60.0)
+    assert snap(prices, 25.0, sc, 12.0) is .None && snap(prices, 25.0, sc, 1000.0) == .Some(90.0)
+    assert snap([], 25.0, sc, 1000.0) is .None
+}
+
+test "with Shift a line runs level, upright or at 45 degrees" {
+    let a: (f64, f64) = (100.0, 100.0)
+    assert straight(a, (200.0, 110.0)) == (200.0, 100.0) && straight(a, (110.0, 10.0)) == (100.0, 10.0)
+    assert straight(a, (200.0, 30.0)) == (200.0, 0.0) && straight(a, (40.0, 150.0)) == (40.0, 160.0)
+    assert square(a, (130.0, 101.0)) == (130.0, 130.0)
+}
+
+test "a thinned path keeps its ends and corners" {
+    let path: Vec<(f64, f64)> = []
+    for i in 0u64..50 { path.push((i.to_f64(), 0.0)) }
+    for i in 0u64..50 { path.push((49.0, i.to_f64() + 1.0)) }
+    assert thin(path, 0.5) == [0, 49, 99]
+    assert thin([(1.0, 1.0)], 0.5) == [0] && thin([], 0.5).is_empty()
+}
+
+/// A point in the minute at a bar position, of bars that start at 0.
+fn at(bar: f64, price: f64) -> Point { Point { ms: (bar * 60_000.0).to_i64(), price } }
+fn p(ms: i64, price: f64) -> Point { Point { ms, price } }
+
+test "every shape is found where it shows" {
+    let data = bars(100, 0, 60_000)
+    let cam = Camera { right: 100.0, per_bar: 10.0 }
+    let sc = Scale { top: 100.0, bottom: 0.0, h: 100.0 }
+    let eye = Eye { step_ms: 60_000, cam, sc, w: 1000.0 }
+    let d = Drawing { id: 1, symbol: "X", shape: .Zone, a: at(10.0, 80.0), b: at(50.0, 40.0) }
+    assert d.hit((300.0, 20.0), data, eye) == .Some(.More(4)) && d.hit((400.0, 20.0), data, eye) == .Some(.Whole)
+    assert d.hit((300.0, 45.0), data, eye) is .None
+    assert d.covers((300.0, 45.0), data, eye) && !d.covers((300.0, 70.0), data, eye)
+    assert d.hit((500.0, 60.0), data, eye) == .Some(.B) && d.hit((500.0, 20.0), data, eye) == .Some(.More(1))
+    d.shape = .Pattern
+    d.more = [at(60.0, 70.0), at(70.0, 50.0), at(80.0, 90.0)]
+    assert d.hit((800.0, 10.0), data, eye) == .Some(.More(2)) && d.lines(data, eye).len() == 4
+    let r = d.ratios()
+    assert r.len() == 4 && near(r[0].2, 0.75) && near(r[1].2, 20.0 / 30.0) && near(r[2].2, 2.0) && near(r[3].2, 1.25)
+    d.shape = .Brush
+    assert d.hit((800.0, 10.0), data, eye) == .Some(.Whole) && d.ends(data, eye).len() == 2
+    d.shape = .Text
+    d.text = "Here"
+    assert d.hit((110.0, 20.0), data, eye) == .Some(.Whole) && d.hit((300.0, 20.0), data, eye) is .None
+    assert d.lines(data, eye).is_empty()
+}
+
+test "a planned trade keeps its entry between stop and target" {
+    let d = Drawing { id: 1, symbol: "X", shape: .Long, a: p(10, 100.0), b: p(20, 120.0), more: [p(10, 90.0)] }
+    assert near(d.reward() ?? 0.0, 2.0)
+    d.a = p(30, 130.0)
+    d.tidy(.A)
+    assert d.a == p(20, 120.0) && d.more[0].ms == 20
+    d.a = p(10, 100.0)
+    d.b = p(5, 95.0)
+    d.tidy(.B)
+    assert d.b == p(10, 100.0)
+    d.more[0].price = 101.0
+    d.tidy(.More(0))
+    assert d.more[0] == p(10, 100.0) && d.reward() is .None
+    d = Drawing { id: 1, symbol: "X", shape: .Short, a: p(10, 100.0), b: p(20, 120.0), more: [p(10, 110.0)] }
+    d.tidy(.B)
+    assert d.b.price == 100.0
+}
+
+test "drawings saved before there were more shapes still open" {
+    let old = std.json.decode<Drawing>("{\"id\":3,\"symbol\":\"X\",\"shape\":\"Fib\",\"a\":{\"ms\":1,\"price\":2.0},\"b\":{\"ms\":3,\"price\":4.0}}")?
+    assert old.shape == .Fib && old.more.is_empty() && old.text.is_empty()
+}
+
+test "a rectangle's corners and sides move only what they are about" {
+    let d = Drawing { id: 1, symbol: "X", shape: .Zone, a: p(10, 80.0), b: p(50, 40.0) }
+    d.reshape(.More(1), p(60, 90.0))
+    assert d.a == p(10, 90.0) && d.b == p(60, 40.0)
+    d.reshape(.More(0), p(5, 30.0))
+    assert d.a == p(5, 90.0) && d.b == p(60, 30.0)
+    d.reshape(.More(2), p(1, 55.0))
+    d.reshape(.More(5), p(33, 20.0))
+    assert d.a == p(1, 90.0) && d.b == p(60, 20.0)
+}
+
+test "a planned trade's target, stop and end move one at a time" {
+    let d = Drawing { id: 1, symbol: "X", shape: .Long, a: p(10, 100.0), b: p(20, 120.0), more: [p(10, 90.0)] }
+    d.reshape(.B, p(15, 130.0))
+    assert d.b == p(20, 130.0)
+    d.reshape(.More(0), p(15, 95.0))
+    assert d.more[0] == p(10, 95.0)
+    d.reshape(.More(1), p(40, 1.0))
+    assert d.b == p(40, 130.0) && d.a == p(10, 100.0) && d.more[0] == p(10, 95.0)
+}
+
+test "3-minute and monthly candles get fitting labels" {
+    let ticks = time_ticks(bars(200, 1_764_547_200_000, 180_000), Camera { right: 200.0, per_bar: 30.0 }, 900.0, 180_000, [], 84.0)
+    assert ticks.len() > 3
+    for t in ticks { assert t.1.ends_with("00") || t.1.ends_with("15") || t.1.ends_with("30") || t.1.ends_with("45") }
+    let months: Vec<charts.core.Bar> = []
+    let at: i64 = 1_704_067_200_000
+    for b in bars(24, 0, 1) {
+        months.push(charts.core.Bar { open_ms: at, ..b })
+        at = charts.core.next_open(at, charts.core.MONTH_MS)
+    }
+    let named = time_ticks(months, Camera { right: 24.0, per_bar: 80.0 }, 1920.0, charts.core.MONTH_MS, [], 84.0)
+    let text: Vec<str> = []
+    for t in named { text.push(t.1.clone()) }
+    assert text.contains("2025") && text.contains("Apr") && named.len() > 6
+    // A place on a candle stays on it, also in February, and goes on past the newest one.
+    for i in 0u64..30 { for part in [0.0f64, 0.5, 0.97] {
+        let p = place(months, charts.core.MONTH_MS, when(months, charts.core.MONTH_MS, i.to_f64() + part))
+        assert p.floor() == i.to_f64() && (p - i.to_f64() - part).abs() < 0.08
+    } }
+}
+
+test "Heikin Ashi candles are averages, the same from wherever they are worked out" {
+    let data = [
+        charts.core.Bar { open_ms: 0, open: 10.0, high: 14.0, low: 8.0, close: 12.0, volume: 5.0 },
+        charts.core.Bar { open_ms: 60_000, open: 12.0, high: 13.0, low: 11.5, close: 12.5, volume: 7.0 },
+    ]
+    let two = heikin_ashi(data, 0, 2)
+    assert two[0].open == 11.0 && two[0].close == 11.0 && two[0].high == 14.0 && two[0].low == 8.0
+    // It opens in the middle of the one before, below every price of its own.
+    assert two[1].open == 11.0 && two[1].close == 12.25 && two[1].high == 13.0 && two[1].low == 11.0
+    assert two[1].open_ms == 60_000 && two[1].volume == 7.0 && as_shown(data, 1, .HeikinAshi) == two[1] && as_shown(data, 1, .Line) == data[1]
+    let many = bars(500, 0, 60_000)
+    let all = heikin_ashi(many, 0, 500)
+    for i in [0u64, 63, 64, 65, 300, 499] {
+        let one = as_shown(many, i, .HeikinAshi)
+        assert (one.open - all[i].open).abs() < 1e-9 * all[i].open.abs() && one.close == all[i].close
+    }
+}
+
+test "the scale fits Heikin Ashi candles, and a line has no candles" {
+    // The price falls so fast that averages lag above the real prices.
+    let data: Vec<charts.core.Bar> = []
+    for i in 0..10 {
+        let at = if i < 5 { 1000.0 } else { 10.0 }
+        data.push(charts.core.Bar { open_ms: i.to_i64() * 60_000, open: at, high: at + 1.0, low: at - 1.0, close: at, volume: 1.0 })
+    }
+    let cam = Camera { right: 10.0, per_bar: 20.0, look: .HeikinAshi }
+    let sc = fit(data, cam, 80.0, 100.0, false) ?? fail std.Malformed { at: 0 }
+    for b in heikin_ashi(data, 6, 10) { assert b.high < sc.top && b.low > sc.bottom }
+    let out: Vec<ui.PaintRect> = []
+    candles(data, Camera { look: .Line, ..cam }, sc, 80.0, 0, MOST_RECTS, mut out)
+    // Only the volume of the four bars.
+    assert out.len() == 4
+    let line = closes(data, Camera { look: .Line, ..cam }, Pane { scale: sc, top: 0.0 }, 80.0, UP)
+    assert line.runs.len() == 1 && line.runs[0][line.runs[0].len() - 1] == (70.0, sc.y(10.0))
 }

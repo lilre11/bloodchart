@@ -13,35 +13,53 @@ pub struct Bar {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Timeframe { M1, M5, M15, M30, H1, H4, D1, W1 }
+pub enum Timeframe { M1, M3, M5, M15, M30, H1, H2, H4, D1, W1, Mo1 }
 
-pub const TIMEFRAMES: [Timeframe; 8] = [.M1, .M5, .M15, .M30, .H1, .H4, .D1, .W1]
+pub const TIMEFRAMES: [Timeframe; 11] = [.M1, .M3, .M5, .M15, .M30, .H1, .H2, .H4, .D1, .W1, .Mo1]
+
+/// How long a month is on average. Its candles open on the 1st, so use `next_open` to go from one to the next.
+pub const MONTH_MS: i64 = 2_629_746_000
+const DAY_MS: i64 = 86_400_000
 
 /// The name shown to people, sent to Binance and stored on disk.
 pub fn Timeframe.code(t: Timeframe) -> str {
     match t {
         .M1 => "1m"
+        .M3 => "3m"
         .M5 => "5m"
         .M15 => "15m"
         .M30 => "30m"
         .H1 => "1h"
+        .H2 => "2h"
         .H4 => "4h"
         .D1 => "1d"
         .W1 => "1w"
+        .Mo1 => "1M"
     }
 }
 
 pub fn Timeframe.ms(t: Timeframe) -> i64 {
     match t {
         .M1 => 60_000
+        .M3 => 180_000
         .M5 => 300_000
         .M15 => 900_000
         .M30 => 1_800_000
         .H1 => 3_600_000
+        .H2 => 7_200_000
         .H4 => 14_400_000
         .D1 => 86_400_000
         .W1 => 604_800_000
+        .Mo1 => MONTH_MS
     }
+}
+
+/// When the candle after the one that opens at `open_ms` opens.
+pub fn next_open(open_ms: i64, step_ms: i64) -> i64 {
+    if step_ms != MONTH_MS { return open_ms + step_ms }
+    // From the 1st, 32 days on is always in the next month.
+    let on = open_ms + 32 * DAY_MS
+    on - (std.time.at_offset(std.time.Timestamp { ns: on * 1_000_000 }, 0).date.day.to_i64() - 1) * DAY_MS
 }
 
 pub fn timeframe(code: str) -> Option<Timeframe> {
@@ -69,13 +87,13 @@ pub fn union(have: [Bar], fresh: [Bar]) -> Vec<Bar> {
 
 /// Whether `later` carries straight on from `earlier`, with no missing candle between them.
 pub fn joins(earlier: [Bar], later: [Bar], step_ms: i64) -> bool {
-    earlier.len > 0 && later.len > 0 && later[0].open_ms <= earlier[earlier.len - 1].open_ms + step_ms
+    earlier.len > 0 && later.len > 0 && later[0].open_ms <= next_open(earlier[earlier.len - 1].open_ms, step_ms)
 }
 
 /// The newest candles that have no gap between them.
 pub fn unbroken_tail(bars: [Bar], step_ms: i64) -> [Bar] from { bars } {
     let from = bars.len
-    while from > 0 && (from == bars.len || bars[from].open_ms - bars[from - 1].open_ms == step_ms) { from -= 1 }
+    while from > 0 && (from == bars.len || bars[from].open_ms == next_open(bars[from - 1].open_ms, step_ms)) { from -= 1 }
     bars[from..bars.len]
 }
 

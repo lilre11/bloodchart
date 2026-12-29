@@ -1,0 +1,170 @@
+/// How brushes, arrows and shapes look.
+namespace charts.chart
+
+/// How wide a highlighter is.
+const WIDE: f64 = 16.0
+
+fn shape_art(mut o: Art, d: Drawing, all: [(f64, f64)], e: Eye) {
+    let (a, b) = (all[0], all[1])
+    let p: Vec<(f64, f64)> = []
+    // A brush stroke with fewer points, when there would be too many lines.
+    for i in 0..all.len { if !d.shape.brushed() || e.every == 1 || i % e.every == 0 || i + 1 == all.len { p.push(all[i]) } }
+    match d.shape {
+        .Brush => o.path(p, .{})
+        .Highlighter => {
+            o.solid = true
+            let keep = thin(p, 1.5)
+            let before: Option<((f64, f64), (f64, f64))> = .None
+            for k in 0..keep.len() {
+                // Across the stroke, and at a bend halfway between the directions before and after it.
+                let here = p[keep[k]]
+                let (from, to) = (p[keep[if k > 0 { k - 1 } else { 0 }]], p[keep[std.num.min<u64>(k + 1, keep.len() - 1)]])
+                let way = unit(plus(if k > 0 { unit(less(here, from)) } else { (0.0, 0.0) }, if k + 1 < keep.len() { unit(less(to, here)) } else { (0.0, 0.0) }))
+                let side = (-way.1 * WIDE / 2.0, way.0 * WIDE / 2.0)
+                let (x, y) = (plus(here, side), less(here, side))
+                if before is .Some((u, w)) { o.fill([u, x, y, w], MARKED) }
+                before = .Some((x, y))
+            }
+        }
+        .ArrowMarker => {
+            o.solid = true
+            let reach = long(less(b, a))
+            if reach < 1.0 { return }
+            let way = unit(less(b, a))
+            let side = (-way.1, way.0)
+            let head = std.num.min<f64>(reach * 0.5, 34.0)
+            let neck = less(b, times(way, head))
+            let (l, r) = (plus(neck, times(side, head * 0.28)), less(neck, times(side, head * 0.28)))
+            o.tris.push((a, l, r, DRAWN))
+            o.tris.push((b, plus(neck, times(side, head * 0.62)), less(neck, times(side, head * 0.62)), DRAWN))
+        }
+        .Arrow => {
+            o.line(a, b, width: 2.0)
+            o.head(a, b, width: 2.0)
+        }
+        .ArrowUp | .ArrowDown => {
+            o.solid = true
+            let (k, ink) = if d.shape == .ArrowUp { (1.0f64, UP) } else { (-1.0f64, DOWN) }
+            o.tris.push((a, (a.0 - 10.0, a.1 + 13.0 * k), (a.0 + 10.0, a.1 + 13.0 * k), ink))
+            o.fill([(a.0 - 4.5, a.1 + 13.0 * k), (a.0 + 4.5, a.1 + 13.0 * k), (a.0 + 4.5, a.1 + 27.0 * k), (a.0 - 4.5, a.1 + 27.0 * k)], ink)
+        }
+        .Zone => {
+            o.solid = true
+            o.path([a, (b.0, a.1), b, (a.0, b.1), a], .{})
+            o.shade(a, b, SHADE)
+        }
+        .Rotated => {
+            if p.len() < 3 {
+                o.line(a, b, .{})
+                return
+            }
+            o.solid = true
+            // The first two points are the ends of its middle, and the third is on a side.
+            let way = unit(less(b, a))
+            let side = times((-way.1, way.0), away_side(a, b, p[2]))
+            let corners = [plus(a, side), plus(b, side), less(b, side), less(a, side)]
+            o.path([corners[0], corners[1], corners[2], corners[3], corners[0]], .{})
+            o.fill(corners, SHADE)
+        }
+        .Path => {
+            o.path(p, width: 2.0)
+            o.head(p[p.len() - 2], p[p.len() - 1], width: 2.0)
+        }
+        .Polyline => {
+            o.path(p, .{})
+            // Ending where it began makes an area.
+            if p.len() > 3 && long(less(p[0], p[p.len() - 1])) < 1.0 { for t in inside(p[0..p.len() - 1]) { o.tris.push((t.0, t.1, t.2, SHADE)) } }
+        }
+        .Circle => {
+            let r = long(less(b, a))
+            oval(mut o, a, (r, 0.0), (0.0, r), e)
+        }
+        .Ellipse => {
+            if p.len() < 3 {
+                o.line(a, b, .{})
+                return
+            }
+            let way = unit(less(b, a))
+            oval(mut o, along(a, b, 0.5), times(less(b, a), 0.5), times((-way.1, way.0), away_side(a, b, p[2])), e)
+        }
+        .Triangle => {
+            o.path(p, .{})
+            if p.len() < 3 { return }
+            o.solid = true
+            o.line(p[2], a, .{})
+            o.tris.push((a, b, p[2], SHADE))
+        }
+        .Arc => {
+            if p.len() < 3 {
+                o.line(a, b, .{})
+                return
+            }
+            o.solid = true
+            let way = unit(less(b, a))
+            let (mid, u, v) = (along(a, b, 0.5), times(less(b, a), 0.5), times((-way.1, way.0), away_side(a, b, p[2])))
+            o.sweep(mid, u, v, 0.0, std.f64.PI, e.every, .{})
+            o.fill(arc_points(mid, u, v, 0.0, std.f64.PI), SHADE)
+        }
+        .Curve => {
+            if p.len() < 3 {
+                o.line(a, b, .{})
+                return
+            }
+            // It goes through the third point halfway.
+            o.curve(a, less(times(p[2], 2.0), along(a, b, 0.5)), b, .{})
+        }
+        _ => {
+            if p.len() < 4 {
+                o.line(a, b, .{})
+                return
+            }
+            // Two bends that meet in the middle without a corner, one through each of the other points.
+            let mid = along(p[2], p[3], 0.5)
+            o.curve(a, p[2], mid, .{})
+            o.curve(mid, p[3], b, .{})
+        }
+    }
+}
+
+/// How far `p` is from the line through `a` and `b`, below 0 on the other side.
+fn away_side(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
+    let far = long(less(b, a))
+    if far > 0.0 { turn(a, b, p) / far } else { 0.0 }
+}
+
+fn oval(mut o: Art, mid: (f64, f64), u: (f64, f64), v: (f64, f64), e: Eye) {
+    o.solid = true
+    o.sweep(mid, u, v, 0.0, 2.0 * std.f64.PI, e.every, .{})
+    o.fill(arc_points(mid, u, v, 0.0, 2.0 * std.f64.PI - std.f64.PI / 12.0), SHADE)
+}
+
+/// Cuts an area with any dents into triangles, one ear after another.
+fn inside(edge: [(f64, f64)]) -> Vec<((f64, f64), (f64, f64), (f64, f64))> {
+    let out: Vec<((f64, f64), (f64, f64), (f64, f64))> = []
+    let left = edge.to_vec()
+    let size: f64 = 0.0
+    for i in 0..left.len() { size += turn((0.0, 0.0), left[i], left[(i + 1) % left.len()]) }
+    while left.len() > 3 {
+        let n = left.len()
+        let ear = n
+        for i in 0..n {
+            let (a, b, c) = (left[(i + n - 1) % n], left[i], left[(i + 1) % n])
+            // A corner that points outwards and has no other corner in it.
+            if turn(a, b, c) * size <= 0.0 { continue }
+            let clear = true
+            for k in 0..n { if k != i && k != (i + 1) % n && k != (i + n - 1) % n && in_triangle(left[k], a, b, c) { clear = false } }
+            if clear {
+                ear = i
+                break
+            }
+        }
+        // Lines that cross each other may leave no such corner. The rest then stays empty.
+        if ear == n { return out }
+        out.push((left[(ear + n - 1) % n], left[ear], left[(ear + 1) % n]))
+        let rest: Vec<(f64, f64)> = []
+        for k in 0..n { if k != ear { rest.push(left[k]) } }
+        left = move rest
+    }
+    if left.len() == 3 { out.push((left[0], left[1], left[2])) }
+    out
+}

@@ -1,0 +1,230 @@
+/// What drawings look like: each one becomes lines, shaded parts, cards and words, and the window only
+/// has to paint those. What the mouse takes hold of comes from the same parts.
+namespace charts.chart
+
+/// The colour of drawings, and softer ones for what matters less.
+pub const DRAWN: ui.Color = ui.Color.srgb(96, 146, 255, 1.0)
+pub const DRAWN_SOFT: ui.Color = ui.Color.srgb(96, 146, 255, 0.55)
+pub const SHADE: ui.Color = ui.Color.srgb(96, 146, 255, 0.14)
+pub const RISE: ui.Color = ui.Color.srgb(38, 166, 154, 0.18)
+pub const FALL: ui.Color = ui.Color.srgb(239, 83, 80, 0.18)
+const SIDE_INK: ui.Color = ui.Color.srgb(150, 155, 170, 0.55)
+const PLAIN: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
+const FAINT: ui.Color = ui.Color.srgb(135, 140, 155, 1.0)
+const GOLD: ui.Color = ui.Color.srgb(245, 166, 35, 1.0)
+const CARD: ui.Color = ui.Color.srgb(30, 34, 45, 0.96)
+const NONE: ui.Color = ui.Color.srgb(0, 0, 0, 0.0)
+/// The ground of comments and price labels.
+const DEEP: ui.Color = ui.Color.srgb(44, 74, 140, 0.98)
+const MARKED: ui.Color = ui.Color.srgb(255, 235, 59, 0.28)
+/// The colours of levels, as (red, green, blue).
+const LEVEL_INKS: [(u8, u8, u8); 11] = [(149, 152, 161), (242, 54, 69), (255, 152, 0), (76, 175, 80), (8, 153, 129), (0, 188, 212), (149, 152, 161), (64, 116, 255), (242, 54, 69), (176, 80, 196), (233, 30, 99)]
+
+fn level_ink(i: u64, alpha: f32) -> ui.Color {
+    let c = LEVEL_INKS[i % LEVEL_INKS.len]
+    ui.Color.srgb(c.0, c.1, c.2, alpha)
+}
+
+/// A line from `a` to `b`, bent towards `bend` if there is one.
+@derive(Copy)
+pub struct Stick {
+    pub a: (f64, f64)
+    pub b: (f64, f64)
+    pub bend: Option<(f64, f64)> = .None
+    pub ink: ui.Color
+    pub width: f64
+    pub dashed: bool
+}
+
+/// How far a place is from it.
+pub fn Stick.away(k: Stick, p: (f64, f64)) -> f64 {
+    let .Some(c) = k.bend else { return away(p, k.a, k.b) }
+    let best = std.f64.INFINITY
+    let from = k.a
+    for i in 1u64..=6 {
+        let t = i.to_f64() / 6.0
+        let to = along(along(k.a, c, t), along(c, k.b, t), t)
+        best = std.num.min<f64>(best, away(p, from, to))
+        from = to
+    }
+    best
+}
+
+/// Words in a box `w` wide whose top left is at `x`, `y`.
+pub struct Word { pub text: str, pub x: f64, pub y: f64, pub w: f64, pub ink: ui.Color, pub size: f64, pub bold: bool, pub align: ui.TextAlign }
+
+/// Everything a drawing consists of. `rects` and `tris` are under the lines, `cards` over them, and the
+/// words are on top. `solid` says that the shaded parts can be taken hold of too.
+pub struct Art {
+    pub lines: Vec<Stick> = []
+    pub rects: Vec<ui.PaintRect> = []
+    pub tris: Vec<((f64, f64), (f64, f64), (f64, f64), ui.Color)> = []
+    pub cards: Vec<ui.PaintRect> = []
+    pub words: Vec<Word> = []
+    pub solid: bool = false
+    /// How much thicker than usual its main lines are.
+    pub thick: f64 = 1.0
+}
+
+@derive(Copy)
+struct Pen { ink: ui.Color = DRAWN, width: f64 = 1.5, dashed: bool = false }
+@derive(Copy)
+struct Type { ink: ui.Color = PLAIN, size: f64 = 12.0, bold: bool = false, align: ui.TextAlign = .Center }
+@derive(Copy)
+struct Paper { fill: ui.Color = CARD, border: ui.Color = DRAWN, radius: f64 = 5.0 }
+
+fn plus(a: (f64, f64), b: (f64, f64)) -> (f64, f64) { (a.0 + b.0, a.1 + b.1) }
+fn less(a: (f64, f64), b: (f64, f64)) -> (f64, f64) { (a.0 - b.0, a.1 - b.1) }
+fn times(a: (f64, f64), k: f64) -> (f64, f64) { (a.0 * k, a.1 * k) }
+fn along(a: (f64, f64), b: (f64, f64), t: f64) -> (f64, f64) { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) }
+fn long(v: (f64, f64)) -> f64 { std.f64.hypot(v.0, v.1) }
+
+/// A line as long as 1 in the direction of `v`, or a level one.
+fn unit(v: (f64, f64)) -> (f64, f64) {
+    let far = long(v)
+    if far > 0.0 { (v.0 / far, v.1 / far) } else { (1.0, 0.0) }
+}
+
+/// How wide a text of this size is, about.
+fn wide_of(text: str, size: f64) -> f64 { std.text.char_count(text).to_f64() * size * 0.56 }
+
+/// A place far past the plot, going from `a` in the direction of `v`.
+fn far(a: (f64, f64), v: (f64, f64), e: Eye) -> (f64, f64) {
+    if v == (0.0, 0.0) { return a }
+    let out = std.num.max<f64>(-a.0, 0.0) + std.num.max<f64>(a.0 - e.w, 0.0) + std.num.max<f64>(-a.1, 0.0) + std.num.max<f64>(a.1 - e.sc.h, 0.0)
+    plus(a, times(unit(v), out + e.w + e.sc.h))
+}
+
+/// How thick a line is to be. Thin ones only help, and stay thin.
+fn Art.width(o: Art, pen: Pen) -> f64 { if pen.width >= USUAL { pen.width * o.thick } else { pen.width } }
+
+fn Art.line(mut o: Art, a: (f64, f64), b: (f64, f64), pen: Pen) { o.lines.push(Stick { a, b, ink: pen.ink, width: o.width(pen), dashed: pen.dashed }) }
+
+fn Art.curve(mut o: Art, a: (f64, f64), bend: (f64, f64), b: (f64, f64), pen: Pen) {
+    o.lines.push(Stick { a, b, bend: .Some(bend), ink: pen.ink, width: o.width(pen), dashed: pen.dashed })
+}
+
+/// Lines from each point to the next.
+fn Art.path(mut o: Art, p: [(f64, f64)], pen: Pen) { for i in 1..p.len { o.line(p[i - 1], p[i], pen) } }
+
+/// The part of an ellipse from one angle to another. `u` and `v` go from its middle to its edge.
+fn Art.sweep(mut o: Art, mid: (f64, f64), u: (f64, f64), v: (f64, f64), from: f64, to: f64, every: u64, pen: Pen) {
+    let n = std.num.max<f64>(((to - from).abs() / (std.f64.PI / 6.0) / std.num.min<f64>(every.to_f64(), 2.0) - 0.001).ceil(), 1.0)
+    let step = (to - from) / n
+    for i in 0..n.to_u64() {
+        let at = from + step * i.to_f64()
+        o.curve(round(mid, u, v, at), plus(mid, times(less(round(mid, u, v, at + step / 2.0), mid), 1.0 / std.f64.cos(step / 2.0))), round(mid, u, v, at + step), pen)
+    }
+}
+
+fn round(mid: (f64, f64), u: (f64, f64), v: (f64, f64), at: f64) -> (f64, f64) { plus(mid, plus(times(u, std.f64.cos(at)), times(v, std.f64.sin(at)))) }
+
+/// Points on the part of an ellipse from one angle to another, for shading it.
+fn arc_points(mid: (f64, f64), u: (f64, f64), v: (f64, f64), from: f64, to: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let n = std.num.max<f64>(((to - from).abs() / (std.f64.PI / 12.0) - 0.001).ceil(), 1.0)
+    for i in 0..=n.to_u64() { out.push(round(mid, u, v, from + (to - from) * i.to_f64() / n)) }
+    out
+}
+
+/// Shades the inside of a shape without dents.
+fn Art.fill(mut o: Art, p: [(f64, f64)], ink: ui.Color) { for i in 2..p.len { o.tris.push((p[0], p[i - 1], p[i], ink)) } }
+
+/// Shades between two corners.
+fn Art.shade(mut o: Art, a: (f64, f64), b: (f64, f64), ink: ui.Color) { o.rects.push(paper(a, b, fill: ink, border: NONE, radius: 0.0)) }
+
+fn paper(a: (f64, f64), b: (f64, f64), k: Paper) -> ui.PaintRect {
+    ui.PaintRect {
+        at: ui.Rect { x: std.num.min<f64>(a.0, b.0).to_f32(), y: std.num.min<f64>(a.1, b.1).to_f32(), w: (a.0 - b.0).abs().to_f32(), h: (a.1 - b.1).abs().to_f32() }
+        fill: k.fill
+        radius: k.radius.to_f32()
+        border_w: if k.border.a > 0.0 { 1.0 } else { 0.0 }
+        border_color: k.border
+    }
+}
+
+fn Art.card(mut o: Art, a: (f64, f64), b: (f64, f64), k: Paper) { o.cards.push(paper(a, b, k)) }
+
+fn Art.word(mut o: Art, text: str, x: f64, y: f64, w: f64, k: Type) {
+    o.words.push(Word { text: text.clone(), x, y, w, ink: k.ink, size: k.size, bold: k.bold, align: k.align })
+}
+
+/// Lines of words on a card whose top left is at `at`. Returns how wide and high it is.
+fn Art.sheet(mut o: Art, lines: [str], at: (f64, f64), k: Paper) -> (f64, f64) {
+    let size = sheet_size(lines)
+    o.card(at, plus(at, size), k)
+    for i in 0..lines.len { o.word(lines[i], at.0 + 8.0, at.1 + 4.0 + i.to_f64() * 17.0, size.0 - 8.0, align: .Left) }
+    size
+}
+
+fn sheet_size(lines: [str]) -> (f64, f64) {
+    let wide: f64 = 14.0
+    for l in lines { wide = std.num.max<f64>(wide, wide_of(l, 12.0)) }
+    (wide + 18.0, lines.len.to_f64() * 17.0 + 8.0)
+}
+
+/// An arrow's head at `b`, for a line that comes from `a`.
+fn Art.head(mut o: Art, a: (f64, f64), b: (f64, f64), pen: Pen) {
+    if a == b { return }
+    let back = times(unit(less(a, b)), 7.0 + o.width(pen) * 2.0)
+    let side = (-back.1 * 0.5, back.0 * 0.5)
+    o.line(plus(plus(b, back), side), b, pen)
+    o.line(plus(less(plus(b, back), side), (0.0, 0.0)), b, pen)
+}
+
+/// `text` in lines of at most about `most` characters, broken between words.
+fn wrap(text: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in std.text.split(text, " ") {
+        if !line.is_empty() && std.text.char_count(line) + std.text.char_count(word) + 1 > most { out.push(std.mem.replace(mut line, "")) }
+        if !line.is_empty() { line.push(" ") }
+        line.push(word)
+    }
+    if !line.is_empty() || out.is_empty() { out.push(line) }
+    out
+}
+
+/// Everything there is to paint of a drawing. One that is still being made may lack its last points.
+pub fn Drawing.art(d: Drawing, bars: [charts.core.Bar], e: Eye) -> Art {
+    let o = Art { thick: if d.wide > 0.0 && d.shape.lined() { d.wide / USUAL } else { 1.0 } }
+    let p: Vec<(f64, f64)> = []
+    for x in d.points() { p.push(e.spot(bars, d.shape, x)) }
+    match SECTIONS[KINDS[d.shape.index()].section].0 {
+        0 => line_art(mut o, d, p, bars, e)
+        1 => level_art(mut o, d, p, bars, e)
+        2 => wave_art(mut o, d, p, e)
+        3 => forecast_art(mut o, d, p, bars, e)
+        4 => shape_art(mut o, d, p, e)
+        5 => note_art(mut o, d, p, e)
+        _ => icon_art(mut o, d, bars, e)
+    }
+    if d.ink > 0 && d.ink <= PENS.len && d.shape.inked() { o.tint(d.shape, PENS[d.ink - 1].1) }
+    o
+}
+
+/// Fills in what a new drawing has besides its clicks: the target and stop of a planned trade, the end
+/// of a disjoint channel's second line, and where curves bend.
+pub fn Drawing.complete(mut d: Drawing, bars: [charts.core.Bar], e: Eye) {
+    let at = place(bars, e.step_ms, d.a.ms)
+    if d.shape.trade() {
+        // It starts with a target as far as the stop, a fifth of the chart wide.
+        let tall = e.sc.h * if d.shape == .Long { 0.1 } else { -0.1 }
+        let y = e.sc.y(d.a.price)
+        let wide = std.num.max<f64>((e.w / 5.0 / e.cam.per_bar).round(), 2.0)
+        d.b = Point { ms: when(bars, e.step_ms, at + wide), price: e.sc.price(y - tall) }
+        d.more = [Point { ms: d.a.ms, price: e.sc.price(y + tall) }]
+    }
+    let to = place(bars, e.step_ms, d.b.ms)
+    let (ay, by) = (e.sc.y(d.a.price), e.sc.y(d.b.price))
+    if d.shape == .Disjoint && d.more.len() == 1 {
+        let from = place(bars, e.step_ms, d.more[0].ms)
+        d.more.push(Point { ms: when(bars, e.step_ms, from + to - at), price: e.sc.price(e.sc.y(d.more[0].price) + by - ay) })
+    }
+    if (d.shape == .Curve || d.shape == .DoubleCurve) && d.more.is_empty() {
+        let (a, b) = (e.spot(bars, d.shape, d.a), e.spot(bars, d.shape, d.b))
+        let side = times((a.1 - b.1, b.0 - a.0), -0.25)
+        let bends: Vec<(f64, f64)> = if d.shape == .Curve { [plus(along(a, b, 0.5), side)] } else { [plus(along(a, b, 0.33), side), less(along(a, b, 0.67), side)] }
+        for x in bends { d.more.push(Point { ms: when(bars, e.step_ms, e.cam.at(x.0, e.w)), price: e.sc.price(x.1) }) }
+    }
+}

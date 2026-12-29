@@ -1,24 +1,236 @@
 /// Drawings on the price chart. They are tied to times and prices, so they stay put on every timeframe.
 namespace charts.chart
 
-/// Fibonacci levels, from the second point back to the first.
-pub const LEVELS: [f64; 7] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0]
+/// Fibonacci levels, from the second point back to the first and on past it.
+pub const LEVELS: [f64; 11] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618, 2.618, 3.618, 4.236]
+/// How a chart is being looked at: the length of a candle, what part shows and how large, the width of
+/// the plot, and how many decimals its prices have. Curves and brush strokes take only every `every`th
+/// of their points, for when there would be too many lines.
+@derive(Copy, Show)
+pub struct Eye { pub step_ms: i64, pub cam: Camera, pub sc: Scale, pub w: f64, pub decimals: u64 = 2, pub every: u64 = 1 }
+
+/// Millionths, in which anchored text keeps how far across the plot it is.
+const ACROSS: f64 = 1000000.0
+
+/// Where a point of this shape shows.
+pub fn Eye.spot(e: Eye, bars: [charts.core.Bar], shape: Shape, p: Point) -> (f64, f64) {
+    if shape == .AnchoredText { return (p.ms.to_f64() / ACROSS * e.w, p.price * e.sc.h) }
+    (e.cam.x(place(bars, e.step_ms, p.ms), e.w), e.sc.y(p.price))
+}
+
+/// The point of anchored text that shows at a place in the plot.
+pub fn Eye.pinned(e: Eye, p: (f64, f64)) -> Point {
+    Point { ms: (std.num.clamp<f64>(p.0 / e.w, 0.0, 1.0) * ACROSS).round().to_i64(), price: std.num.clamp<f64>(p.1 / e.sc.h, 0.0, 1.0) }
+}
+
 /// How near the mouse must be to a drawing, in points.
 const REACH: f64 = 6.0
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum Shape { Line, Level, Fib }
+pub enum Shape {
+    // Lines, channels and pitchforks.
+    Line, Ray, Info, Extended, Angle, Level, LevelRay, Upright, Cross
+    Channel, Regression, Flat, Disjoint
+    Fork, SchiffFork, ModifiedFork, InsideFork
+    // Fibonacci and Gann.
+    Fib, FibExtend, FibChannel, FibZones, FibFan, FibTime, FibCircles, FibSpiral, FibArcs, FibWedge
+    Pitchfan, GannBox, GannFixed, GannSquare, GannFan
+    // Patterns, waves and cycles.
+    Pattern, Cypher, Shoulders, Abcd, TrianglePattern, Drives
+    Impulse, Correction, WaveTriangle, DoubleCombo, TripleCombo
+    CyclicLines, TimeCycles, Sine
+    // Forecasting, volume and measuring.
+    Long, Short, Forecast, BarsPattern, Ghost, Projection, Sector
+    AnchoredVwap, RangeProfile, AnchoredProfile
+    PriceRange, DateRange, BothRange
+    // Brushes, arrows and shapes.
+    Brush, Highlighter
+    ArrowMarker, Arrow, ArrowUp, ArrowDown
+    Zone, Rotated, Path, Circle, Ellipse, Polyline, Triangle, Arc, Curve, DoubleCurve
+    // Text, content and icons.
+    Text, AnchoredText, Note, PriceNote, Pin, Table, Callout, Comment, PriceLabel, Signpost, Flag
+    Image, Post, Idea
+    Mark, Emoji, Sticker
+}
+
+/// How many clicks make one. A brush is dragged instead.
+pub fn Shape.clicks(s: Shape) -> u64 { KINDS[s.index()].clicks }
+
+/// Whether it is drawn by dragging.
+pub fn Shape.brushed(s: Shape) -> bool { s == .Brush || s == .Highlighter }
+
+/// Whether it takes points until it is told to stop.
+pub fn Shape.open(s: Shape) -> bool { s.clicks() == OPEN }
+
+/// Whether it is a planned trade.
+pub fn Shape.trade(s: Shape) -> bool { s == .Long || s == .Short }
+
+/// Whether its points can be moved one at a time.
+fn Shape.bends(s: Shape) -> bool { s.trade() || s.clicks() > 1 }
+
+/// Whether it is only words or a picture around one place, and is outlined instead of having handles.
+pub fn Shape.framed(s: Shape) -> bool {
+    match s {
+        .Text | .AnchoredText | .Mark | .Emoji | .Sticker => true
+        _ => false
+    }
+}
+
+/// Whether words are written for it once it is placed.
+pub fn Shape.writes(s: Shape) -> bool {
+    match s {
+        .Text | .AnchoredText | .Note | .PriceNote | .Pin | .Table | .Callout | .Comment | .Signpost | .Image | .Post | .Idea => true
+        _ => false
+    }
+}
+
+/// Whether it is nothing without its words, and goes again when none are written.
+pub fn Shape.needs_words(s: Shape) -> bool { s.writes() && s != .PriceNote && s != .Pin }
+
+/// Whether it goes wherever the mouse is when the magnet doesn't pull, and not to a candle's middle.
+pub fn Shape.free(s: Shape) -> bool { s.framed() || s.brushed() || s == .Image || s == .Post || s == .Idea || s == .Table || s == .Comment }
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct Point { pub ms: i64, pub price: f64 }
 
-/// A trendline or Fibonacci levels from `a` to `b`, or a horizontal line at the price of `a`.
+/// A drawing through `a`, `b` and then `more`, in the order of its clicks. A planned trade is entered at
+/// `a`, ends at the time and target price of `b`, and has its stop in `more`. Anchored text stays in one
+/// place of the chart, so its point holds millionths of the width and a share of the height. `text` is
+/// what is written, an icon, or a link, and `note` what the link led to.
+///
+/// It shows only in the layout `layout`, if that isn't empty, and only on the left or right chart if
+/// `side` is 1 or 2. `ink` counts from 1 in `PENS` and `wide` is how thick its lines are, both 0 while
+/// they are as usual. A planned trade has the size that risks the share `risk` of `account`, in percent,
+/// both as they were written.
 @derive(Eq, Show, std.Json)
-pub struct Drawing { pub id: u64, pub symbol: str, pub shape: Shape, pub a: Point, pub b: Point }
+pub struct Drawing {
+    pub id: u64
+    pub symbol: str
+    pub shape: Shape
+    pub a: Point
+    pub b: Point
+    pub more: Vec<Point> = []
+    pub text: str = ""
+    pub note: str = ""
+    pub layout: str = ""
+    pub side: u64 = 0
+    pub ink: u64 = 0
+    pub wide: f64 = 0.0
+    pub account: str = ""
+    pub risk: str = ""
+}
 
-/// What the mouse holds: one end, or all of it.
+/// What the mouse holds: one point, or all of it.
 @derive(Copy, Eq, Show)
-pub enum Grip { A, B, Whole }
+pub enum Grip { A, B, More(u64), Whole }
+
+/// Which of these prices shows nearest to the height `y`, if one is within `reach` points.
+pub fn snap(prices: [f64], y: f64, sc: Scale, reach: f64) -> Option<f64> {
+    let best: Option<f64> = .None
+    let near = reach
+    for price in prices {
+        if price.is_nan() { continue }
+        let far = (sc.y(price) - y).abs()
+        if far <= near && (best is .None || far < near) {
+            near = far
+            best = .Some(price)
+        }
+    }
+    best
+}
+
+/// `p` moved so that the line from `a` runs level, upright or at 45 degrees, whichever is nearest.
+pub fn straight(a: (f64, f64), p: (f64, f64)) -> (f64, f64) {
+    let (dx, dy) = (p.0 - a.0, p.1 - a.1)
+    if dy.abs() < dx.abs() * 0.4142 { return (p.0, a.1) }
+    if dx.abs() < dy.abs() * 0.4142 { return (a.0, p.1) }
+    square(a, p)
+}
+
+/// `p` moved so that it is as far from `a` in height as it is sideways.
+pub fn square(a: (f64, f64), p: (f64, f64)) -> (f64, f64) {
+    let far = (p.0 - a.0).abs()
+    (p.0, if p.1 >= a.1 { a.1 + far } else { a.1 - far })
+}
+
+/// Which points of a path keep its look to within `slack`, by index. The ends are always among them.
+pub fn thin(path: [(f64, f64)], slack: f64) -> Vec<u64> {
+    let keep: Vec<bool> = []
+    for i in 0..path.len { keep.push(i == 0 || i + 1 == path.len) }
+    let todo: Vec<(u64, u64)> = []
+    if path.len > 2 { todo.push((0, path.len - 1)) }
+    let next: u64 = 0
+    while next < todo.len() {
+        let part = todo[next]
+        next += 1
+        let far = slack
+        let at: u64 = 0
+        for i in part.0 + 1..part.1 {
+            let d = away(path[i], path[part.0], path[part.1])
+            if d > far {
+                far = d
+                at = i
+            }
+        }
+        if at == 0 { continue }
+        keep[at] = true
+        todo.push((part.0, at))
+        todo.push((at, part.1))
+    }
+    let out: Vec<u64> = []
+    for i in 0..path.len { if keep[i] { out.push(i) } }
+    out
+}
+
+/// Every point of it, in order.
+pub fn Drawing.points(d: Drawing) -> Vec<Point> {
+    let out = [d.a, d.b]
+    for p in d.more { out.push(p) }
+    out
+}
+
+/// Keeps a planned trade in order after `grip` was moved: the entry stays between the stop and the
+/// target, and the end is never before the start.
+pub fn Drawing.tidy(mut d: Drawing, grip: Grip) {
+    if !d.shape.trade() || d.more.is_empty() { return }
+    let up = d.shape == .Long
+    let stop = d.more[0].price
+    match grip {
+        .A => {
+            d.a.price = std.num.max<f64>(std.num.min<f64>(d.a.price, std.num.max<f64>(stop, d.b.price)), std.num.min<f64>(stop, d.b.price))
+            d.a.ms = std.num.min<i64>(d.a.ms, d.b.ms)
+        }
+        .B => {
+            d.b.price = if up { std.num.max<f64>(d.b.price, d.a.price) } else { std.num.min<f64>(d.b.price, d.a.price) }
+            d.b.ms = std.num.max<i64>(d.b.ms, d.a.ms)
+        }
+        // The right side, which only says when it ends.
+        .More(1) => d.b.ms = std.num.max<i64>(d.b.ms, d.a.ms)
+        .More(_) => d.more[0].price = if up { std.num.min<f64>(stop, d.a.price) } else { std.num.max<f64>(stop, d.a.price) }
+        .Whole => {}
+    }
+    d.more[0].ms = d.a.ms
+}
+
+/// What a planned trade would gain for each unit it risks, or `None` when it risks nothing.
+pub fn Drawing.reward(d: Drawing) -> Option<f64> {
+    if !d.shape.trade() || d.more.is_empty() || d.a.price == d.more[0].price { return .None }
+    .Some((d.b.price - d.a.price).abs() / (d.a.price - d.more[0].price).abs())
+}
+
+/// How long a pattern's legs are, each as a share of an earlier one, and between which points that is
+/// written: B to X, C to A, D to B and D to X.
+pub fn Drawing.ratios(d: Drawing) -> Vec<(u64, u64, f64)> {
+    let p = d.points()
+    let out: Vec<(u64, u64, f64)> = []
+    if d.shape != .Pattern { return out }
+    for x in [(0u64, 2u64, 1u64, 2u64, 0u64, 1u64), (1, 3, 2, 3, 1, 2), (2, 4, 3, 4, 2, 3), (0, 4, 1, 4, 0, 1)] {
+        if x.1 >= p.len() { continue }
+        let whole = (p[x.5].price - p[x.4].price).abs()
+        out.push((x.0, x.1, if whole > 0.0 { (p[x.3].price - p[x.2].price).abs() / whole } else { 0.0 }))
+    }
+    out
+}
 
 /// The bar position of a time. Times outside the bars go on at the same pace.
 pub fn place(bars: [charts.core.Bar], step_ms: i64, ms: i64) -> f64 {
@@ -39,31 +251,91 @@ pub fn place(bars: [charts.core.Bar], step_ms: i64, ms: i64) -> f64 {
 pub fn when(bars: [charts.core.Bar], step_ms: i64, at: f64) -> i64 {
     if bars.len == 0 { return 0 }
     let i = std.num.clamp<f64>(at.floor(), 0.0, bars.len.to_f64() - 1.0)
-    bars[i.to_u64()].open_ms + ((at - i) * step_ms.to_f64()).round().to_i64()
+    let ms = bars[i.to_u64()].open_ms + ((at - i) * step_ms.to_f64()).round().to_i64()
+    // A short month ends sooner than its step, and its times stay in it.
+    if i.to_u64() + 1 < bars.len { std.num.min<i64>(ms, bars[i.to_u64() + 1].open_ms - 1) } else { ms }
 }
 
-/// Its lines on screen, each with the price it marks. A horizontal line runs the whole width.
-pub fn Drawing.lines(d: Drawing, bars: [charts.core.Bar], step_ms: i64, cam: Camera, sc: Scale, w: f64) -> Vec<((f64, f64), (f64, f64), f64)> {
-    let a = (cam.x(place(bars, step_ms, d.a.ms), w), sc.y(d.a.price))
-    let b = (cam.x(place(bars, step_ms, d.b.ms), w), sc.y(d.b.price))
+/// Its lines on screen, each with the price it marks. A horizontal line runs the whole width. A planned
+/// trade has its entry, target and stop first, and then its sides. Other shapes only have their `art`.
+pub fn Drawing.lines(d: Drawing, bars: [charts.core.Bar], e: Eye) -> Vec<((f64, f64), (f64, f64), f64)> {
+    let a = e.spot(bars, d.shape, d.a)
+    let b = e.spot(bars, d.shape, d.b)
     match d.shape {
         .Line => [(a, b, d.b.price)]
-        .Level => [((0.0, a.1), (w, a.1), d.a.price)]
+        .Level => [((0.0, a.1), (e.w, a.1), d.a.price)]
         .Fib => {
             let out: Vec<((f64, f64), (f64, f64), f64)> = []
             for l in LEVELS {
                 let price = d.b.price + (d.a.price - d.b.price) * l
-                out.push(((std.num.min<f64>(a.0, b.0), sc.y(price)), (std.num.max<f64>(a.0, b.0), sc.y(price)), price))
+                out.push(((std.num.min<f64>(a.0, b.0), e.sc.y(price)), (std.num.max<f64>(a.0, b.0), e.sc.y(price)), price))
+            }
+            // The line between its two points comes last.
+            out.push((a, b, d.b.price))
+            out
+        }
+        .Zone => [(a, (b.0, a.1), d.a.price), ((a.0, b.1), b, d.b.price), (a, (a.0, b.1), d.a.price), ((b.0, a.1), b, d.b.price)]
+        .Long | .Short => {
+            let stop = if d.more.is_empty() { d.a.price } else { d.more[0].price }
+            let end = e.sc.y(stop)
+            [
+                (a, (b.0, a.1), d.a.price)
+                ((a.0, b.1), b, d.b.price)
+                ((a.0, end), (b.0, end), stop)
+                ((a.0, b.1), (a.0, end), stop)
+                (b, (b.0, end), stop)
+            ]
+        }
+        .Pattern | .Brush | .Path | .Impulse | .Correction | .WaveTriangle | .DoubleCombo | .TripleCombo => {
+            let out: Vec<((f64, f64), (f64, f64), f64)> = []
+            let from = a
+            for p in d.points() {
+                let to = e.spot(bars, d.shape, p)
+                if to != from { out.push((from, to, p.price)) }
+                from = to
             }
             out
         }
+        _ => []
     }
 }
 
-/// Its ends on screen, for the handles.
-pub fn Drawing.ends(d: Drawing, bars: [charts.core.Bar], step_ms: i64, cam: Camera, sc: Scale, w: f64) -> Vec<(f64, f64)> {
-    if d.shape == .Level { return [(w / 2.0, sc.y(d.a.price))] }
-    [(cam.x(place(bars, step_ms, d.a.ms), w), sc.y(d.a.price)), (cam.x(place(bars, step_ms, d.b.ms), w), sc.y(d.b.price))]
+/// Where text or an icon shows: left, top, width and height. The width of text is a guess, as only
+/// the window knows its font.
+pub fn Drawing.frame(d: Drawing, bars: [charts.core.Bar], e: Eye) -> (f64, f64, f64, f64) {
+    let (x, y) = e.spot(bars, d.shape, d.a)
+    match d.shape {
+        .Mark => (x - 11.0, y - 11.0, 22.0, 22.0)
+        .Emoji => (x - 15.0, y - 15.0, 30.0, 30.0)
+        .Sticker => {
+            let wide = wide_of(d.text, 15.0) + 30.0
+            (x - wide / 2.0, y - 17.0, wide, 34.0)
+        }
+        _ => (x, y - 10.0, std.num.max<f64>(d.text.len().to_f64() * 7.5, 12.0) + 8.0, 20.0)
+    }
+}
+
+/// Its handles on screen: `a`, `b` and then the others, by number. A rectangle also has its two other
+/// corners and the middles of its sides. A planned trade has its entry, target and stop on the left,
+/// and its end on the right.
+pub fn Drawing.ends(d: Drawing, bars: [charts.core.Bar], e: Eye) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if d.shape == .Level { return [(e.w / 2.0, e.sc.y(d.a.price))] }
+    if d.shape.framed() { return out }
+    let (ax, ay) = e.spot(bars, d.shape, d.a)
+    let (bx, by) = e.spot(bars, d.shape, d.b)
+    if d.shape == .Zone {
+        let (mx, my) = ((ax + bx) / 2.0, (ay + by) / 2.0)
+        return [(ax, ay), (bx, by), (ax, by), (bx, ay), (ax, my), (bx, my), (mx, ay), (mx, by)]
+    }
+    if d.shape.trade() && !d.more.is_empty() { return [(ax, ay), (ax, by), (ax, e.sc.y(d.more[0].price)), (bx, ay)] }
+    if d.shape.clicks() == 1 { return [(ax, ay)] }
+    if d.shape == .GannFixed { return [(ax, ay), squared((ax, ay), (bx, by))] }
+    let all = d.points()
+    // A brush stroke has too many points to mark each.
+    if d.shape.brushed() { all = [all[0], all[all.len() - 1]] }
+    for p in all { out.push(e.spot(bars, d.shape, p)) }
+    out
 }
 
 /// How far `p` is from the line between `a` and `b`.
@@ -76,13 +348,65 @@ fn away(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 /// What the mouse would take hold of at `p`, if anything.
-pub fn Drawing.hit(d: Drawing, p: (f64, f64), bars: [charts.core.Bar], step_ms: i64, cam: Camera, sc: Scale, w: f64) -> Option<Grip> {
-    if d.shape != .Level {
-        let ends = d.ends(bars, step_ms, cam, sc, w)
-        // The second end first: it is on top when both are in one place.
-        if away(p, ends[1], ends[1]) <= REACH + 2.0 { return .Some(.B) }
-        if away(p, ends[0], ends[0]) <= REACH + 2.0 { return .Some(.A) }
+pub fn Drawing.hit(d: Drawing, p: (f64, f64), bars: [charts.core.Bar], e: Eye) -> Option<Grip> {
+    if d.shape.framed() {
+        let f = d.frame(bars, e)
+        return if p.0 >= f.0 && p.0 <= f.0 + f.2 && p.1 >= f.1 && p.1 <= f.1 + f.3 { .Some(.Whole) } else { .None }
     }
-    for l in d.lines(bars, step_ms, cam, sc, w) { if away(p, l.0, l.1) <= REACH { return .Some(.Whole) } }
+    if d.shape.bends() {
+        let ends = d.ends(bars, e)
+        // The last one first: it is on top when several are in one place.
+        let i = ends.len()
+        while i > 0 {
+            i -= 1
+            if away(p, ends[i], ends[i]) <= REACH + 2.0 { return .Some(if i == 0 { .A } else if i == 1 { .B } else { .More(i - 2) }) }
+        }
+    }
+    // A shape with one point moves whole by its handle.
+    else { for x in d.ends(bars, e) { if away(p, x, x) <= REACH + 2.0 { return .Some(.Whole) } } }
+    for l in d.art(bars, e).lines { if l.away(p) <= REACH + l.width / 2.0 { return .Some(.Whole) } }
     .None
+}
+
+/// Whether `p` is on a shaded part or a card of it that can be taken hold of.
+pub fn Drawing.covers(d: Drawing, p: (f64, f64), bars: [charts.core.Bar], e: Eye) -> bool {
+    let art = d.art(bars, e)
+    for c in art.cards { if within(c, p) { return true } }
+    if !art.solid { return false }
+    for r in art.rects { if within(r, p) { return true } }
+    for t in art.tris { if in_triangle(p, t.0, t.1, t.2) { return true } }
+    false
+}
+
+fn within(r: ui.PaintRect, p: (f64, f64)) -> bool {
+    p.0 >= r.at.x.to_f64() && p.0 <= (r.at.x + r.at.w).to_f64() && p.1 >= r.at.y.to_f64() && p.1 <= (r.at.y + r.at.h).to_f64()
+}
+
+fn in_triangle(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
+    let (x, y, z) = (turn(a, b, p), turn(b, c, p), turn(c, a, p))
+    (x >= 0.0 && y >= 0.0 && z >= 0.0) || (x <= 0.0 && y <= 0.0 && z <= 0.0)
+}
+
+/// Which side of the line from `a` to `b` the point `p` is on, by its sign.
+fn turn(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 { (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0) }
+
+/// Moves the handle `grip` to a place. A corner or side of a rectangle takes only what it is about,
+/// and so do the target, stop and end of a planned trade.
+pub fn Drawing.reshape(mut d: Drawing, grip: Grip, to: Point) {
+    match grip {
+        .A => d.a = to
+        .B => if d.shape.trade() { d.b.price = to.price } else { d.b = to }
+        .More(i) => {
+            if d.shape == .Zone {
+                if i == 0 || i == 2 { d.a.ms = to.ms }
+                if i == 1 || i == 3 { d.b.ms = to.ms }
+                if i == 1 || i == 4 { d.a.price = to.price }
+                if i == 0 || i == 5 { d.b.price = to.price }
+            }
+            else if d.shape.trade() && i == 1 { d.b.ms = to.ms }
+            else if i < d.more.len() { d.more[i] = to }
+        }
+        .Whole => {}
+    }
+    d.tidy(grip)
 }

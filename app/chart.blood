@@ -52,7 +52,13 @@ pub struct Chart {
     pub feed: u64 = 0
     /// Two places being measured between, or measured last.
     pub measure: Option<(charts.chart.Point, charts.chart.Point)> = .None
+    /// The highest and lowest price to show, after zooming in on a part. Otherwise the candles decide.
+    pub prices: Option<(f64, f64)> = .None
+    /// Views to go back to after zooming in on a part: the time at the right edge, the zoom and the prices.
+    pub views: Vec<(i64, f64, Option<(f64, f64)>)> = []
     pub older: Older = .Ready
+    /// Its indicators are hidden, with their panes.
+    pub bare: bool = false
     /// What the user asked to see here, for the main loop to open.
     pub want: Option<(str, charts.core.Timeframe)> = .None
     /// The indicators in use, worked out for `bars`.
@@ -77,9 +83,16 @@ pub fn Chart.area_h(c: Chart) -> f64 { std.num.max<f64>(c.h - AXIS_H.to_f64(), 1
 /// How many indicators have a pane of their own, with the Lua lines that are drawn in one.
 pub fn Chart.panes(c: Chart) -> u64 {
     let n: u64 = 0
+    if c.bare { return 0 }
     for x in c.series { if !x.spec.kind.over_price() { n += 1 } }
     for x in c.scripts { if x.line is .Some(line) && line.pane { n += 1 } }
     n
+}
+
+/// Which of its indicators is the volume profile, if there is one.
+pub fn Chart.profiled(c: Chart) -> Option<u64> {
+    for i in 0..c.series.len() { if c.series[i].spec.kind == .Profile { return .Some(i) } }
+    .None
 }
 
 /// Height of each pane. The price chart keeps at least 40% of the room.
@@ -90,7 +103,21 @@ pub fn Chart.pane_h(c: Chart) -> f64 {
 /// Height of the price chart alone.
 pub fn Chart.plot_h(c: Chart) -> f64 { std.num.max<f64>(c.area_h() - c.pane_h() * c.panes().to_f64(), 1.0) }
 
-pub fn Chart.scale(c: Chart, log: bool) -> Option<charts.chart.Scale> { charts.chart.fit(c.bars, c.cam, c.plot_w(), c.plot_h(), log) }
+pub fn Chart.scale(c: Chart, log: bool) -> Option<charts.chart.Scale> {
+    if c.prices is .Some((top, bottom)) && !c.bars.is_empty() { return .Some(charts.chart.Scale { top, bottom, h: c.plot_h(), log: log && bottom > 0.0 }) }
+    charts.chart.fit(c.bars, c.cam, c.plot_w(), c.plot_h(), log)
+}
+
+/// How the chart is being looked at, for its drawings.
+pub fn Chart.eye(c: Chart, sc: charts.chart.Scale) -> charts.chart.Eye {
+    charts.chart.Eye { step_ms: c.step_ms, cam: c.cam, sc, w: c.plot_w(), decimals: c.decimals }
+}
+
+/// Moves the prices by a height on screen, if they don't follow the candles.
+fn Chart.lift(mut c: Chart, log: bool, down: f64) {
+    if c.prices is .None { return }
+    if c.scale(log) is .Some(sc) { c.prices = .Some((sc.price(-down), sc.price(sc.h - down))) }
+}
 
 /// Empties the chart for another pair or timeframe. Answers for it will carry `tag`.
 fn Chart.open(mut c: Chart, symbol: str, tf: charts.core.Timeframe, tag: u64) {
@@ -102,6 +129,8 @@ fn Chart.open(mut c: Chart, symbol: str, tf: charts.core.Timeframe, tag: u64) {
     c.note = "Connecting"
     c.older = .Ready
     c.measure = .None
+    c.views = []
+    c.prices = .None
     c.tag = tag
     c.rework()
 }
@@ -282,8 +311,32 @@ fn Chart.rounded(c: Chart, price: f64) -> f64 {
     (price * unit).round() / unit
 }
 
-/// Zooms with the wheel turned by `dy` over `x`.
-fn Chart.wheel(mut c: Chart, dy: f32, x: f32) {
+/// How much closer or further the prices can be shown than they fit by themselves.
+const CLOSEST: f64 = 0.01
+const FURTHEST: f64 = 20.0
+
+/// Whether a place is on the prices beside the price chart, where they can be stretched.
+fn Chart.on_prices(c: Chart, x: f64, y: f64) -> bool { x >= c.plot_w() && y < c.plot_h() }
+
+/// Squeezes the prices together by `factor`, or stretches them if it is below 1. The one at the
+/// height `y` stays where it is.
+fn Chart.squeeze(mut c: Chart, log: bool, factor: f64, y: f64) {
+    let Some(sc) = c.scale(log) else { return }
+    let by = factor
+    if charts.chart.fit(c.bars, c.cam, c.plot_w(), c.plot_h(), log) is .Some(own) {
+        let now = if sc.log && own.log { (sc.top / sc.bottom).ln() / (own.top / own.bottom).ln() } else { (sc.top - sc.bottom) / (own.top - own.bottom) }
+        by = std.num.clamp<f64>(now * factor, std.num.min<f64>(now, CLOSEST), std.num.max<f64>(now, FURTHEST)) / now
+    }
+    c.prices = .Some((sc.price(y - y * by), sc.price(y + (sc.h - y) * by)))
+}
+
+/// Zooms with the wheel turned by `dy`, or two fingers pinched, over a place: the prices if it is on
+/// them, or else the time.
+fn Chart.wheel(mut c: Chart, log: bool, dy: f32, x: f32, y: f32) {
+    if c.on_prices(x.to_f64(), y.to_f64()) {
+        c.squeeze(log, (dy.to_f64() * 0.002).exp(), y.to_f64())
+        return
+    }
     c.cam.zoom((dy.to_f64() * -0.002).exp(), std.num.min<f64>(x.to_f64(), c.plot_w()), c.plot_w())
     c.moved()
 }

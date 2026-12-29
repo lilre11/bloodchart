@@ -1,0 +1,809 @@
+/// The drawing tools: what they make, how drawings are moved, and undo. Pure.
+namespace charts
+
+/// How near a price of the candle under the mouse must be for the weak magnet, in points. The strong
+/// one takes the nearest price however far it is.
+const WEAK_REACH: f64 = 50.0
+const STRONG_REACH: f64 = 1000000.0
+/// How far the mouse must go while it is pressed to be dragging, in points.
+const DRAG_FROM: f64 = 5.0
+/// Most points kept of a brush stroke, and most while it is being drawn.
+const MOST_BRUSH: u64 = 200
+const MOST_MARKER: u64 = 60
+const MOST_RAW: u64 = 4000
+/// Longest text on a chart, on a card, and longest table or link, in bytes.
+const MOST_TEXT: u64 = 120
+const MOST_NOTE: u64 = 300
+const MOST_LINK: u64 = 600
+/// Most points of a path, and how near its first point ends an area, in points.
+const MOST_PATH: u64 = 60
+const CLOSING: f64 = 9.0
+/// Most favourite tools.
+pub const MOST_STARS: u64 = 16
+/// How long the trail of a cursor stays, in milliseconds, and its most points.
+pub const TRAIL_MS: i64 = 700
+const MOST_TRAIL: u64 = 60
+/// Most changes to drawings that can be undone, over all pairs.
+const MOST_STEPS: u64 = 100
+/// Narrowest part of a chart to zoom in on, in points. Less is a click.
+const ZOOM_FROM: f64 = 8.0
+
+/// The icons to put on a chart.
+pub const MARKS: [str; 40] = [
+    "▲", "▼", "◀", "▶", "●", "○", "■", "□",
+    "◆", "◇", "★", "☆", "✓", "✗", "!", "?",
+    "↑", "↓", "←", "→", "↗", "↘", "↙", "↖",
+    "+", "−", "×", "÷", "=", "≈", "%", "$",
+    "€", "£", "¥", "₺", "₿", "♥", "♦", "♠",
+]
+pub const EMOJIS: [str; 48] = [
+    "🚀", "🌕", "🔥", "💎", "🙌", "💰", "💸", "🤑",
+    "📈", "📉", "📊", "🎯", "🐂", "🐻", "🐳", "🦈",
+    "😀", "😂", "😎", "🤔", "😱", "😭", "😡", "😴",
+    "👍", "👎", "👀", "🙏", "💪", "👏", "🤝", "✋",
+    "✅", "❌", "⚠️", "⛔", "❓", "❗", "💡", "🔔",
+    "⏰", "⏳", "🔒", "🔑", "🏆", "🎉", "💣", "🧨",
+]
+
+/// How the mouse looks over a chart, and what it does there while no tool is in hand.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Cursor {
+    /// Lines through the mouse, with the time and price at the axes.
+    Cross
+    Dot
+    /// Only the system's own.
+    Arrow
+    /// A red spot with a trail, to point things out to others.
+    Demonstration
+    /// A trail of sparks.
+    Magic
+    /// Deletes the drawings it is pressed on.
+    Eraser
+}
+
+/// Where new drawings show.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Sync { Everywhere, Layout, Chart }
+
+/// The tools at hand, saved: the keys of the favourites, whether their bar shows, the tool last used
+/// from each menu, and the layout that is open.
+@derive(Eq, Show, std.Json)
+pub struct Shelf {
+    pub stars: Vec<str> = []
+    pub shown: bool = true
+    pub last: Vec<str> = []
+    pub layout: str = ""
+    /// What new drawings start with.
+    pub choices: Vec<Choice> = []
+    pub account: str = ""
+    pub risk: str = "1"
+}
+
+/// How the tools behave. It is saved.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Habits {
+    /// Points snap to a candle's open, high, low or close.
+    pub magnet: bool = true
+    /// However far those are, and not just near them.
+    pub strong: bool = false
+    /// Also to the lines of indicators over the prices.
+    pub lines: bool = false
+    /// A tool stays in hand after it made a drawing.
+    pub keep: bool = false
+    /// Drawings can't be moved, changed or deleted with the mouse.
+    pub locked: bool = false
+    /// Drawings don't show, nor indicators, nor paper orders and what is held.
+    pub hidden: bool = false
+    pub bare: bool = false
+    pub calm: bool = false
+    pub cursor: Cursor = .Cross
+    pub look: charts.chart.Look = .Candles
+    pub sync: Sync = .Everywhere
+    /// Two charts always show the same pair.
+    pub linked: bool = false
+}
+
+/// The drawings of a pair as they were before a change.
+pub struct Before { pub symbol: str, pub was: Vec<charts.chart.Drawing> }
+
+/// Puts every tool down.
+fn State.put_down(mut s: State) {
+    s.tool = .None
+    s.placed = []
+    s.painting = false
+    if s.stretching { s.chart.measure = .None }
+    s.stretching = false
+    s.press = .None
+    s.fly = .Shut
+    s.measuring = false
+    s.zooming = false
+    s.zoom_from = .None
+    s.replay.picking = false
+    s.picked = .None
+    s.erasing = false
+    // The eraser is put down like a tool, so it doesn't delete by surprise later.
+    if s.habits.cursor == .Eraser { s.habits.cursor = .Cross }
+}
+
+/// Picks up a drawing tool.
+fn State.take_tool(mut s: State, shape: charts.chart.Shape) {
+    s.end_words()
+    s.put_down()
+    s.tool = .Some(shape)
+    let i = shape.index()
+    let group = charts.chart.group_of(i)
+    if s.last_of(group) != i {
+        let left: Vec<str> = [charts.chart.KINDS[i].key]
+        for x in s.shelf.last { if charts.chart.tool(x) is .Some(k) && charts.chart.group_of(k) != group { left.push(x.clone()) } }
+        s.shelf.last = move left
+        s.resave = true
+    }
+    // A drawing that vanished as soon as it was made would look lost.
+    if s.habits.hidden {
+        s.habits.hidden = false
+        s.resave = true
+    }
+}
+
+/// The tool last used from one of the toolbar's menus, or its first.
+pub fn State.last_of(s: State, group: u64) -> u64 {
+    for x in s.shelf.last { if charts.chart.tool(x) is .Some(i) && charts.chart.group_of(i) == group { return i } }
+    for i in 0..charts.chart.KINDS.len { if charts.chart.group_of(i) == group { return i } }
+    0
+}
+
+/// Hides a part of what is on the charts, or shows it again.
+fn State.hide(mut s: State, part: Part) {
+    s.end_words()
+    match part {
+        .Drawings => s.habits.hidden = !s.habits.hidden
+        .Indicators => s.habits.bare = !s.habits.bare
+        .Orders => s.habits.calm = !s.habits.calm
+        .All => {
+            let on = !(s.habits.hidden && s.habits.bare && s.habits.calm)
+            s.habits.hidden = on
+            s.habits.bare = on
+            s.habits.calm = on
+        }
+    }
+    if s.habits.hidden { s.put_down() }
+    s.fly = .Shut
+    s.resave = true
+}
+
+/// Whether anything is hidden.
+pub fn State.hiding(s: State) -> bool { s.habits.hidden || s.habits.bare || s.habits.calm }
+
+/// Whether there is something that the bin can take off the chart.
+pub fn State.droppable(s: State) -> bool { (!s.habits.locked && !s.showing().is_empty()) || s.indicators() > 0 }
+
+/// How many indicators the active chart has, with the Lua ones.
+pub fn State.indicators(s: State) -> u64 {
+    let n = s.chart.series.len()
+    for i in 0..s.chart.scripts.len() { if s.chart.lua_shown(i) { n += 1 } }
+    n
+}
+
+/// Adds the mouse to its trail.
+fn State.leave_trail(mut s: State, p: (f64, f64)) {
+    if s.habits.cursor != .Demonstration && s.habits.cursor != .Magic { return }
+    s.trail.push((p.0, p.1, s.now_ms))
+    if s.trail.len() > MOST_TRAIL { s.trail = s.trail[1..s.trail.len()].to_vec() }
+}
+
+/// Lets the oldest part of the trail go. Returns whether there was a trail, which then has to be
+/// painted again.
+pub fn State.fade(mut s: State) -> bool {
+    if s.trail.is_empty() { return false }
+    let left: Vec<(f64, f64, i64)> = []
+    for x in s.trail { if s.now_ms - x.2 < TRAIL_MS && x.2 <= s.now_ms { left.push(x) } }
+    s.trail = move left
+    true
+}
+
+/// Deletes the drawing at a place in the plot. What goes between pressing and letting go is one change.
+fn State.erase(mut s: State, p: (f64, f64)) {
+    let .Some((i, _)) = s.under(p) else { return }
+    if !s.erased { s.record(s.mine()) }
+    s.erased = true
+    s.leave_out(s.drawings[i].id)
+    s.picked = .None
+    s.resave = true
+}
+
+/// Whether a drawing shows on a chart: its pair, and the layout and side it was made for.
+pub fn State.shows(s: State, d: charts.chart.Drawing, c: Chart) -> bool {
+    if d.symbol != c.symbol || (!d.layout.is_empty() && d.layout != s.shelf.layout) { return false }
+    let right = if c.feed == s.chart.feed { s.on_right } else { !s.on_right }
+    d.side == 0 || !s.split() || (d.side == 2) == right
+}
+
+/// The drawings that show on the active chart.
+pub fn State.showing(s: State) -> Vec<charts.chart.Drawing> {
+    let out: Vec<charts.chart.Drawing> = []
+    for d in s.drawings { if s.shows(d, s.chart) { out.push(d.clone()) } }
+    out
+}
+
+/// Gives a layout saved under another name its own copy of the drawings made only for the open one.
+fn State.copy_layout(mut s: State, from: str, to: str) {
+    if from.is_empty() || from == to { return }
+    let copies: Vec<charts.chart.Drawing> = []
+    for d in s.drawings {
+        if d.layout != from { continue }
+        let copy = d.clone()
+        copy.layout = to.clone()
+        copies.push(move copy)
+    }
+    if copies.is_empty() { return }
+    for d in copies {
+        s.last_id = s.next_id()
+        let copy = d.clone()
+        copy.id = s.last_id
+        s.drawings.push(move copy)
+    }
+    // Undoing an earlier change would take the copies away.
+    s.past = []
+    s.future = []
+}
+
+/// Has the drawings of a layout that is deleted show in every layout, rather than nowhere.
+fn State.free_layout(mut s: State, name: str) {
+    if s.shelf.layout == name { s.shelf.layout = "" }
+    for i in 0..s.drawings.len() { if s.drawings[i].layout == name { s.drawings[i].layout = "" } }
+    for i in 0..s.past.len() { for k in 0..s.past[i].was.len() { if s.past[i].was[k].layout == name { s.past[i].was[k].layout = "" } } }
+    for i in 0..s.future.len() { for k in 0..s.future[i].was.len() { if s.future[i].was[k].layout == name { s.future[i].was[k].layout = "" } } }
+}
+
+/// The exact time and price at a place in the plot: not the middle of a candle, not rounded, not snapped.
+fn State.loose(s: State, p: (f64, f64)) -> Option<charts.chart.Point> {
+    if s.scale() is .Some(sc) {
+        .Some(charts.chart.Point { ms: charts.chart.when(s.chart.bars, s.chart.step_ms, s.chart.cam.at(p.0, s.chart.plot_w())), price: sc.price(p.1) })
+    } else { .None }
+}
+
+/// Whether a tool is in hand or something with two ends is being made.
+fn State.busy(s: State) -> bool { s.tool is .Some(_) || s.measuring || s.stretching || s.zooming }
+
+/// Whether the magnet pulls now. Holding Ctrl turns it around.
+pub fn State.pulls(s: State) -> bool { s.habits.magnet != s.ctrl }
+
+/// The price that the magnet pulls to at a place in the plot, if any: of the candle under it, and of the
+/// indicators there if those count.
+fn State.pulled(s: State, p: (f64, f64)) -> Option<f64> {
+    if !s.pulls() { return .None }
+    let sc = s.scale()?
+    let i = s.chart.cam.pick(p.0, s.chart.plot_w(), s.chart.bars.len())?
+    let bar = charts.chart.as_shown(s.chart.bars, i, s.habits.look)
+    let prices: Vec<f64> = if s.habits.look == .Line { [bar.close] } else { [bar.high, bar.low, bar.open, bar.close] }
+    if s.habits.lines && !s.chart.bare {
+        for x in s.chart.series {
+            if x.spec.kind.over_price() && i < x.at.len() { for k in 0..x.spec.kind.lines() { prices.push(x.at[i][k]) } }
+        }
+        for x in s.chart.scripts { if x.line is .Some(line) && !line.pane && i < line.at.len() { prices.push(line.at[i][0]) } }
+    }
+    charts.chart.snap(prices, p.1, sc, if s.habits.strong { STRONG_REACH } else { WEAK_REACH })
+}
+
+/// The moment and price under the mouse, at the middle of a candle, or the price the magnet pulls to.
+pub fn State.point(s: State, p: (f64, f64)) -> Option<charts.chart.Point> {
+    let sc = s.scale()?
+    let at = s.chart.cam.at(p.0, s.chart.plot_w()).floor() + 0.5
+    .Some(charts.chart.Point { ms: charts.chart.when(s.chart.bars, s.chart.step_ms, at), price: s.pulled(p) ?? s.chart.rounded(sc.price(p.1)) })
+}
+
+/// Where a point of this shape goes. Text and icons go exactly where the mouse is if the magnet doesn't
+/// pull, and brushes always.
+fn State.aim(s: State, shape: charts.chart.Shape, p: (f64, f64)) -> Option<charts.chart.Point> {
+    if shape == .AnchoredText { return .Some(s.eye()?.pinned(p)) }
+    if shape.brushed() || (shape.free() && s.pulled(p) is .None) { s.loose(p) } else { s.point(p) }
+}
+
+/// Whether Shift keeps the line between its points straight, or its box a square.
+fn straightens(shape: charts.chart.Shape) -> bool {
+    match shape {
+        .Line | .Ray | .Extended | .Info | .Angle | .Arrow | .ArrowMarker | .Path | .Polyline => true
+        _ => false
+    }
+}
+/// Whether it is one level line, which is always under the mouse while it is dragged.
+fn level_line(shape: charts.chart.Shape) -> bool { shape == .Level || shape == .LevelRay }
+fn squares(shape: charts.chart.Shape) -> bool {
+    match shape {
+        .Zone | .Image | .FibCircles | .GannBox | .GannSquare => true
+        _ => false
+    }
+}
+
+/// The same for a point across from another one. With Shift a line goes level, upright or at 45 degrees,
+/// and a rectangle is a square.
+fn State.steer(s: State, shape: charts.chart.Shape, from: charts.chart.Point, p: (f64, f64)) -> Option<charts.chart.Point> {
+    if !s.shift || !(straightens(shape) || squares(shape)) { return s.aim(shape, p) }
+    let sc = s.scale()?
+    let (w, step) = (s.chart.plot_w(), s.chart.step_ms)
+    let a = (s.chart.cam.x(charts.chart.place(s.chart.bars, step, from.ms), w), sc.y(from.price))
+    // To the middle of a candle first, so the angle is right there.
+    let x = s.chart.cam.x(s.chart.cam.at(p.0, w).floor() + 0.5, w)
+    let to = if straightens(shape) { charts.chart.straight(a, (x, p.1)) } else { charts.chart.square(a, (x, p.1)) }
+    .Some(charts.chart.Point {
+        ms: if to.0 == a.0 { from.ms } else { charts.chart.when(s.chart.bars, step, s.chart.cam.at(to.0, w)) }
+        price: if to.1 == a.1 { from.price } else { s.chart.rounded(sc.price(to.1)) }
+    })
+}
+
+/// Whether the mouse is about to place or is moving a point, so the crosshair shows where it goes.
+pub fn State.aiming(s: State) -> bool {
+    if s.drag is .Some(drag) { return drag.grip != .Whole || level_line(drag.was.shape) }
+    if s.tool is .Some(shape) { return !shape.brushed() && shape != .AnchoredText }
+    s.measuring || s.stretching
+}
+
+/// A drawing through these points, which may not be all of them yet. `id` is 0 while it isn't kept.
+fn State.sketch(s: State, id: u64, shape: charts.chart.Shape, points: [charts.chart.Point]) -> Option<charts.chart.Drawing> {
+    if points.len == 0 { return .None }
+    let a = points[0]
+    let d = charts.chart.Drawing { id, symbol: s.chart.symbol.clone(), shape, a, b: if points.len > 1 { points[1] } else { a } }
+    if points.len > 2 { d.more = points[2..points.len].to_vec() }
+    s.dress(mut d)
+    if shape == .Mark { d.text = s.mark.clone() }
+    if shape == .Emoji { d.text = s.emoji.clone() }
+    if shape == .Sticker { d.text = s.sticker.clone() }
+    if s.habits.sync != .Everywhere { d.layout = s.shelf.layout.clone() }
+    if s.habits.sync == .Chart { d.side = if s.on_right { 2 } else { 1 } }
+    if !shape.brushed() && points.len >= shape.clicks() {
+        d.complete(s.chart.bars, s.eye()?)
+        if shape.trade() {
+            d.b.price = s.chart.rounded(d.b.price)
+            d.more[0].price = s.chart.rounded(d.more[0].price)
+        }
+    }
+    .Some(move d)
+}
+
+/// The drawing being made, up to the mouse.
+fn making(s: State) -> Option<charts.chart.Drawing> {
+    let shape = s.tool?
+    if shape.brushed() { return if s.painting { s.sketch(0, shape, s.placed) } else { .None } }
+    let at = s.chart.at?
+    if at.0.to_f64() >= s.chart.plot_w() || at.1.to_f64() >= s.chart.plot_h() || at.1 < 0.0 { return .None }
+    if shape == .Text || shape == .AnchoredText || (s.placed.is_empty() && shape.clicks() > 1) { return .None }
+    let points = s.placed.clone()
+    let p = (at.0.to_f64(), at.1.to_f64())
+    points.push((if points.is_empty() { s.aim(shape, p) } else { s.steer(shape, points[points.len() - 1], p) })?)
+    s.sketch(0, shape, points)
+}
+
+/// The open pair's drawings.
+fn State.mine(s: State) -> Vec<charts.chart.Drawing> {
+    let out: Vec<charts.chart.Drawing> = []
+    for d in s.drawings { if d.symbol == s.chart.symbol { out.push(d.clone()) } }
+    out
+}
+
+/// Keeps how the open pair's drawings were, for undo. What was undone before can't come back then.
+fn State.record(mut s: State, was: [charts.chart.Drawing]) {
+    s.staking = .None
+    let left: Vec<Before> = []
+    for x in s.future { if x.symbol != s.chart.symbol { left.push(Before { symbol: x.symbol.clone(), was: x.was.clone() }) } }
+    s.future = move left
+    s.past.push(Before { symbol: s.chart.symbol.clone(), was: was.to_vec() })
+    if s.past.len() > MOST_STEPS { try { let _ = s.past.remove(0)? } catch { std.NotFound { .. } => {} } }
+}
+
+/// Undoes the open pair's last change to its drawings, or with `again` does the last undone one again.
+fn State.travel(mut s: State, again: bool) {
+    s.end_words()
+    if !again && !s.placed.is_empty() && !s.painting {
+        // Of a drawing being made, only the last point goes.
+        s.placed = s.placed[0..s.placed.len() - 1].to_vec()
+        return
+    }
+    if s.painting || s.drag is .Some(_) { return }
+    let found = last_step(if again { s.future } else { s.past }, s.chart.symbol)
+    let .Some(i) = found else { return }
+    let now = Before { symbol: s.chart.symbol.clone(), was: s.mine() }
+    let back = if again { s.future[i].was.clone() } else { s.past[i].was.clone() }
+    if again {
+        try { let _ = s.future.remove(i)? } catch { std.NotFound { .. } => {} }
+        s.past.push(move now)
+    } else {
+        try { let _ = s.past.remove(i)? } catch { std.NotFound { .. } => {} }
+        s.future.push(move now)
+    }
+    let all: Vec<charts.chart.Drawing> = []
+    for d in s.drawings { if d.symbol != s.chart.symbol { all.push(d.clone()) } }
+    for d in back { all.push(d.clone()) }
+    s.drawings = move all
+    s.picked = .None
+    s.staking = .None
+    s.resave = true
+}
+
+/// The newest of these steps that is about this pair.
+fn last_step(steps: [Before], symbol: str) -> Option<u64> {
+    let i = steps.len
+    while i > 0 {
+        i -= 1
+        if steps[i].symbol == symbol { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether there is something to undo, or with `again` to do again.
+pub fn State.can_travel(s: State, again: bool) -> bool {
+    (!again && !s.placed.is_empty()) || last_step(if again { s.future } else { s.past }, s.chart.symbol) is .Some(_)
+}
+
+/// Uses the tool in hand at a place in the plot. The last point finishes the drawing.
+fn State.put_point(mut s: State, shape: charts.chart.Shape, p: (f64, f64)) {
+    let .Some(b) = if s.placed.is_empty() { s.aim(shape, p) } else { s.steer(shape, s.placed[s.placed.len() - 1], p) } else { return }
+    if s.showing().len() >= MOST_DRAWINGS {
+        s.put_down()
+        return
+    }
+    // An area ends where it began.
+    if shape == .Polyline && s.placed.len() > 2 && s.eye() is .Some(e) {
+        let first = e.spot(s.chart.bars, shape, s.placed[0])
+        if (first.0 - p.0).abs() < CLOSING && (first.1 - p.1).abs() < CLOSING {
+            s.placed.push(s.placed[0])
+            s.finish(shape)
+            return
+        }
+    }
+    s.placed.push(b)
+    if shape.brushed() { s.painting = true }
+    else if shape.open() { if s.placed.len() >= MOST_PATH { s.finish(shape) } }
+    else if s.placed.len() >= shape.clicks() { s.finish(shape) }
+}
+
+/// Ends a drawing that takes any number of points, if it has enough.
+fn State.end_path(mut s: State) {
+    if s.tool is .Some(shape) && shape.open() && s.placed.len() > 1 { s.finish(shape) }
+}
+
+/// An id for a new drawing. Those of drawings that were undone aren't used again, because they may
+/// come back.
+fn State.next_id(s: State) -> u64 {
+    let id = s.last_id + 1
+    for d in s.drawings { id = std.num.max<u64>(id, d.id + 1) }
+    id
+}
+
+/// Keeps the drawing through the points placed, and puts the tool down unless it should stay in hand.
+fn State.finish(mut s: State, shape: charts.chart.Shape) {
+    let points = std.mem.replace(mut s.placed, [])
+    let id = s.next_id()
+    let .Some(d) = s.sketch(id, shape, points) else { return }
+    s.record(s.mine())
+    s.last_id = id
+    s.drawings.push(move d)
+    // Several brush strokes usually belong together.
+    let stay = s.habits.keep || shape.brushed()
+    if !stay { s.tool = .None }
+    s.picked = if stay || s.habits.locked { .None } else { .Some(id) }
+    if shape.writes() {
+        // It is saved once something is written.
+        s.words = .Some(id)
+        s.focus = true
+    } else { s.resave = true }
+}
+
+/// Follows the mouse with the brush, kept inside the plot.
+fn State.paint_to(mut s: State, p: (f64, f64)) {
+    let at = (std.num.clamp<f64>(p.0, 0.0, s.chart.plot_w()), std.num.clamp<f64>(p.1, 0.0, s.chart.plot_h()))
+    if s.placed.len() < MOST_RAW && s.loose(at) is .Some(b) && s.placed[s.placed.len() - 1] != b { s.placed.push(b) }
+}
+
+/// Lifts the brush and keeps the stroke with fewer points, chosen so it looks the same.
+fn State.lift(mut s: State) {
+    s.painting = false
+    let .Some(sc) = s.scale() else {
+        s.placed = []
+        return
+    }
+    let path: Vec<(f64, f64)> = []
+    for x in s.placed { path.push((s.chart.cam.x(charts.chart.place(s.chart.bars, s.chart.step_ms, x.ms), s.chart.plot_w()), sc.y(x.price))) }
+    let slack: f64 = 0.5
+    let kept = charts.chart.thin(path, slack)
+    let most = if s.tool == .Some(.Highlighter) { MOST_MARKER } else { MOST_BRUSH }
+    while kept.len() > most {
+        if slack < 3.0 {
+            slack *= 1.5
+            kept = charts.chart.thin(path, slack)
+            continue
+        }
+        // More slack would turn a dense scribble into a straight line, so every other point goes.
+        let few: Vec<u64> = []
+        for i in 0..kept.len() { if i % 2 == 0 || i + 1 == kept.len() { few.push(kept[i]) } }
+        kept = move few
+    }
+    let points: Vec<charts.chart.Point> = []
+    for i in kept { points.push(s.placed[i]) }
+    s.placed = move points
+    // A click without a move draws nothing.
+    if s.placed.len() < 2 { s.placed = [] }
+    else if s.tool is .Some(shape) { s.finish(shape) }
+}
+
+/// Which of the open pair's drawings is at a place in the plot, and what of it. The newest is on top,
+/// but its shaded part is under every line and handle.
+fn State.under(s: State, p: (f64, f64)) -> Option<(u64, charts.chart.Grip)> {
+    if s.habits.locked || s.habits.hidden { return .None }
+    let e = s.eye()?
+    let shade: Option<u64> = .None
+    let i = s.drawings.len()
+    while i > 0 {
+        i -= 1
+        if !s.shows(s.drawings[i], s.chart) { continue }
+        if s.drawings[i].hit(p, s.chart.bars, e) is .Some(grip) { return .Some((i, grip)) }
+        if shade is .None && s.drawings[i].covers(p, s.chart.bars, e) { shade = .Some(i) }
+    }
+    .Some((shade?, .Whole))
+}
+
+/// The drawing whose handles show because the mouse is on it, though it isn't picked.
+pub fn State.touched(s: State) -> Option<u64> {
+    if s.busy() || s.held is .Some(_) || s.drag is .Some(_) || s.replay.picking { return .None }
+    let at = s.chart.at?
+    let p = (at.0.to_f64(), at.1.to_f64())
+    if p.0 >= s.chart.plot_w() || p.1 >= s.chart.plot_h() { return .None }
+    .Some(s.drawings[s.under(p)?.0].id)
+}
+
+/// Takes hold of the drawing under the mouse. With Ctrl it takes a copy of it. Returns whether there
+/// was one.
+fn State.take_drawing(mut s: State, p: (f64, f64), clicks: u32) -> bool {
+    let .Some((i, grip)) = s.under(p) else { return false }
+    let was = s.drawings[i].clone()
+    s.picked = .Some(was.id)
+    if clicks == 2 && was.shape.writes() {
+        s.record(s.mine())
+        s.words = .Some(was.id)
+        s.focus = true
+        return true
+    }
+    let fresh = s.ctrl && grip == .Whole && s.showing().len() < MOST_DRAWINGS
+    if fresh {
+        s.last_id = s.next_id()
+        was.id = s.last_id
+        s.drawings.push(was.clone())
+        s.picked = .Some(was.id)
+    }
+    s.drag = .Some(Drag { grip, was, from: p, fresh })
+    true
+}
+
+/// Moves the drawing being held to follow the mouse.
+fn State.pull(mut s: State, p: (f64, f64)) {
+    let .Some(sc) = s.scale() else { return }
+    let .Some(drag) = std.mem.replace(mut s.drag, .None) else { return }
+    let now = drag.was.clone()
+    // A copy follows the mouse freely, because Ctrl is what made it.
+    let level: Option<f64> = if drag.fresh { .None } else { s.pulled(p) }
+    if now.shape == .AnchoredText {
+        if s.eye() is .Some(e) {
+            let at = e.spot(s.chart.bars, now.shape, drag.was.a)
+            now.a = e.pinned((at.0 + p.0 - drag.from.0, at.1 + p.1 - drag.from.1))
+        }
+    } else if drag.grip == .Whole {
+        let (right, down) = (p.0 - drag.from.0, p.1 - drag.from.1)
+        // With Shift it moves only sideways or only up and down.
+        if s.shift { if right.abs() >= down.abs() { down = 0.0 } else { right = 0.0 } }
+        let bars = (right / s.chart.cam.per_bar).round()
+        now.a = s.shifted(now.a, bars, sc, down)
+        now.b = s.shifted(now.b, bars, sc, down)
+        for i in 0..now.more.len() { now.more[i] = s.shifted(now.more[i], bars, sc, down) }
+        // A price level is a single point, so the magnet pulls it.
+        if level_line(now.shape) && level is .Some(price) { now.a.price = price }
+    } else {
+        let across = if drag.grip == .A { now.b } else { now.a }
+        let end = drag.grip == .A || drag.grip == .B
+        let .Some(to) = if end { s.steer(now.shape, across, p) } else { s.point(p) } else {
+            s.drag = .Some(move drag)
+            return
+        }
+        now.reshape(drag.grip, to)
+    }
+    for i in 0..s.drawings.len() { if s.drawings[i].id == now.id { s.drawings[i] = now.clone() } }
+    s.drag = .Some(move drag)
+}
+
+/// Lets go of the drawing being held. A copy that wasn't moved goes again.
+fn State.let_go(mut s: State) {
+    let .Some(drag) = std.mem.replace(mut s.drag, .None) else { return }
+    let was: Vec<charts.chart.Drawing> = []
+    let moved = false
+    for d in s.mine() {
+        if d.id != drag.was.id {
+            was.push(d.clone())
+            continue
+        }
+        moved = d != drag.was
+        if !drag.fresh { was.push(drag.was.clone()) }
+    }
+    if moved {
+        s.record(was)
+        s.resave = true
+    } else if drag.fresh {
+        s.leave_out(drag.was.id)
+        s.picked = .None
+    }
+}
+
+/// Takes a drawing off the chart.
+fn State.leave_out(mut s: State, id: u64) {
+    let left: Vec<charts.chart.Drawing> = []
+    for d in s.drawings { if d.id != id { left.push(d.clone()) } }
+    s.drawings = move left
+}
+
+/// A point moved by whole bars and by a height on screen, so a drawing keeps its look on any scale.
+fn State.shifted(s: State, p: charts.chart.Point, bars: f64, sc: charts.chart.Scale, down: f64) -> charts.chart.Point {
+    let ms = if bars == 0.0 { p.ms } else { charts.chart.when(s.chart.bars, s.chart.step_ms, charts.chart.place(s.chart.bars, s.chart.step_ms, p.ms) + bars) }
+    charts.chart.Point { ms, price: s.chart.rounded(sc.price(sc.y(p.price) + down)) }
+}
+
+/// Deletes the picked drawing.
+fn State.drop_drawing(mut s: State) {
+    let id = s.picked ?? return
+    s.record(s.mine())
+    s.leave_out(id)
+    s.picked = .None
+    s.drag = .None
+    s.words = .None
+    s.resave = true
+}
+
+/// Deletes all drawings that show on the active chart. Undo brings them back.
+fn State.drop_drawings(mut s: State) {
+    s.fly = .Shut
+    if s.habits.locked || s.showing().is_empty() { return }
+    s.put_down()
+    s.record(s.mine())
+    let left: Vec<charts.chart.Drawing> = []
+    for d in s.drawings { if !s.shows(d, s.chart) { left.push(d.clone()) } }
+    s.drawings = move left
+    s.resave = true
+}
+
+/// The text being written on the chart, if any.
+pub fn State.writing(s: State) -> Option<charts.chart.Drawing> {
+    let id = s.words?
+    for d in s.drawings { if d.id == id { return .Some(d.clone()) } }
+    .None
+}
+
+/// The most bytes that can be written for a shape.
+fn most_words(shape: charts.chart.Shape) -> u64 {
+    match shape {
+        .Text | .AnchoredText => MOST_TEXT
+        .Table | .Image | .Post | .Idea => MOST_LINK
+        _ => MOST_NOTE
+    }
+}
+
+fn State.write(mut s: State, text: str) {
+    let id = s.words ?? return
+    for i in 0..s.drawings.len() {
+        if s.drawings[i].id != id || s.drawings[i].text == text { continue }
+        let most = most_words(s.drawings[i].shape)
+        s.drawings[i].text = if text.len() <= most { text.clone() } else { text[0..text.floor_char_boundary(most)].clone() }
+        // What an earlier link led to.
+        s.drawings[i].note = ""
+    }
+    s.resave = true
+}
+
+/// The name and number in a link to a post on X, or nothing if it is no such link.
+pub fn post_link(text: str) -> Option<(str, str)> {
+    let parts: Vec<str> = []
+    for x in std.text.split(text.trim(), "/") { if !x.is_empty() { parts.push(x.clone()) } }
+    let i: u64 = 0
+    if parts.len() > 0 && (parts[0] == "https:" || parts[0] == "http:") { i = 1 }
+    if parts.len() < i + 4 || parts[i + 2] != "status" { return .None }
+    let host = std.text.ascii_lower_str(parts[i])
+    let known = false
+    for x in ["x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"] { if host == x { known = true } }
+    let digits: u64 = 0
+    let counting = true
+    for ch: u32 in parts[i + 3].chars() {
+        if ch < 48 || ch > 57 { counting = false }
+        if counting { digits += 1 }
+    }
+    for ch: u32 in parts[i + 1].chars() { if !((ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95) { return .None } }
+    if known && digits > 0 { .Some((parts[i + 1].clone(), parts[i + 3][0..digits].clone())) } else { .None }
+}
+
+/// Takes in what a post on X says, or why it can't be shown, if the drawing still has that link.
+pub fn State.posted(mut s: State, id: u64, link: str, note: str) {
+    for i in 0..s.drawings.len() {
+        if s.drawings[i].id == id && s.drawings[i].text == link { s.drawings[i].note = note.clone() }
+    }
+    s.resave = true
+}
+
+/// Ends writing on the chart. Empty text goes, and if nothing changed there is nothing to undo.
+fn State.end_words(mut s: State) {
+    let id = s.words ?? return
+    s.words = .None
+    let left: Vec<charts.chart.Drawing> = []
+    let symbol = s.chart.symbol.clone()
+    for d in s.drawings {
+        if d.id == id {
+            symbol = d.symbol.clone()
+            if d.shape == .Post && d.note.is_empty() && !d.text.trim().is_empty() { s.need_posts.push((id, d.text.clone())) }
+        }
+        if d.id == id && d.shape.needs_words() && d.text.trim().is_empty() { s.picked = .None }
+        else { left.push(d.clone()) }
+    }
+    s.drawings = move left
+    let last = s.past.len()
+    if last > 0 && s.past[last - 1].symbol == symbol && symbol == s.chart.symbol && s.past[last - 1].was == s.mine() {
+        try { let _ = s.past.remove(last - 1)? } catch { std.NotFound { .. } => {} }
+    }
+    s.resave = true
+}
+
+/// Shows only the part of the chart between where the zoom tool began and `p`, as near as the zoom goes,
+/// and puts the tool down. A part without height keeps prices that follow the candles.
+fn State.end_zoom(mut s: State, p: (f64, f64)) {
+    let .Some(from) = std.mem.replace(mut s.zoom_from, .None) else { return }
+    s.zooming = false
+    let .Some(sc) = s.scale() else { return }
+    let w = s.chart.plot_w()
+    let x0 = std.num.clamp<f64>(s.chart.cam.x(charts.chart.place(s.chart.bars, s.chart.step_ms, from.ms), w), 0.0, w)
+    let x1 = std.num.clamp<f64>(p.0, 0.0, w)
+    if (x1 - x0).abs() < ZOOM_FROM { return }
+    let (lo, hi) = (s.chart.cam.at(std.num.min<f64>(x0, x1), w), s.chart.cam.at(std.num.max<f64>(x0, x1), w))
+    s.chart.views.push((charts.chart.when(s.chart.bars, s.chart.step_ms, s.chart.cam.right), s.chart.cam.per_bar, s.chart.prices))
+    let (y0, y1) = (sc.y(from.price), std.num.clamp<f64>(p.1, 0.0, sc.h))
+    s.chart.prices = if (y1 - y0).abs() < ZOOM_FROM { .None } else { .Some((sc.price(std.num.min<f64>(y0, y1)), sc.price(std.num.max<f64>(y0, y1)))) }
+    s.chart.cam.per_bar = std.num.clamp<f64>(w / (hi - lo), 0.05, 80.0)
+    s.chart.cam.right = (lo + hi) / 2.0 + w / s.chart.cam.per_bar / 2.0
+    s.chart.moved()
+}
+
+/// Goes back to the view before the last zoom to a part.
+fn State.zoom_back(mut s: State) {
+    let n = s.chart.views.len()
+    if n == 0 { return }
+    let was = s.chart.views[n - 1]
+    s.chart.views = s.chart.views[0..n - 1].to_vec()
+    s.chart.cam.per_bar = was.1
+    s.chart.cam.right = charts.chart.place(s.chart.bars, s.chart.step_ms, was.0)
+    s.chart.prices = was.2
+    s.chart.moved()
+}
+
+/// Opens the next or previous pair of the watchlist. From a pair that isn't in it, the first or last.
+fn State.step_watched(mut s: State, by: i64) {
+    let n = s.watched.len().to_i64()
+    if n == 0 { return }
+    // A pair that was asked for but isn't open yet counts, so quick presses go on from there.
+    let here = if s.chart.want is .Some(want) { want.0.clone() } else { s.chart.symbol.clone() }
+    let to: i64 = if by > 0 { 0 } else { n - 1 }
+    if !s.chart.file { for i in 0..s.watched.len() { if s.watched[i] == here { to = (i.to_i64() + by + n) % n } } }
+    s.go(s.watched[to.to_u64()].clone())
+}
+
+/// Has the other chart follow when the active one opens another pair.
+fn State.follow_pair(mut s: State) {
+    if !s.habits.linked || s.beside.is_empty() || s.beside[0].file { return }
+    let symbol = if s.chart.want is .Some(want) { want.0.clone() } else if s.chart.file { return } else { s.chart.symbol.clone() }
+    let theirs = if s.beside[0].want is .Some(want) { want.0.clone() } else { s.beside[0].symbol.clone() }
+    if symbol != theirs { s.beside[0].want = .Some((symbol, s.beside[0].tf)) }
+}
+
+/// The candle of `c` in which the candle under the mouse on `other` begins, and the price under the
+/// mouse if both show the same pair.
+pub fn beside_mouse(c: Chart, other: Chart, log: bool) -> Option<(u64, Option<f64>)> {
+    let at = other.at?
+    let (x, y) = (at.0.to_f64(), at.1.to_f64())
+    if x >= other.plot_w() || y < 0.0 || y >= other.area_h() || c.bars.is_empty() { return .None }
+    let i = other.cam.pick(x, other.plot_w(), other.bars.len())?
+    let to = charts.chart.place(c.bars, c.step_ms, other.bars[i].open_ms).floor()
+    if to < 0.0 || to >= c.bars.len().to_f64() { return .None }
+    let price: Option<f64> = .None
+    if c.symbol == other.symbol && y < other.plot_h() && other.scale(log) is .Some(sc) { price = .Some(sc.price(y)) }
+    .Some((to.to_u64(), price))
+}

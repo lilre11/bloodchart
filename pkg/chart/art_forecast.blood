@@ -1,0 +1,318 @@
+/// How planned trades, forecasts, volume tools and measurers look.
+namespace charts.chart
+
+/// Most bars of a copied pattern, most candles of a ghost feed, and the rows of a volume profile.
+const MOST_COPIED: u64 = 120
+const MOST_GHOSTS: u64 = 80
+const ROWS: u64 = 24
+
+/// How far a price is from another, such as "+1.25%".
+pub fn away_text(from: f64, to: f64) -> str {
+    let p = if from > 0.0 { (to - from) / from * 100.0 } else { 0.0 }
+    "${if p >= 0.0 { "+" } else { "" }}${show_price(p, 2)}%"
+}
+
+fn forecast_art(mut o: Art, d: Drawing, p: [(f64, f64)], bars: [charts.core.Bar], e: Eye) {
+    let (a, b) = (p[0], p[1])
+    match d.shape {
+        .Long | .Short => trade(mut o, d, bars, e)
+        .Forecast => {
+            let up = b.1 <= a.1
+            let ink = if up { UP } else { DOWN }
+            let bend = (a.0 + (b.0 - a.0) * 0.35, b.1)
+            o.curve(a, bend, b, ink: ink, width: 2.0)
+            o.head(bend, b, ink: ink, width: 2.0)
+            let from = [show_price(d.a.price, e.decimals)]
+            let size = sheet_size(from)
+            let _ = o.sheet(from, (a.0 - size.0 / 2.0, if up { a.1 + 6.0 } else { a.1 - size.1 - 6.0 }), .{})
+            if a == b { return }
+            let lines: Vec<str> = ["${show_price(d.b.price, e.decimals)}  (${away_text(d.a.price, d.b.price)})", "in ${show_span(d.b.ms - d.a.ms)}"]
+            if come_true(d, bars, e) is .Some(good) { lines.push(if good { "Reached" } else { "Not reached" }) }
+            let far = sheet_size(lines)
+            let _ = o.sheet(lines, (b.0 - far.0 / 2.0, if up { b.1 - far.1 - 8.0 } else { b.1 + 8.0 }), border: ink)
+        }
+        .BarsPattern => {
+            o.line((a.0, 0.0), (a.0, e.sc.h), ink: SIDE_INK, width: 1.0, dashed: true)
+            o.line((b.0, 0.0), (b.0, e.sc.h), ink: SIDE_INK, width: 1.0, dashed: true)
+            if p.len < 3 { return }
+            // The candles between the first two points again, from the third on.
+            o.lines = []
+            let (lo, hi) = between(bars, e, d.a.ms, d.b.ms)
+            if lo >= hi { return }
+            let step = std.num.max<u64>((hi - lo + MOST_COPIED / e.every - 1) / std.num.max<u64>(MOST_COPIED / e.every, 1), 1)
+            let lift = d.more[0].price - bars[lo].open
+            let i = lo
+            while i < hi {
+                let bar = bars[i]
+                for k in i + 1..std.num.min<u64>(i + step, hi) {
+                    bar.high = std.num.max<f64>(bar.high, bars[k].high)
+                    bar.low = std.num.min<f64>(bar.low, bars[k].low)
+                    bar.close = bars[k].close
+                }
+                let x = p[2].0 + (i - lo).to_f64() * e.cam.per_bar
+                let wide = std.num.min<f64>(e.cam.per_bar * step.to_f64() * 0.35, 8.0)
+                o.line((x, e.sc.y(bar.high + lift)), (x, e.sc.y(bar.low + lift)), .{})
+                if wide >= 1.5 && e.every == 1 {
+                    o.line((x - wide, e.sc.y(bar.open + lift)), (x, e.sc.y(bar.open + lift)), .{})
+                    o.line((x, e.sc.y(bar.close + lift)), (x + wide, e.sc.y(bar.close + lift)), .{})
+                }
+                i += step
+            }
+        }
+        .Ghost => ghosts(mut o, d, p, bars, e)
+        .Projection => {
+            o.path(p, .{})
+            if p.len < 3 { return }
+            // The first leg once more, from where the second one ended.
+            let end = plus(p[2], less(b, a))
+            o.line(p[2], end, ink: GOLD, dashed: true)
+            o.head(p[2], end, ink: GOLD)
+            o.fill([a, b, end, p[2]], SHADE)
+            let price = e.sc.price(end.1)
+            o.word("${show_price(price, e.decimals)}  (${away_text(d.more[0].price, price)})", end.0 - 80.0, if end.1 < p[2].1 { end.1 - 20.0 } else { end.1 + 4.0 }, 160.0, ink: GOLD)
+            o.word(leg(d.points(), 1, 2, 0, 1), p[2].0 - 30.0, if p[2].1 > b.1 { p[2].1 + 4.0 } else { p[2].1 - 20.0 }, 60.0, ink: DRAWN)
+        }
+        .Sector => {
+            o.line(a, b, .{})
+            if p.len < 3 { return }
+            let reach = long(less(b, a))
+            let (from, to) = opening(a, b, p[2])
+            let edge = round(a, (reach, 0.0), (0.0, reach), to)
+            o.line(a, edge, .{})
+            o.sweep(a, (reach, 0.0), (0.0, reach), from, to, e.every, .{})
+            fan(mut o, a, arc_points(a, (reach, 0.0), (0.0, reach), from, to), SHADE)
+            o.word("${show_price(d.more[0].price, e.decimals)}  (${away_text(d.a.price, d.more[0].price)})", edge.0 + 6.0, edge.1 - 8.0, 180.0, ink: DRAWN, align: .Left)
+        }
+        .AnchoredVwap => {
+            o.line((a.0, a.1 - 9.0), (a.0, a.1 + 9.0), ink: DRAWN, width: 2.0)
+            let (lo, _) = between(bars, e, d.a.ms, d.a.ms)
+            let path = simplify(anchored(bars, lo, e), 0.25 * e.every.to_f64())
+            o.path(path, ink: GOLD)
+            if path.len() > 0 { o.word("VWAP", path[path.len() - 1].0 + 4.0, path[path.len() - 1].1 - 8.0, 50.0, ink: GOLD, align: .Left) }
+        }
+        .RangeProfile => {
+            let (lo, hi) = between(bars, e, d.a.ms, d.b.ms)
+            let (x0, x1) = (e.cam.x(lo.to_f64(), e.w), e.cam.x(hi.to_f64(), e.w))
+            o.line((x0, 0.0), (x0, e.sc.h), ink: DRAWN_SOFT, width: 1.0)
+            o.line((x1, 0.0), (x1, e.sc.h), ink: DRAWN_SOFT, width: 1.0)
+            traded(mut o, bars[lo..hi], x0, x1, e)
+        }
+        .AnchoredProfile => {
+            let (lo, _) = between(bars, e, d.a.ms, d.a.ms)
+            let x0 = e.cam.x(lo.to_f64(), e.w)
+            o.line((x0, 0.0), (x0, e.sc.h), ink: DRAWN_SOFT, width: 1.0)
+            traded(mut o, bars[lo..bars.len], x0, e.cam.x(bars.len.to_f64(), e.w), e)
+        }
+        _ => measured(mut o, d, a, b, bars, e)
+    }
+}
+
+fn trade(mut o: Art, d: Drawing, bars: [charts.core.Bar], e: Eye) {
+    let lines = d.lines(bars, e)
+    let inks = [TEXT_INK, UP, DOWN, SIDE_INK, SIDE_INK]
+    for i in 0..lines.len() { o.line(lines[i].0, lines[i].1, ink: inks[i], width: if i > 2 { 1.0 } else { 1.5 }) }
+    if d.more.is_empty() { return }
+    o.solid = true
+    let (at, target, stop) = (lines[0].0, lines[1], lines[2])
+    o.shade(at, target.1, RISE)
+    o.shade(at, stop.1, FALL)
+    let up = target.0.1 <= stop.0.1
+    let x = at.0 + 6.0
+    o.word("Target ${show_price(d.b.price, e.decimals)}  (${away_text(d.a.price, d.b.price)})", x, if up { target.0.1 - 17.0 } else { target.0.1 + 2.0 }, 300.0, ink: UP, align: .Left)
+    o.word("Stop ${show_price(d.more[0].price, e.decimals)}  (${away_text(d.a.price, d.more[0].price)})", x, if up { stop.0.1 + 2.0 } else { stop.0.1 - 17.0 }, 300.0, ink: DOWN, align: .Left)
+    o.word("Entry ${show_price(d.a.price, e.decimals)}   Reward/risk ${if d.reward() is .Some(r) { show_price(r, 2) } else { "–" }}", x, at.1 - 17.0, 300.0, align: .Left)
+    let size = size_text(d)
+    for i in 0..size.len() { o.word(size[i], x, at.1 + 2.0 + i.to_f64() * 16.0, 300.0, align: .Left) }
+}
+
+const TEXT_INK: ui.Color = ui.Color.srgb(209, 212, 220, 1.0)
+
+/// Whether the price got to a forecast's target in time, once that is known.
+pub fn come_true(d: Drawing, bars: [charts.core.Bar], e: Eye) -> Option<bool> {
+    let (lo, hi) = between(bars, e, d.a.ms, d.b.ms)
+    // The candle it was made on doesn't count, because its past was known.
+    for i in lo + 1..hi { if (d.b.price >= d.a.price && bars[i].high >= d.b.price) || (d.b.price < d.a.price && bars[i].low <= d.b.price) { return .Some(true) } }
+    if bars.len > 0 && bars[bars.len - 1].open_ms > std.num.max<i64>(d.a.ms, d.b.ms) { .Some(false) } else { .None }
+}
+
+/// A number from 0 to 1 that looks like chance but is always the same for `i`.
+fn chance(i: f64) -> f64 {
+    let x = std.f64.sin(i * 12.9898 + 4.1) * 43758.5453
+    x - x.floor()
+}
+
+/// Made-up candles along a path, as tall as the ones before it usually are.
+fn ghosts(mut o: Art, d: Drawing, p: [(f64, f64)], bars: [charts.core.Bar], e: Eye) {
+    o.path(p, ink: DRAWN_SOFT, width: 1.0, dashed: true)
+    let q = d.points()
+    let (from, to) = (place(bars, e.step_ms, q[0].ms).floor(), place(bars, e.step_ms, q[q.len() - 1].ms).floor())
+    if to <= from || p.len < 2 { return }
+    let (lo, hi) = between(bars, e, d.a.ms - 50 * e.step_ms, d.a.ms)
+    let tall: f64 = 0.0
+    for i in lo..hi { tall += (bars[i].high - bars[i].low) / (hi - lo).to_f64() }
+    let step = std.num.max<f64>(((to - from) * e.every.to_f64() / MOST_GHOSTS.to_f64()).ceil(), 1.0)
+    let at = from
+    let k: u64 = 1
+    let open = q[0].price
+    while at < to {
+        at += step
+        while k + 1 < q.len() && place(bars, e.step_ms, q[k].ms) < at { k += 1 }
+        let (x0, x1) = (place(bars, e.step_ms, q[k - 1].ms), place(bars, e.step_ms, q[k].ms))
+        let t = if x1 > x0 { std.num.clamp<f64>((at - x0) / (x1 - x0), 0.0, 1.0) } else { 1.0 }
+        let close = q[k - 1].price + (q[k].price - q[k - 1].price) * t + (chance(at - from) - 0.5) * tall * 0.8
+        let ink = if close >= open { UP } else { DOWN }
+        let x = e.cam.x(at + 0.5, e.w)
+        let half = std.num.max<f64>(e.cam.per_bar * step * 0.35, 0.5)
+        let (top, bottom) = (std.num.max<f64>(open, close), std.num.min<f64>(open, close))
+        o.line((x, e.sc.y(top + chance(at - from + 0.3) * tall * 0.4)), (x, e.sc.y(bottom - chance(at - from + 0.6) * tall * 0.4)), ink: ink, width: 1.0)
+        let (y0, y1) = (e.sc.y(top), e.sc.y(bottom))
+        o.shade((x - half, y0), (x + half, std.num.max<f64>(y1, y0 + 1.0)), ink)
+        open = close
+    }
+}
+
+/// The average price since bar `lo`, weighted by volume, where it shows.
+fn anchored(bars: [charts.core.Bar], lo: u64, e: Eye) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let (from, to) = e.cam.span(e.w, bars.len)
+    let (sum, volume) = (0.0f64, 0.0f64)
+    let step: u64 = if e.cam.per_bar >= 1.0 { 1 } else { (1.0 / e.cam.per_bar).ceil().to_u64() }
+    for i in lo..std.num.max<u64>(to, lo) {
+        let b = bars[i]
+        sum += (b.high + b.low + b.close) / 3.0 * b.volume
+        volume += b.volume
+        if volume > 0.0 && i + 1 >= from && (i % step == 0 || i + 1 == to || i == lo) { out.push((e.cam.x(i.to_f64() + 0.5, e.w), e.sc.y(sum / volume))) }
+    }
+    out
+}
+
+/// What was traded at each price: the lowest price, the height of a row, and for each row what was
+/// traded in rising and in falling candles. A candle's volume counts evenly from its low to its high.
+pub struct Profile { pub low: f64, pub row: f64, pub up: Vec<f64>, pub down: Vec<f64> }
+
+pub fn profile(bars: [charts.core.Bar], rows: u64) -> Option<Profile> {
+    if bars.len == 0 || rows == 0 { return .None }
+    let (low, high) = (bars[0].low, bars[0].high)
+    for b in bars {
+        low = std.num.min<f64>(low, b.low)
+        high = std.num.max<f64>(high, b.high)
+    }
+    let out = Profile { low, row: (high - low) / rows.to_f64(), up: [], down: [] }
+    if out.row <= 0.0 { return .None }
+    for _ in 0..rows {
+        out.up.push(0.0)
+        out.down.push(0.0)
+    }
+    let last = rows.to_f64() - 1.0
+    for b in bars {
+        let (from, to) = (std.num.clamp<f64>(((b.low - low) / out.row).floor(), 0.0, last), std.num.clamp<f64>(((b.high - low) / out.row).floor(), 0.0, last))
+        for i in from.to_u64()..=to.to_u64() {
+            // How much of the candle is in this row.
+            let part = std.num.min<f64>(b.high, low + out.row * (i.to_f64() + 1.0)) - std.num.max<f64>(b.low, low + out.row * i.to_f64())
+            let share = if b.high > b.low { std.num.max<f64>(part, 0.0) / (b.high - b.low) * b.volume } else { b.volume }
+            if b.close >= b.open { out.up[i] += share } else { out.down[i] += share }
+        }
+    }
+    .Some(out)
+}
+
+/// The row where most was traded, and the first and last of the rows around it that hold 70% of all.
+pub fn Profile.busy(f: Profile) -> (u64, u64, u64) {
+    let n = f.up.len()
+    let (best, all) = (0u64, 0.0f64)
+    for i in 0..n {
+        all += f.up[i] + f.down[i]
+        if f.up[i] + f.down[i] > f.up[best] + f.down[best] { best = i }
+    }
+    let (lo, hi) = (best, best)
+    let have = f.up[best] + f.down[best]
+    while have < all * 0.7 && (lo > 0 || hi + 1 < n) {
+        let under = if lo > 0 { f.up[lo - 1] + f.down[lo - 1] } else { -1.0 }
+        let over = if hi + 1 < n { f.up[hi + 1] + f.down[hi + 1] } else { -1.0 }
+        if over >= under { hi += 1 } else { lo -= 1 }
+        have += std.num.max<f64>(over, under)
+    }
+    (best, lo, hi)
+}
+
+/// What was traded at each price by the bars on screen, in rows about 10 points high where the prices
+/// fit the plot. `None` where nothing was.
+pub fn on_screen(bars: [charts.core.Bar], cam: Camera, w: f64, h: f64) -> Option<Profile> {
+    let (lo, hi) = cam.span(w, bars.len)
+    let f = profile(bars[lo..hi], std.num.clamp<f64>(h / 10.0, 10.0, 60.0).to_u64())?
+    let (best, _, _) = f.busy()
+    if f.up[best] + f.down[best] > 0.0 { .Some(f) } else { .None }
+}
+
+/// The middle of the row where most was traded.
+pub fn Profile.top_price(f: Profile) -> f64 { f.low + f.row * (f.busy().0.to_f64() + 0.5) }
+
+/// The lowest and highest price of the rows around it that hold 70% of all.
+pub fn Profile.range(f: Profile) -> (f64, f64) {
+    let (_, lo, hi) = f.busy()
+    (f.low + f.row * lo.to_f64(), f.low + f.row * (hi.to_f64() + 1.0))
+}
+
+/// Adds its rows, from the right edge of a plot `w` wide and over up to 30% of it, and a line where most
+/// was traded. Those that hold 70% of all are stronger.
+pub fn Profile.rows(f: Profile, scale: Scale, w: f64, ink: ui.Color, mut out: Vec<ui.PaintRect>) {
+    let (best, lo, hi) = f.busy()
+    let most = f.up[best] + f.down[best]
+    for i in 0..f.up.len() {
+        let (y0, y1) = (scale.y(f.low + f.row * (i.to_f64() + 1.0)), scale.y(f.low + f.row * i.to_f64()))
+        if y1 < 0.0 || y0 > scale.h { continue }
+        let gap = if y1 - y0 > 3.0 { 0.5 } else { 0.0 }
+        let strong: f32 = if i >= lo && i <= hi { 0.38 } else { 0.18 }
+        let mid = w - f.up[i] / most * w * 0.3
+        if f.up[i] > 0.0 { quad(mut out, mid, y0 + gap, w, y1 - gap, ui.Color { a: strong, ..UP }) }
+        if f.down[i] > 0.0 { quad(mut out, mid - f.down[i] / most * w * 0.3, y0 + gap, mid, y1 - gap, ui.Color { a: strong, ..DOWN }) }
+    }
+    let y = scale.y(f.top_price()).round()
+    if y >= 0.0 && y < scale.h { quad(mut out, 0.0, y, w, y + 1.0, ui.Color { a: 0.7, ..ink }) }
+}
+
+/// Bars for what was traded at each price, from `x0` to the right.
+fn traded(mut o: Art, bars: [charts.core.Bar], x0: f64, x1: f64, e: Eye) {
+    let .Some(f) = profile(bars, ROWS) else { return }
+    let (best, lo, hi) = f.busy()
+    let most = std.num.max<f64>(f.up[best] + f.down[best], 0.000000000001)
+    let wide = std.num.max<f64>((x1 - x0) * 0.4, 30.0)
+    for i in 0..ROWS {
+        let (y0, y1) = (e.sc.y(f.low + f.row * (i.to_f64() + 1.0)), e.sc.y(f.low + f.row * i.to_f64()))
+        let strong: f32 = if i >= lo && i <= hi { 0.55 } else { 0.25 }
+        let mid = x0 + f.up[i] / most * wide
+        o.shade((x0, y0 + 0.5), (mid, y1 - 0.5), ui.Color.srgb(38, 166, 154, strong))
+        o.shade((mid, y0 + 0.5), (mid + f.down[i] / most * wide, y1 - 0.5), ui.Color.srgb(239, 83, 80, strong))
+    }
+    let price = f.low + f.row * (best.to_f64() + 0.5)
+    o.line((x0, e.sc.y(price)), (x1, e.sc.y(price)), ink: GOLD)
+    o.word("Most at ${show_price(price, e.decimals)}", x0 + 4.0, e.sc.y(price) - 16.0, 180.0, ink: GOLD, align: .Left)
+}
+
+/// The price, time or both between two points, and what was traded.
+fn measured(mut o: Art, d: Drawing, a: (f64, f64), b: (f64, f64), bars: [charts.core.Bar], e: Eye) {
+    let m = measure(bars, e.step_ms, d.a, d.b)
+    let up = b.1 <= a.1
+    let ink = if up || d.shape == .DateRange { DRAWN } else { DOWN }
+    let mid = along(a, b, 0.5)
+    let sign = if m.price >= 0.0 { "+" } else { "" }
+    o.shade(a, b, if d.shape == .DateRange || up { SHADE } else { FALL })
+    let lines: Vec<str> = []
+    if d.shape != .DateRange {
+        o.line(a, (b.0, a.1), ink: ink)
+        o.line((a.0, b.1), b, ink: ink)
+        o.line((mid.0, a.1), (mid.0, b.1), ink: ink)
+        o.head((mid.0, a.1), (mid.0, b.1), ink: ink)
+        lines.push("$sign${show_price(m.price, e.decimals)}  ($sign${show_price(m.percent, 2)}%)")
+    }
+    if d.shape != .PriceRange {
+        o.line(a, (a.0, b.1), ink: ink)
+        o.line((b.0, a.1), b, ink: ink)
+        o.line((a.0, mid.1), (b.0, mid.1), ink: ink)
+        o.head((a.0, mid.1), (b.0, mid.1), ink: ink)
+        lines.push("${m.candles} candle${if m.candles.abs() == 1 { "" } else { "s" }},  ${show_span(m.ms)}")
+        lines.push("Vol ${show_volume(m.volume)}")
+    }
+    let size = sheet_size(lines)
+    let _ = o.sheet(lines, (mid.0 - size.0 / 2.0, if up { b.1 - size.1 - 6.0 } else { b.1 + 6.0 }), border: ink)
+}

@@ -67,6 +67,8 @@ pub enum Get {
     /// Candles that weren't on disk.
     Older { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64 }
     Warm { symbol: str, tf: charts.core.Timeframe }
+    /// What a post on X says, for the drawing `id` that links to it.
+    Post { id: u64, link: str }
 }
 
 pub enum Answer {
@@ -79,6 +81,8 @@ pub enum Answer {
     /// The order book, or why there is none.
     Book { symbol: str, text: str, why: str }
     Trouble(str)
+    /// Who wrote a post on X and what it says on the lines after, or why it can't be shown.
+    Post { id: u64, link: str, note: str }
     /// The Lua indicators as `read_scripts` gives them.
     Lua(Option<Scan>)
 }
@@ -93,7 +97,7 @@ fn trouble(out: std.sync.Sink<Answer>, e: sql.Error) {
 fn older(symbol: str, tf: charts.core.Timeframe, before_ms: i64) -> Vec<charts.core.Bar> needs { sql.Db } fails { sql.Error } {
     let saved = charts.store.load(symbol, tf, before_ms, 1000)?
     let near = charts.core.unbroken_tail(saved, tf.ms())
-    if near.len > 0 && near[near.len - 1].open_ms + tf.ms() == before_ms { near.to_vec() } else { [] }
+    if near.len > 0 && charts.core.next_open(near[near.len - 1].open_ms, tf.ms()) == before_ms { near.to_vec() } else { [] }
 }
 
 /// Whether these saved candles are enough to show a chart at once.
@@ -124,6 +128,13 @@ pub fn download(gets: std.sync.Channel<Get>, asks: std.sync.Channel<Ask>, out: s
                 try { let _ = out.try_send(.Book { symbol: symbol.clone(), text: charts.feed.depth(symbol)?, why: "" }) } catch {
                     charts.feed.FeedError { why } => { let _ = out.try_send(.Book { symbol: symbol.clone(), text: "", why }) }
                 }
+            }
+            .Post { id, link } => {
+                let note = "X post\nThis isn't a link to a post on X"
+                if post_link(link) is .Some((name, number)) {
+                    note = try { charts.feed.post(name, number)? } catch { charts.feed.FeedError { why } => "X post\nCan't be shown: $why" }
+                }
+                let _ = out.try_send(.Post { id, link, note })
             }
             .Symbols => {
                 // The contracts take longer, and either list is useful without the other.

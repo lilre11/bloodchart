@@ -2,12 +2,30 @@ namespace charts
 
 fn paint(s: State, mut v: ui.View<Msg>) { draw(ui.app.MAIN, s, mut v) }
 fn react(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    let _ = s.on(move m)
+    if s.on(move m) { cmds.focus(if s.words is .Some(_) { words_id() } else { find_id() }) }
     cmds
 }
 
 /// The x of a place in the plot, as the window counts it.
 fn over(x: f32) -> f32 { TOOLS.to_f32() + x }
+
+/// Presses the middle of what has this id, as the window last showed it.
+fn click(mut s: State, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, text: ui.OutlineText, id: ui.Id) {
+    let at = w.rect_of(id) ?? ui.Rect { x: -9.0, y: -9.0, w: 0.0, h: 0.0 }
+    press_at(mut s, mut w, mut sh, text, at.x + at.w / 2.0, at.y + at.h / 2.0)
+}
+
+fn press_at(mut s: State, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, text: ui.OutlineText, x: f32, y: f32) {
+    w.input_with(mut s, ui.Input.Move { x, y }, paint, react)
+    w.input_with(mut s, ui.Input.Down { x, y }, paint, react)
+    w.input_with(mut s, ui.Input.Up { x, y }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+}
+
+fn type_key(mut s: State, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, text: ui.OutlineText, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut s, ui.Input.Key { key, mods }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+}
 
 test "hovering, drawing and typing reach the chart through the real view" {
     let s = shown(0, 300)
@@ -23,9 +41,7 @@ test "hovering, drawing and typing reach the chart through the real view" {
         assert s.chart.at == .Some((400.0, y - HEADER))
     }
     // A trendline follows the mouse after its first click.
-    w.input_with(mut s, ui.Input.Move { x: 32.0, y: 67.0 }, paint, react)
-    w.input_with(mut s, ui.Input.Down { x: 32.0, y: 67.0 }, paint, react)
-    w.input_with(mut s, ui.Input.Up { x: 32.0, y: 67.0 }, paint, react)
+    click(mut s, mut w, mut sh, text, tool_id("lines"))
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.tool == .Some(.Line)
     w.input_with(mut s, ui.Input.Down { x: over(200.0), y: 90.0 }, paint, react)
@@ -50,9 +66,7 @@ test "the Log button changes the price scale through the real view" {
     let text = ui.OutlineText {}
     for want in [true, false] {
         let _ = w.step_with(s, mut sh, text, paint)
-        w.input_with(mut s, ui.Input.Move { x: 32.0, y: 543.0 }, paint, react)
-        w.input_with(mut s, ui.Input.Down { x: 32.0, y: 543.0 }, paint, react)
-        w.input_with(mut s, ui.Input.Up { x: 32.0, y: 543.0 }, paint, react)
+        click(mut s, mut w, mut sh, text, tool_id("log"))
         assert s.log == want && !s.replay.picking
         assert (s.scale() ?? fail std.Malformed { at: 0 }).log == want
     }
@@ -128,7 +142,7 @@ test "the Lua line is added from the indicators menu through the real view" {
     // It is drawn over the prices in its own colour.
     let sc = s.scale() ?? fail std.Malformed { at: 0 }
     let drawn: u64 = 0
-    for st in chart_strokes(s, s.chart, sc, panes(s.chart)) { if st.ink == lua_ink(0) { drawn += 1 } }
+    for st in chart_strokes(s, s.chart, sc, panes(s.chart), []) { if st.ink == lua_ink(0) { drawn += 1 } }
     assert drawn > 0
 }
 
@@ -297,7 +311,7 @@ test "the Lua line is drawn in its own pane, or else over the prices" {
     let top = lua_top(s.chart, 0) ?? fail std.Malformed { at: 0 }
     let sc = s.scale() ?? fail std.Malformed { at: 0 }
     let drawn: u64 = 0
-    for st in chart_strokes(s, s.chart, sc, panes(s.chart)) {
+    for st in chart_strokes(s, s.chart, sc, panes(s.chart), []) {
         if st.ink != lua_ink(0) { continue }
         drawn += 1
         assert st.top == top && st.bottom == top + s.chart.pane_h()
@@ -309,7 +323,7 @@ test "the Lua line is drawn in its own pane, or else over the prices" {
     let _ = over.on(.ToggleLua("a.lua"))
     let osc = over.scale() ?? fail std.Malformed { at: 0 }
     let on_prices: u64 = 0
-    for st in chart_strokes(over, over.chart, osc, panes(over.chart)) {
+    for st in chart_strokes(over, over.chart, osc, panes(over.chart), []) {
         if st.ink != lua_ink(0) { continue }
         on_prices += 1
         assert st.top == 0.0 && st.bottom == over.chart.plot_h()
@@ -396,7 +410,7 @@ test "each Lua script has its own menu row, pane, colour and legend" {
     assert lua_top(s.chart, 0) == .Some(s.chart.plot_h() + s.chart.pane_h()) && lua_top(s.chart, 2) == .Some(s.chart.plot_h() + s.chart.pane_h() * 2.0)
     let sc = s.scale() ?? fail std.Malformed { at: 0 }
     let tops: [f64; 3] = [-1.0, -1.0, -1.0]
-    for st in chart_strokes(s, s.chart, sc, panes(s.chart)) { for i in 0..3u64 { if st.ink == lua_ink(i) { tops[i] = st.top } } }
+    for st in chart_strokes(s, s.chart, sc, panes(s.chart), []) { for i in 0..3u64 { if st.ink == lua_ink(i) { tops[i] = st.top } } }
     assert tops == [s.chart.plot_h() + s.chart.pane_h(), 0.0, s.chart.plot_h() + s.chart.pane_h() * 2.0]
     let want: [(str, f64); 3] = [("Count", 10.0), ("Mid", 1.25), ("Up", 32_400.0)]
     for i in 0..3u64 { assert lua_legend(s.chart, i, 9) == "${want[i].0}   ${charts.chart.show_price(want[i].1, s.chart.decimals)}" }
@@ -434,7 +448,7 @@ test "two charts take the mouse and the tools through the real view" {
     let _ = w.step_with(s, mut sh, text, paint)
     assert !s.on_right && s.chart.tf == .H1
     // The measuring tool, picked up with its button.
-    let tool = w.rect_of(body.child("tools").child("measure")) ?? fail std.Malformed { at: 0 }
+    let tool = w.rect_of(tool_id("measure")) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Move { x: tool.x + 5.0, y: tool.y + 5.0 }, paint, react)
     w.input_with(mut s, ui.Input.Down { x: tool.x + 5.0, y: tool.y + 5.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: tool.x + 5.0, y: tool.y + 5.0 }, paint, react)
@@ -453,4 +467,273 @@ test "two charts take the mouse and the tools through the real view" {
     w.input_with(mut s, ui.Input.Up { x: split.x + 5.0, y: split.y + 5.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     assert !s.split() && w.rect_of(body.child("chart")) is .Some(_)
+}
+
+test "keys choose the pair and timeframe, but not while typing" {
+    let s = shown(0, 300)
+    s.watched = ["BTCUSDT", "ETHUSDT"]
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    type_key(mut s, mut w, mut sh, text, .Down, ui.Mods {})
+    assert s.wanted()[0].1 == "ETHUSDT"
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 49 }, ui.Mods {})
+    assert s.wanted()[0].2 == .M1
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 56 }, ui.Mods {})
+    assert s.wanted()[0].2 == .W1
+    s.take(hours(0, 300))
+    let _ = w.step_with(s, mut sh, text, paint)
+    // In the alert's box they are its own.
+    click(mut s, mut w, mut sh, text, ui.key("root").child("main").child("body").child("side").child("price"))
+    for key in [ui.KeyIn.Down, .Up, .Char { ch: 49 }] { type_key(mut s, mut w, mut sh, text, key, ui.Mods {}) }
+    assert s.wanted().is_empty()
+    // A press on the chart gives the keys back.
+    press_at(mut s, mut w, mut sh, text, over(300.0), 300.0)
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 50 }, ui.Mods {})
+    assert s.wanted()[0].2 == .M5
+    // Neither in the search nor in a replay.
+    let _ = s.on(.OpenFind)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 49 }, ui.Mods {})
+    type_key(mut s, mut w, mut sh, text, .Down, ui.Mods {})
+    assert s.wanted().is_empty()
+    let _ = s.on(.CloseFind)
+    s.take(hours(0, 300))
+    let _ = s.on(.PickReplay)
+    press(mut s, false, .Grab { x: 300.0, y: 100.0, clicks: 1, shift: false })
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    type_key(mut s, mut w, mut sh, text, .Down, ui.Mods {})
+    assert s.replay.on && s.replay.why.is_empty() && s.wanted().is_empty()
+}
+
+test "every icon in the toolbar does its job through the real view" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    for b in BUTTONS {
+        let .Some(group) = menu_of(b.0) else { continue }
+        click(mut s, mut w, mut sh, text, tool_id(b.0))
+        if group == ICONS_MENU { assert s.fly == .Group(group) }
+        else { assert s.tool == .Some(charts.chart.KINDS[s.last_of(group)].shape) && tool_on(s, b.0) }
+    }
+    click(mut s, mut w, mut sh, text, tool_id("cursor"))
+    assert s.tool is .None
+    for key in ["magnet", "keep", "lock", "hide", "zoom"] {
+        let was = tool_on(s, key)
+        click(mut s, mut w, mut sh, text, tool_id(key))
+        assert tool_on(s, key) != was
+        click(mut s, mut w, mut sh, text, tool_id(key))
+        assert tool_on(s, key) == was
+    }
+    // They keep clear of the buttons at the bottom.
+    let last = w.rect_of(tool_id("drop")) ?? fail std.Malformed { at: 0 }
+    let first = w.rect_of(tool_id("split")) ?? fail std.Malformed { at: 0 }
+    assert last.y + last.h < first.y && (last.y - HEADER - row_top(9).to_f32()).abs() < 1.5
+    // An icon is chosen beside the bar and lands where the chart is pressed.
+    click(mut s, mut w, mut sh, text, tool_id("icons"))
+    click(mut s, mut w, mut sh, text, ui.key("root").child("fly").child("items").child("row 1").child("mark ★"))
+    assert s.mark == "★" && s.tool == .Some(.Mark)
+    press_at(mut s, mut w, mut sh, text, over(400.0), 200.0)
+    assert s.drawings.len() == 1 && s.drawings[0].text == "★"
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 122 }, ui.Mods { cmd: true })
+    assert s.drawings.is_empty()
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 121 }, ui.Mods { cmd: true })
+    assert s.drawings.len() == 1
+}
+
+test "text is written on the chart right after the click" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    click(mut s, mut w, mut sh, text, tool_id("notes"))
+    press_at(mut s, mut w, mut sh, text, over(400.0), 200.0)
+    assert s.writing() is .Some(_)
+    for ch in [72u32, 49, 33] { type_key(mut s, mut w, mut sh, text, .Char { ch }, ui.Mods {}) }
+    assert s.drawings[0].text == "H1!" && s.wanted().is_empty()
+    type_key(mut s, mut w, mut sh, text, .Enter, ui.Mods {})
+    assert s.words is .None && s.drawings[0].text == "H1!"
+}
+
+test "a button says what it is for while the mouse is on it" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let tip = ui.key("root").child("beside undo").child("tip")
+    assert w.rect_of(tip) is .None
+    let at = w.rect_of(tool_id("undo")) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Move { x: at.x + 9.0, y: at.y + 9.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    let shown_at = w.rect_of(tip) ?? fail std.Malformed { at: 0 }
+    assert shown_at.x > at.x + at.w && (shown_at.y - at.y).abs() < 2.0
+    // The hint doesn't take the mouse from the chart under it.
+    w.input_with(mut s, ui.Input.Move { x: over(300.0), y: at.y + 9.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert w.rect_of(tip) is .None && s.chart.at is .Some(_)
+}
+
+test "in a low window the toolbar scrolls to its last button" {
+    let s = shown(0, 300)
+    s.h = 440.0
+    s.arrange()
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 440.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    w.input_with(mut s, ui.Input.Move { x: 30.0, y: 200.0 }, paint, react)
+    for _ in 0u64..10 {
+        w.input_with(mut s, ui.Input.Wheel { x: 30.0, y: 200.0, dy: 60.0 }, paint, react)
+        let _ = w.step_with(s, mut sh, text, paint)
+    }
+    let last = w.rect_of(tool_id("replay")) ?? fail std.Malformed { at: 0 }
+    assert last.y + last.h <= 441.0
+}
+
+test "the magnet's menu, the bin and the drawing keys work through the real view" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let items = ui.key("root").child("fly").child("items")
+    let magnet = w.rect_of(tool_id("magnet")) ?? fail std.Malformed { at: 0 }
+    // The arrow at its side opens the menu, the rest of the button turns it on and off.
+    press_at(mut s, mut w, mut sh, text, magnet.x + magnet.w - 3.0, magnet.y + magnet.h - 5.0)
+    assert s.fly == .Magnet && !s.habits.magnet
+    click(mut s, mut w, mut sh, text, items.child("strong"))
+    assert s.habits.magnet && s.habits.strong && s.fly == .Shut
+    press_at(mut s, mut w, mut sh, text, magnet.x + 6.0, magnet.y + 6.0)
+    assert !s.habits.magnet && s.habits.strong && s.fly == .Shut
+    press_at(mut s, mut w, mut sh, text, magnet.x + 6.0, magnet.y + 6.0)
+    // Holding Alt picks up tools.
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 104 }, ui.Mods { opt: true })
+    assert s.tool == .Some(.Level)
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    press_at(mut s, mut w, mut sh, text, over(300.0), HEADER + sc.y(2.0).to_f32() + 20.0)
+    assert s.drawings.len() == 1 && s.drawings[0].a.price == 2.0
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 114 }, ui.Mods { opt: true, shift: true })
+    assert s.tool == .Some(.Zone)
+    type_key(mut s, mut w, mut sh, text, .Escape, ui.Mods {})
+    // Nothing is picked, so the bin asks about all of them.
+    s.picked = .None
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    click(mut s, mut w, mut sh, text, tool_id("drop"))
+    assert s.fly == .Bin && s.drawings.len() == 1
+    click(mut s, mut w, mut sh, text, items.child("all"))
+    assert s.drawings.is_empty() && s.fly == .Shut
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 104 }, ui.Mods { opt: true, cmd: true })
+    assert s.habits.hidden
+}
+
+test "every tool can be picked from its menu, and starred, through the real view" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 900.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    s.h = 900.0
+    s.arrange()
+    let _ = w.step_with(s, mut sh, text, paint)
+    let items = ui.key("root").child("fly").child("items")
+    let many: u64 = 0
+    for group in 0..ICONS_MENU {
+        let button = w.rect_of(tool_id(charts.chart.GROUPS[group].0)) ?? fail std.Malformed { at: 0 }
+        for k in charts.chart.KINDS {
+            if charts.chart.group_of(k.shape.index()) != group || !k.offered() { continue }
+            press_at(mut s, mut w, mut sh, text, button.x + button.w - 3.0, button.y + button.h - 5.0)
+            assert s.fly == .Group(group)
+            click(mut s, mut w, mut sh, text, items.child("line ${k.key}").child(k.key))
+            assert s.tool == .Some(k.shape) && s.fly == .Shut
+            many += 1
+        }
+        // The button keeps the tool last used, and a star puts it on the favourites' bar.
+        let last = charts.chart.KINDS[s.last_of(group)]
+        press_at(mut s, mut w, mut sh, text, button.x + button.w - 3.0, button.y + button.h - 5.0)
+        click(mut s, mut w, mut sh, text, items.child("line ${last.key}").child("star"))
+        assert s.shelf.stars.contains(last.key) && s.tool == .Some(last.shape)
+        let _ = s.on(.Escape)
+        let _ = s.on(.Cursor)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, text, paint)
+        click(mut s, mut w, mut sh, text, ui.key("root").child("stars").child("bar").child(last.key))
+        assert s.tool == .Some(last.shape)
+    }
+    // All but the three kinds of icon, which have a menu of their own, and pictures.
+    assert many + 4 == charts.chart.KINDS.len
+    click(mut s, mut w, mut sh, text, tool_id("stars"))
+    assert !s.shelf.shown && w.rect_of(ui.key("root").child("stars").child("bar")) is .None
+}
+
+test "cursors, hiding and removing work through the real view" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let items = ui.key("root").child("fly").child("items")
+    for c in CURSORS {
+        let at = w.rect_of(tool_id("cursor")) ?? fail std.Malformed { at: 0 }
+        press_at(mut s, mut w, mut sh, text, at.x + at.w - 3.0, at.y + at.h - 5.0)
+        click(mut s, mut w, mut sh, text, items.child(c.1))
+        assert s.habits.cursor == c.0 && s.fly == .Shut
+        for i in 0u64..5 {
+            w.input_with(mut s, ui.Input.Move { x: over(300.0 + i.to_f32() * 9.0), y: 200.0 }, paint, react)
+            let _ = w.step_with(s, mut sh, text, paint)
+        }
+    }
+    let _ = s.on(.AddIndicator(.Rsi))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    let low = s.chart.plot_h()
+    let hide = w.rect_of(tool_id("hide")) ?? fail std.Malformed { at: 0 }
+    press_at(mut s, mut w, mut sh, text, hide.x + hide.w - 3.0, hide.y + hide.h - 5.0)
+    click(mut s, mut w, mut sh, text, items.child("indicators"))
+    // Its pane goes too, so the prices get the room.
+    assert s.habits.bare && s.chart.plot_h() > low
+    click(mut s, mut w, mut sh, text, tool_id("hide"))
+    assert !s.hiding() && s.chart.plot_h() == low
+    click(mut s, mut w, mut sh, text, tool_id("drop"))
+    click(mut s, mut w, mut sh, text, items.child("indicators"))
+    assert s.chart.series.is_empty() && !s.droppable()
+}
+
+test "the picked drawing is changed through the real view" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = s.on(.Tool(.Line))
+    tap(mut s, 100.0, 100.0)
+    tap(mut s, 300.0, 200.0)
+    let _ = w.step_with(s, mut sh, text, paint)
+    let bar = ui.key("root").child("pens").child("bar")
+    let at = w.rect_of(bar) ?? fail std.Malformed { at: 0 }
+    for i in 1u64..=8 {
+        let dot = w.rect_of(bar.child("ink $i")) ?? fail std.Malformed { at: i }
+        assert dot.x >= at.x && dot.x + dot.w <= at.x + at.w
+        click(mut s, mut w, mut sh, text, bar.child("ink $i"))
+        assert s.drawings[0].ink == i && s.picked is .Some(_)
+    }
+    for x in charts.chart.WIDTHS {
+        let line = w.rect_of(bar.child("wide $x")) ?? fail std.Malformed { at: 9 }
+        assert line.x + line.w <= at.x + at.w
+        click(mut s, mut w, mut sh, text, bar.child("wide $x"))
+        assert s.drawings[0].wide == (if x == 1.5 { 0.0 } else { x })
+    }
+    click(mut s, mut w, mut sh, text, bar.child("usual"))
+    assert s.drawings[0].ink == 0
+    // Without a picked drawing there is no bar.
+    let _ = s.on(.Escape)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert w.rect_of(bar) is .None
 }

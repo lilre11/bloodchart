@@ -94,7 +94,7 @@ pub struct Event { pub tag: u64, pub news: News }
 
 /// Whether `b` can follow a chart that ends with `last` without a download in between.
 fn follows(last: charts.core.Bar, b: charts.core.Bar, step_ms: i64) -> bool {
-    b.open_ms == last.open_ms || (last.closed && b.open_ms == last.open_ms + step_ms)
+    b.open_ms == last.open_ms || (last.closed && b.open_ms == charts.core.next_open(last.open_ms, step_ms))
 }
 
 /// Downloads the newest page, then older ones until they meet `t.have_ms`. Returns the last candle.
@@ -106,7 +106,7 @@ fn catch_up(t: Target, out: std.sync.Sink<Event>) -> charts.core.Bar needs { htt
     let _ = out.try_send(Event { tag: t.tag, news: .Page(move page) })
     if t.have_ms is .Some(have) {
         let pages: u64 = 1
-        while first > have + t.tf.ms() && pages < MAX_PAGES {
+        while first > charts.core.next_open(have, t.tf.ms()) && pages < MAX_PAGES {
             let older = history(t.symbol, t.tf, .Some(first))?
             if older.is_empty() { break }
             first = older[0].open_ms

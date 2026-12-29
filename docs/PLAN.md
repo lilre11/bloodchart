@@ -412,6 +412,132 @@ A chart that wasn't saved yet took 2.2 to 3.4 seconds to appear. Reading from di
 
 Not measured: how fast two charts draw with 200,000 candles each.
 
+## Keys, linked charts and more drawing tools (29 December 2026)
+
+**Keys:** ↑ and ↓ go through the watchlist, and 1 to 8 choose the timeframe. They do nothing in a text box, a menu or a replay.
+
+**Two charts:** the crosshair shows the same moment on both, and the same price if they show the same pair. **Link** makes both show the same pair, each on its own timeframe.
+
+**Tools:** the bar on the left has icons now. New shapes are the rectangle, XABCD pattern, long and short trade, brush, text and icon. A planned trade starts with a reward as large as the risk, and its prices and end can be dragged. New helpers are a magnet, undo and redo, keeping the tool in hand, locking and hiding drawings, and zooming in on a part.
+
+- **In the code,** `pkg/chart/drawings.blood` has the shapes, `app/tools.blood` what the tools do, and `app/toolbar.blood` the bar.
+- **Undo** is per pair and only for drawings. It is forgotten when the app closes.
+- **Drawing limits:** lines of drawings share 850 strokes a frame. Brush strokes get fewer points when there are more.
+- **Low windows:** the bar scrolls under 540 points, and shows no hints then.
+- **Storage:** a new setting, `tools`. Drawings are saved where they were, but 0.2.0 can't read them once one has a new shape. It then shows none and leaves them as they are.
+
+| Check | Result |
+|---|---|
+| Rectangle, pattern, long and short trade, brush, text and icon in the real window, then a restart | All drawn, and all there again. |
+| ↑, ↓ and 4, Link, the crosshair on two charts, zoom, lock and hide in the real window | Work. |
+| Tests | 194 of 194 pass. |
+
+**Closer to TradingView (same day):** the magnet snapped only within 12 points, and nothing showed that it had. It now has a weak kind (within 50 points) and a strong one (always), can count indicators, and is turned around by Ctrl. The crosshair jumps to the price it takes. TradingView doesn't say how near its weak magnet is, so 50 is a choice of ours.
+
+- **Two points:** by two clicks or by dragging, for shapes, the ruler and zooming in.
+- **Zooming in** is to a box, so prices can stay where they are put (`Chart.prices`) until a double click.
+- **Shapes:** eight handles on a rectangle, moving by the inside, colours and levels to 4.236 for Fibonacci, shaded patterns, and copies with Ctrl.
+- **The bin** can remove all of a pair's drawings. Undo brings them back.
+- **Left out:** the other tools in TradingView's submenus, settings of a single drawing, position size on a planned trade, and picking several drawings at once.
+
+| Check | Result |
+|---|---|
+| 21 levels clicked 20 points apart on one candle, before and after | Even before. After, those near the candle lie on its prices. |
+| Strong magnet, Ctrl, ruler and zoom by clicks, Shift, a copy, the right button, the bin and undo, the keys, a low window, lock after a restart, in the real window | Work. |
+| Tests | 208 of 208 pass. |
+
+Checked only by tests: snapping to indicators. The hints aren't checked by a picture.
+
+## Every drawing tool of TradingView (29 December 2026)
+
+The left bar has TradingView's drawing tools except its image tool, 91 shapes in seven menus, and what is under them in its bar.
+
+- **In the code,** `pkg/chart/catalog.blood` lists the tools with their menus and icons. `Drawing.art` in `art.blood` and the `art_*.blood` files turns a drawing into lines, shaded parts, cards and words, and `app/view.blood` paints them. To add a tool, add its `Shape`, its row in `KINDS` and its art.
+- **Limits:** drawings share 850 lines, 300 rectangles and cards, and 1,500 triangles a frame, half of that for each of two charts. Curves get fewer points when there are more.
+- **Layouts:** a drawing made for one layout shows only there. Saving the layout under another name copies it, and deleting the layout makes it show everywhere.
+- **Posts on X:** `pkg/feed/posts.blood` asks `publish.x.com`, which needs no account. The words are saved with the drawing.
+- **Storage:** a new setting, `shelf`, for favourites and the tools last used.
+- **Emojis** are drawn in one colour, because Blood's Windows renderer has no coloured ones yet.
+- **Left out:** the image tool. Showing a picture needs a new package that reads PNG and JPEG files, which isn't worth it. The shape is still in the code (`Kind.offered`), so that a drawing saved with one can be read.
+
+| Check | Result |
+|---|---|
+| Every tool in the real window, by saved drawings | All drawn. |
+| Every tool made by clicks, moved and undone, and picked from its menu | Tested through the real view. |
+| Trendline, text, planned trade, sticker and brush by hand in the real window | Drawn and saved. |
+| Dragging a chart of 300 candles, processor time a move | 2.2 ms without drawings, 2.7 ms with 92, the image frame included. |
+| A post on X, by its link, in the real window | Its writer and words are on the chart. |
+| Tests | 230 of 230 pass. |
+
+Checked only by tests: the dot cursor, the hints, hiding, and showing drawings in one layout or on one chart.
+
+## More timeframes (29 December 2026)
+
+3 minutes, 2 hours and 1 month. They only have buttons: the keys 1 to 8 stay as they were.
+
+- **Months** differ in length, so `next_open` in `pkg/core/bars.blood` goes by the calendar. `MONTH_MS` is the average and only serves for distances.
+- **Time labels** within a day fall on whole candles, so 4-hour charts have one every 12 hours where they had an uneven one every 6.
+
+| Check | Result |
+|---|---|
+| 3m, 2h and 1M with live prices in the real window | Live. 112 monthly Bitcoin candles since August 2017, and they come back after a restart. |
+| Tests | 232 of 232 pass. |
+
+## Chart types and stretching the prices (29 December 2026)
+
+- **Chart** at the bottom left chooses candles, Heikin Ashi or a line, for both charts. The choice is saved with the tools.
+- Heikin Ashi is worked out while drawing, from 64 candles before the first visible one. Each open counts the one before it by half, so more would change nothing, and nothing has to be kept up to date.
+- The top line shows the Heikin Ashi values, and the magnet pulls to what shows. The price at the right, indicators, alerts and paper orders keep the real prices.
+- Dragging the prices at the right stretches them from the middle. Scrolling there keeps the price under the mouse. Windows sends a touchpad pinch as Ctrl and the wheel, so that does the same. They go from a hundredth to 20 times the range that fits.
+
+| Check | Result |
+|---|---|
+| All three types, dragging, scrolling, a pinch as Windows sends it, and a restart, with live prices in the real window | Work. The pinch was not tried on a real touchpad. |
+| Tests | 236 of 236 pass. |
+
+## Drawing settings (29 December 2026)
+
+- A picked drawing brings a bar under the chart with eight colours and four line widths. **Auto** is the usual look. The next drawing of the same tool starts with what was chosen last, saved with the favourites.
+- The colour replaces every colour of a drawing except helping lines and the words on cards. Planned trades, forecasts, stickers, posts and ideas keep theirs, and so do the green and red of ghost candles and volume profiles.
+- A planned trade takes an account and a percentage to risk. Its size is what loses that much at the stop, rounded down, without fees. If it costs more than the account, it says how many times.
+- `pkg/chart/pens.blood` holds the colours and the size, `app/pens.blood` the bar. Drawings saved before still read.
+
+| Check | Result |
+|---|---|
+| A trendline and a Fibonacci in another colour, a planned trade's size and a restart, in the real window | Work |
+| Every one of the 92 shapes takes the colour and width it offers | Tested |
+| Tests | 242 of 242 pass. |
+
+## Volume profile (29 December 2026)
+
+- An eighth indicator, **Vol. profile**, once per chart. It shows what was traded at each price by the candles on screen and is worked out again whenever they change.
+- Rows are about 10 points high, from the right edge and over at most 30% of the chart, green for rising candles and red for falling ones. A line marks the price with the most volume. The stronger rows hold 70% of all.
+- Each candle's volume is spread evenly over its prices, since Binance's candles don't say more. TradingView uses finer candles, so its rows can differ a little.
+- `on_screen` and `Profile.rows` are in `pkg/chart/art_forecast.blood`, on the same counting as the drawing tools.
+
+| Check | Result |
+|---|---|
+| Live prices, zooming, a restart and two charts, in the real window | Work |
+| 200,000 candles, zoomed all the way out, processor time a move | 2.1 ms without it, 2.9 ms with it |
+| Tests | 244 of 244 pass. |
+
+## Speed check for 1.0 (29 December 2026)
+
+This version against 0.2.0, on the same PC. Frames were timed in a hidden window on a 180 Hz screen, where the shortest possible is 5.6 ms, by throwaway copies of both that moved and zoomed the chart by themselves for 3,000 frames. Three runs each, in turns, and four without indicators; ranges are over the runs.
+
+| Check | 0.2.0 | Now |
+|---|---|---|
+| 200,000 candles: median frame, and 99% under | 5.6 ms, 6.2 to 6.6 ms | 5.6 ms, 6.2 to 9.1 ms |
+| The same with 8 indicators | 5.6 ms, 6.2 to 8.5 ms | 5.6 ms, 6.3 to 7.5 ms |
+| The same with the volume profile as one of the 8 | | 5.6 ms, 6.3 to 8.6 ms |
+| Processor time for the 3,000 frames and starting, with 8 indicators, average | 6.7 s | 7.7 s |
+| Start until saved candles are drawn, middle of 6 | 0.56 s | 0.60 s |
+| A minute with live prices and nothing else, processor time | 0.4 to 0.6 s | 0.4 to 0.5 s |
+| Memory, live prices | 134 MB | 136 MB |
+| Size of `charts.exe` | 11.4 MB | 11.9 MB |
+
+The slowest single frame was 65 ms. Each version had a few slow ones, in different runs. Not measured: two charts of 200,000 candles, and a visible window.
+
 ## Setup
 
 See the [README](../README.md#build-it).

@@ -1,0 +1,110 @@
+/// What can be chosen for a drawing: its colour, how thick its lines are, and for a planned trade the
+/// account and the share of it to risk.
+namespace charts.chart
+
+/// The colours to choose from. A drawing's `ink` counts from 1 here, and 0 keeps its usual colours.
+pub const PENS: [(str, ui.Color); 8] = [
+    ("Blue", ui.Color.srgb(96, 146, 255, 1.0)), ("Red", ui.Color.srgb(242, 54, 69, 1.0)), ("Orange", ui.Color.srgb(255, 152, 0, 1.0)), ("Yellow", ui.Color.srgb(255, 235, 59, 1.0)),
+    ("Green", ui.Color.srgb(76, 175, 80, 1.0)), ("Turquoise", ui.Color.srgb(0, 200, 215, 1.0)), ("Purple", ui.Color.srgb(186, 104, 220, 1.0)), ("White", ui.Color.srgb(255, 255, 255, 1.0)),
+]
+/// How thick lines can be. The usual thickness is `USUAL`.
+pub const WIDTHS: [f64; 4] = [1.0, 1.5, 2.5, 4.0]
+pub const USUAL: f64 = 1.5
+
+/// Whether its colour can be chosen. Planned trades and forecasts are green and red for a reason, and
+/// some cards and icons have colours of their own.
+pub fn Shape.inked(s: Shape) -> bool {
+    match s {
+        .Long | .Short | .Forecast | .Sticker | .Image | .Post | .Idea => false
+        _ => true
+    }
+}
+
+/// Whether the thickness of its lines can be chosen.
+pub fn Shape.lined(s: Shape) -> bool {
+    match s {
+        .Highlighter | .ArrowMarker | .ArrowUp | .ArrowDown | .Ghost => false
+        _ => s.inked() && SECTIONS[KINDS[s.index()].section].0 < 5
+    }
+}
+
+fn same(a: ui.Color, b: ui.Color) -> bool { a.r == b.r && a.g == b.g && a.b == b.b }
+
+/// `was` in the chosen colour, as see-through as before, if it is one of those that change.
+fn inked(was: ui.Color, takes: [ui.Color], ink: ui.Color) -> ui.Color {
+    for t in takes { if same(was, t) { return ui.Color { a: was.a, ..ink } } }
+    was
+}
+
+/// Gives everything the chosen colour, except helping lines, and words and grounds of cards.
+fn Art.tint(mut o: Art, shape: Shape, ink: ui.Color) {
+    let takes: Vec<ui.Color> = [DRAWN]
+    // Of candles and of what was traded, green and red say something.
+    if shape != .Ghost && shape != .RangeProfile && shape != .AnchoredProfile {
+        for c in [UP, DOWN, GOLD, MARKED] { takes.push(c) }
+        for i in 0..LEVEL_INKS.len { takes.push(level_ink(i, 1.0)) }
+    }
+    if shape == .Text || shape == .AnchoredText || shape == .Emoji { takes.push(PLAIN) }
+    for i in 0..o.lines.len() { o.lines[i].ink = inked(o.lines[i].ink, takes, ink) }
+    for i in 0..o.rects.len() { o.rects[i].fill = inked(o.rects[i].fill, takes, ink) }
+    for i in 0..o.tris.len() { o.tris[i].3 = inked(o.tris[i].3, takes, ink) }
+    for i in 0..o.words.len() { o.words[i].ink = inked(o.words[i].ink, takes, ink) }
+    for i in 0..o.cards.len() {
+        let fill = o.cards[i].fill
+        // White words must stay readable on a coloured card.
+        if same(fill, DEEP) { o.cards[i].fill = ui.Color { r: ink.r * 0.2, g: ink.g * 0.2, b: ink.b * 0.2, a: fill.a } }
+        o.cards[i].border_color = inked(o.cards[i].border_color, takes, ink)
+    }
+}
+
+/// A number as people write it: "10000", "10 000.5" or "10,000". A comma that isn't before three
+/// digits is a decimal point.
+pub fn number(text: str) -> Option<f64> {
+    let t = text.trim().replace(" ", "")
+    let parts = std.text.split(t, ",")
+    if parts.len() > 1 {
+        let grouped = true
+        for i in 1..parts.len() {
+            let whole = std.text.split(parts[i], ".")[0]
+            if whole.len() != 3 { grouped = false }
+        }
+        if grouped { t = t.replace(",", "") }
+        else if parts.len() == 2 && !t.contains(".") { t = t.replace(",", ".") }
+        else { return .None }
+    }
+    let n = std.num.parse_f64(t) ?? 0.0
+    if n.is_finite() && n > 0.0 && n <= 1000000000000.0 { .Some(n) } else { .None }
+}
+
+/// How much to buy or sell in a planned trade, and what that costs.
+@derive(Copy, Show)
+pub struct Size { pub amount: f64, pub risk: f64, pub value: f64, pub account: f64 }
+
+/// The size at which hitting the stop loses the chosen share of the account, without fees. `None` while
+/// the account or the share isn't written, or nothing is at risk.
+pub fn Drawing.size(d: Drawing) -> Option<Size> {
+    if !d.shape.trade() || d.more.is_empty() { return .None }
+    let (account, share) = (number(d.account)?, number(d.risk)?)
+    let each = (d.a.price - d.more[0].price).abs()
+    if share > 100.0 || each <= 0.0 || d.a.price <= 0.0 { return .None }
+    let risk = account * share / 100.0
+    .Some(Size { amount: risk / each, risk, value: risk / each * d.a.price, account })
+}
+
+/// An amount, rounded down so that it never risks more.
+pub fn show_amount(x: f64) -> str {
+    let places: u64 = if x >= 100.0 { 2 } else if x >= 1.0 { 4 } else { 6 }
+    let unit = std.f64.pow(10.0, places.to_f64())
+    show_price((x * unit + 0.000001).floor() / unit, places)
+}
+
+/// What a planned trade says about its size, or what is wrong with what was written.
+fn size_text(d: Drawing) -> Vec<str> {
+    if d.account.trim().is_empty() || d.risk.trim().is_empty() { return [] }
+    if number(d.account) is .None { return ["Write the account like 10000"] }
+    if !((number(d.risk) ?? 101.0) <= 100.0) { return ["Write the risk like 1 or 0.5"] }
+    let .Some(z) = d.size() else { return [] }
+    let coin = if d.symbol.ends_with("USDT") && d.symbol.len() > 4 { " ${d.symbol[0..d.symbol.len() - 4]}" } else { "" }
+    let more = if z.value > z.account { "  (${show_price(z.value / z.account, 1)}× the account)" } else { "" }
+    ["Size ${show_amount(z.amount)}$coin   Risk ${show_price(z.risk, 2)}", "Value ${show_price(z.value, 2)}$more"]
+}

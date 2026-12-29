@@ -69,7 +69,7 @@ const DAY: i64 = 86_400_000
 const EVERY: [(i64, i64); 19] = [
     (MINUTE, 0), (5 * MINUTE, 0), (15 * MINUTE, 0), (30 * MINUTE, 0), (60 * MINUTE, 0), (180 * MINUTE, 0),
     (360 * MINUTE, 0), (720 * MINUTE, 0), (DAY, 0), (2 * DAY, 0), (5 * DAY, 0), (10 * DAY, 0),
-    (30 * DAY, 1), (91 * DAY, 3), (182 * DAY, 6), (365 * DAY, 12), (730 * DAY, 24), (1826 * DAY, 60), (3652 * DAY, 120),
+    (31 * DAY, 1), (91 * DAY, 3), (182 * DAY, 6), (365 * DAY, 12), (730 * DAY, 24), (1826 * DAY, 60), (3652 * DAY, 120),
 ]
 
 fn date(local_ms: i64) -> std.time.Date {
@@ -101,7 +101,9 @@ pub fn time_ticks(bars: [charts.core.Bar], cam: Camera, w: f64, step_ms: i64, zo
     let least = gap / cam.per_bar * step_ms.to_f64()
     let every = EVERY[EVERY.len - 1]
     for e in EVERY {
-        if e.0.to_f64() >= least && e.0 >= step_ms {
+        // Within a day the labels fall on whole candles: 5 minutes between them is no use for 3-minute ones.
+        let even = e.0 > DAY || DAY % step_ms != 0 || e.0 % step_ms == 0
+        if e.0.to_f64() >= least && e.0 >= step_ms && even {
             every = e
             break
         }

@@ -1,0 +1,644 @@
+namespace charts
+
+fn tap(mut s: State, x: f32, y: f32) {
+    press(mut s, s.on_right, .Grab { x, y, clicks: 1, shift: false })
+    press(mut s, s.on_right, .Drop)
+}
+
+fn drag(mut s: State, from: (f32, f32), to: (f32, f32)) {
+    press(mut s, s.on_right, .Grab { x: from.0, y: from.1, clicks: 1, shift: false })
+    press(mut s, s.on_right, .Move { x: to.0, y: to.1 })
+    press(mut s, s.on_right, .Drop)
+}
+
+test "every shape is made with its number of clicks, and saved whole" {
+    let s = shown(0, 300)
+    let xs: [f32; 5] = [100.0, 180.0, 260.0, 340.0, 420.0]
+    let ys: [f32; 5] = [200.0, 100.0, 160.0, 80.0, 220.0]
+    let many: u64 = 0
+    for shape in [charts.chart.Shape.Line, .Level, .Fib, .Zone, .Pattern, .Long, .Short, .Mark] {
+        let _ = s.on(.Tool(shape))
+        for i in 0..shape.clicks() {
+            assert s.drawings.len() == many && s.tool == .Some(shape)
+            tap(mut s, xs[i], ys[i])
+        }
+        many += 1
+        assert s.drawings.len() == many && s.tool is .None && s.drawings[many - 1].shape == shape
+    }
+    assert s.drawings[4].more.len() == 3 && s.drawings[7].text == "▲"
+    let (long, short) = (s.drawings[5].clone(), s.drawings[6].clone())
+    assert long.more[0].price < long.a.price && long.b.price > long.a.price && long.b.ms > long.a.ms
+    assert short.more[0].price > short.a.price && short.b.price < short.a.price
+    assert std.json.decode<Vec<charts.chart.Drawing>>(std.json.encode(s.drawings))? == s.drawings
+}
+
+test "a brush stroke follows the mouse, keeps few points and moves whole" {
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Brush))
+    press(mut s, false, .Grab { x: 100.0, y: 100.0, clicks: 1, shift: false })
+    for i in 0u64..400 { press(mut s, false, .Move { x: 100.0 + i.to_f32(), y: 100.0 + ((i % 40).to_f32() - 20.0).abs() }) }
+    assert s.painting && making(s) is .Some(_)
+    press(mut s, false, .Drop)
+    assert !s.painting && s.drawings.len() == 1 && s.tool == .Some(.Brush)
+    let was = s.drawings[0].clone()
+    assert was.more.len() > 5 && was.points().len() <= MOST_BRUSH
+    // A click alone leaves nothing.
+    tap(mut s, 300.0, 200.0)
+    assert s.drawings.len() == 1 && s.placed.is_empty()
+    let _ = s.on(.Cursor)
+    drag(mut s, (100.0, 120.0), (100.0 + (10.0 * s.chart.cam.per_bar).to_f32(), 120.0))
+    let now = s.drawings[0].clone()
+    let last = was.more.len() - 1
+    assert (now.a.ms - was.a.ms - 36_000_000).abs() <= 1 && (now.more[last].ms - was.more[last].ms - 36_000_000).abs() <= 1
+}
+
+test "the magnet snaps to a candle's prices, and only when it is on" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    let y = sc.y(2.0) + 5.0
+    assert (s.point((200.0, y)) ?? fail std.Malformed { at: 0 }).price != 2.0
+    let _ = s.on(.ToggleMagnet)
+    assert (s.point((200.0, y)) ?? fail std.Malformed { at: 0 }).price == 2.0
+    assert (s.point((200.0, sc.y(1.75))) ?? fail std.Malformed { at: 0 }).price == s.chart.rounded(1.75)
+    // Text and icons are pulled too, the brush never is.
+    assert (s.aim(.Text, (200.0, y)) ?? fail std.Malformed { at: 0 }).price == 2.0
+    assert (s.aim(.Brush, (200.0, y)) ?? fail std.Malformed { at: 0 }).price != 2.0
+    // Holding Ctrl turns it around.
+    s.ctrl = true
+    assert !s.pulls() && (s.point((200.0, y)) ?? fail std.Malformed { at: 0 }).price != 2.0
+    let _ = s.on(.ToggleMagnet)
+    assert s.pulls() && (s.point((200.0, y)) ?? fail std.Malformed { at: 0 }).price == 2.0
+}
+
+test "the strong magnet pulls from anywhere, the weak one only from near" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.Pull { strong: false })
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    let far = sc.y(0.5) + WEAK_REACH + 5.0
+    assert s.pulled((200.0, far)) is .None && s.pulled((200.0, far - 10.0)) == .Some(0.5)
+    let _ = s.on(.Pull { strong: true })
+    assert s.habits.strong && s.pulled((200.0, far)) == .Some(0.5)
+    // Where there is no candle there is nothing to snap to.
+    assert s.pulled((s.chart.cam.x(302.5, s.chart.plot_w()), far)) is .None
+}
+
+test "the magnet moves a drawing's point, a whole price level and nothing with Ctrl" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.Pull { strong: true })
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, sc.y(2.0).to_f32() + 7.0)
+    assert s.drawings[0].a.price == 2.0
+    drag(mut s, (200.0, sc.y(2.0).to_f32()), (300.0, sc.y(0.5).to_f32() - 9.0))
+    assert s.drawings[0].a.price == 0.5
+    press(mut s, false, .Grab { x: 200.0, y: sc.y(0.5).to_f32(), clicks: 1, shift: false })
+    press(mut s, false, .Move { x: 200.0, y: sc.y(0.5).to_f32() - 9.0, ctrl: true })
+    press(mut s, false, .Drop)
+    assert s.drawings.len() == 1 && s.drawings[0].a.price != 0.5
+}
+
+test "undo and redo go through every change to a pair's drawings" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.Undo)
+    assert !s.can_travel(false) && s.drawings.is_empty()
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, 100.0)
+    let made = s.drawings.clone()
+    drag(mut s, (200.0, 100.0), (200.0, 150.0))
+    let moved = s.drawings.clone()
+    assert moved != made
+    // A click that moves nothing is no change.
+    tap(mut s, 200.0, 150.0)
+    assert s.past.len() == 2
+    let _ = s.on(.DropDrawing)
+    assert s.drawings.is_empty()
+    let _ = s.on(.Undo)
+    assert s.drawings == moved
+    let _ = s.on(.Undo)
+    assert s.drawings == made
+    let _ = s.on(.Undo)
+    assert s.drawings.is_empty() && !s.can_travel(false)
+    for _ in 0u64..2 { let _ = s.on(.Redo) }
+    assert s.drawings == moved && s.can_travel(true)
+    // A new drawing ends what could be done again, and never takes an old one's id.
+    let _ = s.on(.Undo)
+    let _ = s.on(.Undo)
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, 50.0)
+    assert !s.can_travel(true) && s.drawings.len() == 1 && s.drawings[0].id != made[0].id
+}
+
+test "undo leaves other pairs alone" {
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, 100.0)
+    s.open("ETHUSDT", .H1)
+    s.take(hours(0, 300))
+    let _ = s.on(.Undo)
+    assert s.drawings.len() == 1
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, 100.0)
+    let _ = s.on(.Undo)
+    assert s.drawings.len() == 1 && s.drawings[0].symbol == "BTCUSDT"
+}
+
+test "undo takes back the last point of a half-made drawing" {
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Pattern))
+    tap(mut s, 100.0, 100.0)
+    tap(mut s, 200.0, 150.0)
+    let _ = s.on(.Undo)
+    assert s.placed.len() == 1 && s.tool == .Some(.Pattern) && s.drawings.is_empty()
+}
+
+test "a kept tool draws again, and locked or hidden drawings can't be touched" {
+    let s = shown(0, 300)
+    let _ = s.on(.ToggleKeep)
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, 100.0)
+    tap(mut s, 200.0, 150.0)
+    assert s.drawings.len() == 2 && s.tool == .Some(.Level) && s.picked is .None
+    let _ = s.on(.Escape)
+    assert s.tool is .None
+    let was = s.drawings.clone()
+    let _ = s.on(.ToggleLock)
+    drag(mut s, (200.0, 100.0), (200.0, 130.0))
+    let _ = s.on(.DropDrawing)
+    assert s.drawings == was && s.picked is .None
+    let _ = s.on(.ToggleLock)
+    let _ = s.on(.ToggleHide)
+    drag(mut s, (200.0, 100.0), (200.0, 130.0))
+    assert s.drawings == was && drawn_on(s, s.chart).is_empty()
+    // Drawing again shows them.
+    let _ = s.on(.Tool(.Line))
+    assert !s.habits.hidden && drawn_on(s, s.chart).len() == 2
+}
+
+test "zooming in on a part shows just that, and goes back" {
+    let s = shown(0, 300)
+    let (right, wide) = (s.chart.cam.right, s.chart.cam.per_bar)
+    let w = s.chart.plot_w()
+    let (lo, hi) = (s.chart.cam.at(200.0, w), s.chart.cam.at(400.0, w))
+    let _ = s.on(.Zoom)
+    tap(mut s, 200.0, 100.0)
+    assert s.zooming && s.chart.views.is_empty()
+    assert s.zoom_from is .Some(_)
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    let (top, bottom) = (sc.price(100.0), sc.price(180.0))
+    press(mut s, false, .Move { x: 400.0, y: 180.0 })
+    tap(mut s, 400.0, 180.0)
+    assert !s.zooming && s.zoom_from is .None
+    let now = s.scale() ?? fail std.Malformed { at: 0 }
+    assert (now.top - top).abs() < 0.0001 && (now.bottom - bottom).abs() < 0.0001
+    // Dragging moves the prices as well now.
+    drag(mut s, (300.0, 100.0), (300.0, 150.0))
+    let moved = s.scale() ?? fail std.Malformed { at: 0 }
+    assert moved.top > now.top && ((moved.top - moved.bottom) - (now.top - now.bottom)).abs() < 0.0001
+    assert (s.chart.cam.at(0.0, w) - lo).abs() < 0.001 && (s.chart.cam.right - hi).abs() < 0.001
+    // Older candles that arrive in between don't shift the way back.
+    s.take(hours(-100, 0))
+    let _ = s.on(.ZoomBack)
+    assert (s.chart.cam.right - right - 100.0).abs() < 0.001 && s.chart.cam.per_bar == wide && s.chart.views.is_empty()
+    assert s.chart.prices is .None
+    // Pressing and dragging does it too, and a double click goes back to all prices.
+    let _ = s.on(.Zoom)
+    drag(mut s, (400.0, 100.0), (200.0, 160.0))
+    assert !s.zooming && s.chart.views.len() == 1 && s.chart.prices is .Some(_)
+    press(mut s, false, .Grab { x: 300.0, y: 100.0, clicks: 2, shift: false })
+    assert s.chart.prices is .None
+}
+
+test "text without words goes, and leaves nothing to undo" {
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Text))
+    assert s.on(.On { right: false, act: .Grab { x: 200.0, y: 100.0, clicks: 1, shift: false } })
+    assert s.writing() is .Some(_) && s.drawings.len() == 1
+    let _ = s.on(.EndWords)
+    assert s.drawings.is_empty() && s.past.is_empty()
+    let _ = s.on(.Tool(.Text))
+    tap(mut s, 200.0, 100.0)
+    let _ = s.on(.Words("Resistance"))
+    // Pressing elsewhere ends it.
+    tap(mut s, 500.0, 300.0)
+    assert s.words is .None && s.drawings[0].text == "Resistance" && s.past.len() == 1
+    // Twice on it writes again.
+    press(mut s, false, .Grab { x: 210.0, y: 100.0, clicks: 2, shift: false })
+    assert s.words == .Some(s.drawings[0].id)
+    let _ = s.on(.Escape)
+    assert s.past.len() == 1
+}
+
+test "the arrows go through the watchlist and around its ends" {
+    let s = shown(0, 300)
+    s.watched = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    let _ = s.on(.StepWatched(1))
+    // The second press goes on from the pair that isn't open yet.
+    let _ = s.on(.StepWatched(1))
+    assert s.wanted()[0].1 == "SOLUSDT"
+    let _ = s.on(.StepWatched(1))
+    assert s.wanted()[0].1 == "BTCUSDT"
+    let _ = s.on(.StepWatched(-1))
+    assert s.wanted()[0].1 == "SOLUSDT"
+    s.open("XRPUSDT", .H1)
+    let _ = s.on(.StepWatched(-1))
+    assert s.wanted()[0].1 == "SOLUSDT"
+    s.watched = []
+    let _ = s.on(.StepWatched(1))
+    assert s.wanted().is_empty()
+}
+
+test "linked charts show the same pair on their own timeframes" {
+    let s = two()
+    let _ = s.on(.OpenPair("ETHUSDT"))
+    assert s.wanted().len() == 1 && s.beside[0].symbol == "BTCUSDT"
+    let _ = s.on(.ToggleLink)
+    let asked = s.wanted()
+    assert asked.len() == 1 && asked[0].1 == "ETHUSDT" && asked[0].2 == .D1
+    let _ = s.on(.OpenPair("SOLUSDT"))
+    let both = s.wanted()
+    assert both.len() == 2 && s.chart.symbol == "SOLUSDT" && s.beside[0].symbol == "SOLUSDT" && s.chart.tf == .H1 && s.beside[0].tf == .D1
+    // The timeframe stays each chart's own.
+    let _ = s.on(.Frame(.M5))
+    assert s.wanted().len() == 1 && s.beside[0].tf == .D1
+    // The same from the other side.
+    let _ = s.on(.Activate(true))
+    let _ = s.on(.OpenPair("BTCUSDT"))
+    assert s.wanted().len() == 2 && s.beside[0].symbol == "BTCUSDT" && s.wanted().is_empty()
+}
+
+test "the other chart finds the moment and price under the mouse" {
+    let s = shown(0, 300)
+    let day = Chart { symbol: "BTCUSDT", tf: .D1, step_ms: DAY_MS, w: 500.0, h: 500.0 }
+    for d in 0i64..12 { day.bars.push(charts.core.Bar { open_ms: d * DAY_MS, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 1.0 }) }
+    let x = s.chart.cam.x(240.5, s.chart.plot_w())
+    s.chart.at = .Some((x.to_f32(), 100.0))
+    let (i, price) = beside_mouse(day, s.chart, false) ?? fail std.Malformed { at: 0 }
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    assert i == 10 && (price ?? 0.0) == sc.price(100.0)
+    // Another pair has no such price, and a moment it has no candles for shows nothing.
+    day.symbol = "ETHUSDT"
+    assert (beside_mouse(day, s.chart, false) ?? fail std.Malformed { at: 0 }).1 is .None
+    day.bars = day.bars[11..12].to_vec()
+    assert beside_mouse(day, s.chart, false) is .None
+    s.chart.at = .None
+    assert beside_mouse(day, s.chart, false) is .None
+}
+
+test "many drawings of every kind fit the renderer" {
+    let s = shown(0, 300)
+    let _ = s.on(.ToggleKeep)
+    let _ = s.on(.Tool(.Brush))
+    for k in 0u64..MOST_DRAWINGS {
+        press(mut s, false, .Grab { x: 100.0, y: 50.0 + k.to_f32(), clicks: 1, shift: false })
+        for i in 0u64..150 { press(mut s, false, .Move { x: 100.0 + (i * 4).to_f32(), y: 50.0 + k.to_f32() + (i % 2 * 60).to_f32() }) }
+        press(mut s, false, .Drop)
+    }
+    assert s.drawings.len() == MOST_DRAWINGS
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    let n = chart_strokes(s, s.chart, sc, [], drawn_art(s, s.chart, sc)).len()
+    assert n > 60 && n <= charts.chart.MOST_DRAWN
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, 100.0)
+    assert s.drawings.len() == MOST_DRAWINGS && s.tool is .None
+}
+
+test "shapes with two points can be dragged as well" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.Tool(.Zone))
+    drag(mut s, (100.0, 100.0), (220.0, 180.0))
+    assert s.drawings.len() == 1 && s.tool is .None && s.drawings[0].b.ms > s.drawings[0].a.ms
+    // A shaky click is still a click.
+    let _ = s.on(.Tool(.Line))
+    drag(mut s, (100.0, 100.0), (102.0, 101.0))
+    assert s.placed.len() == 1 && s.drawings.len() == 1
+    // The right button gives it up, and adds no alert.
+    press(mut s, false, .AlertAt(100.0))
+    assert s.tool is .None && s.placed.is_empty() && s.alerts.is_empty()
+    press(mut s, false, .AlertAt(100.0))
+    assert s.alerts.len() == 1
+}
+
+test "a rectangle moves by its inside and changes by its sides" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.Tool(.Zone))
+    drag(mut s, (100.0, 100.0), (300.0, 200.0))
+    let was = s.drawings[0].clone()
+    press(mut s, false, .Move { x: 180.0, y: 170.0 })
+    assert s.touched() == .Some(was.id)
+    drag(mut s, (180.0, 170.0), (180.0 + (5.0 * s.chart.cam.per_bar).to_f32(), 190.0))
+    let moved = s.drawings[0].clone()
+    assert (moved.a.ms - was.a.ms - 5 * 3_600_000).abs() <= 1 && moved.a.price < was.a.price && moved.b.price < was.b.price
+    let at = moved.ends(s.chart.bars, s.eye() ?? fail std.Malformed { at: 0 })
+    drag(mut s, (at[6].0.to_f32(), at[6].1.to_f32()), (at[6].0.to_f32() + 50.0, 60.0))
+    let taller = s.drawings[0].clone()
+    assert taller.a.price > moved.a.price && taller.a.ms == moved.a.ms && taller.b == moved.b
+    // Under a line, the line is what is held.
+    let _ = s.on(.Undo)
+    assert s.drawings[0] == moved
+}
+
+test "Shift keeps lines straight, rectangles square and moves in one direction" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.Tool(.Line))
+    tap(mut s, 100.0, 200.0)
+    press(mut s, false, .Move { x: 300.0, y: 215.0, shift: true })
+    press(mut s, false, .Grab { x: 300.0, y: 215.0, clicks: 1, shift: true })
+    press(mut s, false, .Drop)
+    let d = s.drawings[0].clone()
+    assert d.a.price == d.b.price && d.b.ms > d.a.ms
+    press(mut s, false, .Grab { x: 200.0, y: 200.0, clicks: 1, shift: false })
+    press(mut s, false, .Move { x: 280.0, y: 220.0, shift: true })
+    press(mut s, false, .Drop)
+    assert s.drawings[0].a.price == d.a.price && s.drawings[0].a.ms > d.a.ms
+}
+
+test "Ctrl and dragging makes a copy" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.Tool(.Line))
+    drag(mut s, (100.0, 200.0), (300.0, 100.0))
+    let was = s.drawings[0].clone()
+    press(mut s, false, .Grab { x: 200.0, y: 150.0, clicks: 1, shift: false, ctrl: true })
+    press(mut s, false, .Move { x: 200.0, y: 200.0, ctrl: true })
+    press(mut s, false, .Drop)
+    assert s.drawings.len() == 2 && s.drawings[0] == was && s.drawings[1].id != was.id && s.drawings[1].a.price < was.a.price
+    let _ = s.on(.Undo)
+    assert s.drawings.len() == 1
+    // Without a move there is no copy.
+    press(mut s, false, .Grab { x: 200.0, y: 150.0, clicks: 1, shift: false, ctrl: true })
+    press(mut s, false, .Drop)
+    assert s.drawings.len() == 1 && s.drawings[0] == was && s.past.len() == 1
+}
+
+test "the bin deletes the picked drawing, or all of the pair's after asking" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.ToggleKeep)
+    let _ = s.on(.Tool(.Level))
+    for y in [60.0f32, 120.0, 180.0] { tap(mut s, 200.0, y) }
+    let _ = s.on(.Escape)
+    tap(mut s, 200.0, 120.0)
+    let _ = s.on(.Bin)
+    assert s.drawings.len() == 2 && s.fly == .Shut
+    let _ = s.on(.Bin)
+    assert s.drawings.len() == 2 && s.fly == .Bin
+    let _ = s.on(.Escape)
+    assert s.fly == .Shut && s.drawings.len() == 2
+    let _ = s.on(.ToggleLock)
+    let _ = s.on(.DropDrawings)
+    assert s.drawings.len() == 2
+    let _ = s.on(.ToggleLock)
+    s.drawings.push(charts.chart.Drawing { id: 90, symbol: "ETHUSDT", shape: .Level, a: charts.chart.Point { ms: 0, price: 1.0 }, b: charts.chart.Point { ms: 0, price: 1.0 } })
+    let _ = s.on(.DropDrawings)
+    assert s.drawings.len() == 1 && s.drawings[0].symbol == "ETHUSDT"
+    let _ = s.on(.Undo)
+    assert s.drawings.len() == 3
+}
+
+test "a new planned trade risks as much as it may gain" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.Tool(.Long))
+    tap(mut s, 200.0, 150.0)
+    assert ((s.drawings[0].reward() ?? 0.0) - 1.0).abs() < 0.001
+}
+
+test "the magnet can take an indicator's line too" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.AddIndicator(.Bollinger))
+    let _ = s.on(.Pull { strong: false })
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    let i = s.chart.cam.pick(200.0, s.chart.plot_w(), s.chart.bars.len()) ?? fail std.Malformed { at: 0 }
+    // These candles are all alike, so the line is moved away from their prices.
+    let line: f64 = 1.2
+    s.chart.series[0].at[i][0] = line
+    assert s.pulled((200.0, sc.y(line))) != .Some(line)
+    let _ = s.on(.ToggleSnapLines)
+    assert s.pulled((200.0, sc.y(line))) == .Some(line)
+}
+
+test "tool settings saved before the magnet had kinds still open" {
+    let h = std.json.decode<Habits>("{\"magnet\":false,\"keep\":true,\"locked\":false,\"hidden\":false,\"linked\":true}")?
+    assert !h.magnet && h.keep && h.linked && !h.strong && !h.lines
+}
+
+test "every tool in the catalogue makes its drawing" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let made: u64 = 0
+    for k in charts.chart.KINDS {
+        s.drawings = []
+        let _ = s.on(.Tool(k.shape))
+        assert s.tool == .Some(k.shape)
+        if k.shape.brushed() {
+            press(mut s, false, .Grab { x: 100.0, y: 100.0, clicks: 1, shift: false })
+            for i in 0u64..40 { press(mut s, false, .Move { x: 100.0 + (i * 5).to_f32(), y: 100.0 + (i % 7 * 9).to_f32() }) }
+            press(mut s, false, .Drop)
+        } else {
+            let n = if k.shape.open() { 4 } else { k.clicks }
+            for i in 0..n {
+                assert s.drawings.is_empty()
+                tap(mut s, 100.0 + (i * 70).to_f32(), if i % 2 == 0 { 220.0 } else { 90.0 + (i * 8).to_f32() })
+                assert s.drawings.len() > 0 || making(s) is .Some(_)
+            }
+            if k.shape.open() { let _ = s.on(.Done) }
+        }
+        assert s.drawings.len() == 1 && s.drawings[0].shape == k.shape
+        if k.shape.writes() {
+            assert s.words is .Some(_)
+            let _ = s.on(.Words("Hi, there; 1, 2"))
+            let _ = s.on(.EndWords)
+        }
+        assert s.drawings.len() == 1 && s.words is .None
+        made += 1
+        let _ = s.on(.Cursor)
+        // It is moved by any of its handles or by itself, and Undo brings it back.
+        let e = s.eye() ?? fail std.Malformed { at: 0 }
+        let was = s.drawings[0].clone()
+        let ends = was.ends(s.chart.bars, e)
+        let f = was.frame(s.chart.bars, e)
+        let from = if ends.is_empty() { (f.0 + 6.0, f.1 + 6.0) } else { ends[0] }
+        drag(mut s, (from.0.to_f32(), from.1.to_f32()), (from.0.to_f32() + 60.0, from.1.to_f32() + 40.0))
+        assert s.drawings[0] != was
+        let _ = s.on(.Undo)
+        assert s.drawings[0] == was
+    }
+    assert made == 92
+    assert std.json.decode<Shelf>(std.json.encode(s.shelf))? == s.shelf
+}
+
+test "a path goes on until it is ended, and an area until it closes" {
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Path))
+    for i in 0u64..3 { tap(mut s, 100.0 + (i * 80).to_f32(), 100.0 + (i * 20).to_f32()) }
+    press(mut s, false, .Grab { x: 260.0, y: 140.0, clicks: 2, shift: false })
+    press(mut s, false, .Drop)
+    assert s.drawings.len() == 1 && s.drawings[0].points().len() == 3 && s.tool is .None
+    let _ = s.on(.Tool(.Path))
+    tap(mut s, 100.0, 200.0)
+    press(mut s, false, .AlertAt(100.0))
+    // One point is nothing, so the right button gives it up.
+    assert s.drawings.len() == 1 && s.tool is .None && s.alerts.is_empty()
+    let _ = s.on(.Tool(.Polyline))
+    for p in [(100.0f32, 200.0f32), (300.0, 200.0), (200.0, 300.0), (102.0, 202.0)] { tap(mut s, p.0, p.1) }
+    let d = s.drawings[1].clone()
+    assert d.points().len() == 4 && d.points()[3] == d.a && s.tool is .None
+}
+
+test "the eraser deletes what it touches in one step, and isn't left in hand" {
+    let s = shown(0, 300)
+    s.chart.decimals = 8
+    let _ = s.on(.ToggleKeep)
+    let _ = s.on(.Tool(.Level))
+    for y in [60.0f32, 120.0, 180.0] { tap(mut s, 200.0, y) }
+    let _ = s.on(.Point(.Eraser))
+    press(mut s, false, .Grab { x: 300.0, y: 60.0, clicks: 1, shift: false })
+    press(mut s, false, .Move { x: 300.0, y: 90.0 })
+    press(mut s, false, .Move { x: 300.0, y: 120.0 })
+    press(mut s, false, .Drop)
+    press(mut s, false, .Move { x: 300.0, y: 180.0 })
+    assert s.drawings.len() == 1
+    let _ = s.on(.Undo)
+    assert s.drawings.len() == 3
+    let _ = s.on(.Tool(.Line))
+    assert s.habits.cursor == .Cross
+}
+
+test "the trail of a cursor fades and ends" {
+    let s = shown(0, 300)
+    let _ = s.on(.Point(.Magic))
+    s.now_ms = 1000
+    for i in 0u64..100 { press(mut s, false, .Move { x: 100.0 + i.to_f32(), y: 100.0 }) }
+    assert s.trail.len() == MOST_TRAIL && s.fade() && s.trail.len() == MOST_TRAIL
+    s.now_ms = 1000 + TRAIL_MS
+    assert s.fade() && s.trail.is_empty() && !s.fade()
+}
+
+test "drawings can belong to a layout or to one of two charts" {
+    let s = shown(0, 300)
+    let _ = s.on(.LayoutName("One"))
+    let _ = s.on(.SaveLayout)
+    assert s.shelf.layout == "One"
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, 60.0)
+    let _ = s.on(.Sync(.Layout))
+    let _ = s.on(.Tool(.Level))
+    tap(mut s, 200.0, 120.0)
+    assert s.showing().len() == 2 && s.drawings[1].layout == "One"
+    // Saved under another name, the layout takes a copy along.
+    let _ = s.on(.LayoutName("Two"))
+    let _ = s.on(.SaveLayout)
+    assert s.drawings.len() == 3 && s.showing().len() == 2 && s.drawings[2].id != s.drawings[1].id
+    let _ = s.on(.DropDrawings)
+    assert s.drawings.len() == 1 && s.showing().is_empty()
+    let _ = s.on(.OpenLayout(0))
+    assert s.shelf.layout == "One" && s.showing().len() == 1
+    // Without its layout a drawing shows everywhere, rather than nowhere.
+    let _ = s.on(.DropLayout(0))
+    assert s.shelf.layout.is_empty() && s.showing().len() == 1
+
+    let t = two()
+    t.beside[0].symbol = t.chart.symbol.clone()
+    let _ = t.on(.Sync(.Chart))
+    let _ = t.on(.Tool(.Level))
+    tap(mut t, 100.0, 100.0)
+    assert t.drawings.len() == 1 && t.shows(t.drawings[0], t.chart) && !t.shows(t.drawings[0], t.beside[0])
+}
+
+test "only links to posts on X are looked up" {
+    assert post_link("https://x.com/ada_1/status/123456?s=20") == .Some(("ada_1", "123456"))
+    assert post_link(" twitter.com/ada/status/9 ") == .Some(("ada", "9"))
+    for bad in ["https://x.com/ada", "https://evil.com/ada/status/1", "https://x.com/a%2F/status/1", "https://x.com/ada/status/x", "hello", ""] { assert post_link(bad) is .None }
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Post))
+    tap(mut s, 200.0, 100.0)
+    let _ = s.on(.Words("https://x.com/ada/status/9"))
+    let _ = s.on(.EndWords)
+    let id = s.drawings[0].id
+    assert s.need_posts.len() == 1 && s.need_posts[0].0 == id
+    // An answer about an earlier link is ignored.
+    s.posted(id, "https://x.com/ada/status/8", "Ada\nOld")
+    assert s.drawings[0].note.is_empty()
+    s.posted(id, "https://x.com/ada/status/9", "Ada\nHello")
+    assert s.drawings[0].note == "Ada\nHello"
+}
+
+test "the magnet pulls a horizontal ray that is dragged" {
+    let s = shown(0, 300)
+    let _ = s.on(.Pull { strong: true })
+    let _ = s.on(.Tool(.LevelRay))
+    tap(mut s, 200.0, 100.0)
+    let _ = s.on(.Cursor)
+    let e = s.eye() ?? fail std.Malformed { at: 0 }
+    let from = s.drawings[0].ends(s.chart.bars, e)[0]
+    drag(mut s, (from.0.to_f32(), from.1.to_f32()), (from.0.to_f32() + 60.0, from.1.to_f32() + 40.0))
+    let i = s.chart.cam.pick(from.0 + 60.0, s.chart.plot_w(), s.chart.bars.len()) ?? fail std.Malformed { at: 0 }
+    let bar = s.chart.bars[i]
+    let at = s.drawings[0].a.price
+    assert at == bar.open || at == bar.high || at == bar.low || at == bar.close
+}
+
+test "a drawing's colour and thickness can be changed, undone and used again" {
+    let s = shown(0, 300)
+    assert s.styled() is .None
+    let _ = s.on(.Tool(.Line))
+    tap(mut s, 100.0, 100.0)
+    tap(mut s, 300.0, 200.0)
+    assert s.styled() is .Some(_)
+    let _ = s.on(.Style { ink: .Some(2), wide: .None })
+    let _ = s.on(.Style { ink: .None, wide: .Some(4.0) })
+    assert s.drawings[0].ink == 2 && s.drawings[0].wide == 4.0
+    // The next one of its kind starts like that, and others don't.
+    let _ = s.on(.Tool(.Line))
+    tap(mut s, 120.0, 300.0)
+    tap(mut s, 320.0, 350.0)
+    let _ = s.on(.Tool(.Ray))
+    tap(mut s, 500.0, 300.0)
+    tap(mut s, 600.0, 350.0)
+    assert s.drawings[1].ink == 2 && s.drawings[1].wide == 4.0 && s.drawings[2].ink == 0 && s.drawings[2].wide == 0.0
+    for x in s.saves() {
+        if x.0 == "drawings" { assert read<Vec<charts.chart.Drawing>>(x.1) == .Some(s.drawings.clone()) }
+        if x.0 == "shelf" { assert read<Shelf>(x.1) == .Some(s.shelf.clone()) }
+    }
+    // Undo takes away the ray, the second line, the thickness and the colour, one at a time.
+    for _ in 0..3 { let _ = s.on(.Undo) }
+    assert s.drawings.len() == 1 && s.drawings[0].ink == 2 && s.drawings[0].wide == 0.0
+    let _ = s.on(.Undo)
+    assert s.drawings[0].ink == 0
+    // Choosing what it has already is nothing to undo, and a locked drawing stays as it is.
+    s.picked = .Some(s.drawings[0].id)
+    let steps = s.past.len()
+    let _ = s.on(.Style { ink: .Some(0), wide: .None })
+    assert s.past.len() == steps
+    s.habits.locked = true
+    let _ = s.on(.Style { ink: .Some(3), wide: .None })
+    assert s.drawings[0].ink == 0 && s.styled() is .None
+}
+
+test "what is written for a planned trade is undone in one go and kept for the next" {
+    let s = shown(0, 300)
+    let _ = s.on(.Tool(.Long))
+    tap(mut s, 200.0, 150.0)
+    assert s.drawings[0].risk == "1" && s.drawings[0].account.is_empty() && s.drawings[0].size() is .None
+    let steps = s.past.len()
+    for text in ["5", "50", "500", "5000"] { let _ = s.on(.Stake { account: .Some(text.clone()), risk: .None }) }
+    let _ = s.on(.Stake { account: .None, risk: .Some("2") })
+    assert s.past.len() == steps + 1 && s.drawings[0].size() is .Some(z) && (z.risk - 100.0).abs() < 1e-9
+    let _ = s.on(.Tool(.Short))
+    tap(mut s, 400.0, 150.0)
+    assert s.drawings[1].account == "5000" && s.drawings[1].risk == "2" && s.drawings[1].size() is .Some(_)
+    let _ = s.on(.Undo)
+    let _ = s.on(.Undo)
+    assert s.drawings.len() == 1 && s.drawings[0].account.is_empty() && s.drawings[0].risk == "1"
+    // A drawing saved before any of this still reads.
+    let old = "[{\"id\":1,\"symbol\":\"X\",\"shape\":\"Line\",\"a\":{\"ms\":1,\"price\":2.0},\"b\":{\"ms\":3,\"price\":4.0}}]"
+    assert (read<Vec<charts.chart.Drawing>>(old) ?? []).len() == 1
+}

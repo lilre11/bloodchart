@@ -15,7 +15,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if s.on(move msg) { cmds.focus(find_id()) }
+    if s.on(move msg) { cmds.focus(if s.words is .Some(_) { words_id() } else { find_id() }) }
 }
 
 /// Applies everything the feed and the worker sent. Returns whether the picture changed.
@@ -42,6 +42,7 @@ fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std
             .Warmed => { s.warming = false; moved = false }
             .Book { symbol, text, why } => s.book(symbol, text, why)
             .Trouble(why) => s.trouble = why
+            .Post { id, link, note } => s.posted(id, link, note)
             .Lua(scan) => {
                 lua_asked = false
                 moved = if scan is .Some(found) { s.reload_lua(found) } else { false }
@@ -104,12 +105,20 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let lua_on = charts.store.setting("lua")? ?? "[]"
     let log = charts.store.setting("log")? ?? "false"
     let beside = charts.store.setting("beside")? ?? "null"
+    let tools = charts.store.setting("tools")? ?? "{}"
+    let shelf = charts.store.setting("shelf")? ?? "{}"
     opened = true
     let s = file ?? State { chart: Chart { symbol: "" } }
     if read<Vec<str>>(lua_on) is .Some(list) { s.chart.lua_on = list }
     else { s.cannot_read("lua") }
     if read<bool>(log) is .Some(yes) { s.log = yes }
     else { s.cannot_read("log") }
+    if read<Habits>(tools) is .Some(habits) { s.habits = habits }
+    else { s.cannot_read("tools") }
+    // The eraser isn't left in hand from last time.
+    if s.habits.cursor == .Eraser { s.habits.cursor = .Cross }
+    if read<Shelf>(shelf) is .Some(x) { s.shelf = x }
+    else { s.cannot_read("shelf") }
     let _ = s.reload_lua(lua)
     if !trouble.is_empty() { s.trouble = trouble.clone() }
     if !s.chart.file { s.chart.want = .Some((symbol, tf)) }
@@ -167,6 +176,8 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
             }
             if drain_watch(mut s, prices) { changed = true }
             if s.play() { changed = true }
+            if s.fade() { changed = true }
+            for x in std.mem.replace(mut s.need_posts, []) { let _ = gets.try_send(.Post { id: x.0, link: x.1.clone() }) }
             if s.relist {
                 s.relist = false
                 let all = s.watch_list()

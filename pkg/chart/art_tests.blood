@@ -1,0 +1,320 @@
+namespace charts.chart
+
+/// Hourly bars whose prices go up by 1 each, with a range of 4 and a volume of 10.
+fn rising(n: u64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    for i in 0..n {
+        let p = 100.0 + i.to_f64()
+        out.push(charts.core.Bar { open_ms: i.to_i64() * 3_600_000, open: p, high: p + 2.0, low: p - 2.0, close: p + 1.0, volume: 10.0, closed: true })
+    }
+    out
+}
+
+fn hour(at: f64, price: f64) -> Point { Point { ms: (at * 3_600_000.0).to_i64(), price } }
+
+fn looking() -> Eye { Eye { step_ms: 3_600_000, cam: Camera { right: 100.0, per_bar: 10.0 }, sc: Scale { top: 220.0, bottom: 80.0, h: 560.0 }, w: 1000.0 } }
+
+/// A drawing of this shape as its clicks make it, going up and down.
+fn sample(shape: Shape, bars: [charts.core.Bar], clicks: u64) -> Drawing {
+    let all: Vec<Point> = []
+    for i in 0..std.num.max<u64>(clicks, 1) { all.push(hour(20.0 + i.to_f64() * 9.0, if i % 2 == 0 { 120.0 + i.to_f64() * 4.0 } else { 150.0 + i.to_f64() * 3.0 })) }
+    let d = Drawing { id: 1, symbol: "X", shape, a: all[0], b: if all.len() > 1 { all[1] } else { all[0] } }
+    if all.len() > 2 { d.more = all[2..all.len()].to_vec() }
+    if shape == .AnchoredText { d.a = looking().pinned((300.0, 200.0)) }
+    d
+}
+
+fn sound(p: (f64, f64)) -> bool { p.0.is_finite() && p.1.is_finite() && p.0.abs() < 100000.0 && p.1.abs() < 100000.0 }
+
+fn right_kind(o: Art) -> bool {
+    for l in o.lines {
+        if !sound(l.a) || !sound(l.b) || l.width <= 0.0 { return false }
+        if l.bend is .Some(c) && !sound(c) { return false }
+    }
+    for t in o.tris { if !sound(t.0) || !sound(t.1) || !sound(t.2) { return false } }
+    for w in o.words { if !w.x.is_finite() || !w.y.is_finite() || w.w < 0.0 { return false } }
+    for r in o.rects { if !r.at.x.to_f64().is_finite() || !r.at.h.to_f64().is_finite() { return false } }
+    for r in o.cards { if !r.at.x.to_f64().is_finite() || !r.at.h.to_f64().is_finite() { return false } }
+    true
+}
+
+test "the catalogue has every shape once, with a menu and an icon" {
+    for i in 0..KINDS.len {
+        let k = KINDS[i]
+        assert k.shape.index() == i && tool(k.key) == (if k.offered() { .Some(i) } else { .None }) && group_of(i) < GROUPS.len
+        let (lines, rings) = icon_parts(k.icon)
+        assert lines.len() + rings.len() > 0
+        for l in lines { for p in l.0 { assert p.0 >= 2.0 && p.0 <= 26.0 && p.1 >= 2.0 && p.1 <= 26.0 } }
+        if i > 0 { assert k.section >= KINDS[i - 1].section }
+    }
+}
+
+test "every shape can be painted from its first click on, and is found where it shows" {
+    let data = rising(100)
+    let e = looking()
+    for k in KINDS {
+        let whole = if k.clicks == 0 || k.clicks == OPEN { 6 } else { k.clicks }
+        for n in 1..=whole {
+            let d = sample(k.shape, data, n)
+            if n == whole { d.complete(data, e) }
+            if k.shape == .Sticker || k.shape == .Mark || k.shape.framed() { d.text = "BUY" }
+            for every in [1u64, 8] {
+                let o = d.art(data, Eye { every, ..e })
+                assert right_kind(o)
+                if n == whole { assert o.lines.len() + o.tris.len() + o.rects.len() + o.cards.len() + o.words.len() > 0 && o.lines.len() <= 160 }
+            }
+            // Both points in one place, as right after a click.
+            d.b = d.a
+            assert right_kind(d.art(data, e))
+        }
+        let d = sample(k.shape, data, whole)
+        d.complete(data, e)
+        if k.shape.framed() { d.text = "BUY" }
+        let ends = d.ends(data, e)
+        if k.clicks > 1 {
+            assert ends.len() >= 2 && d.hit(ends[0], data, e) is .Some(_)
+            for g in 0..ends.len() { assert sound(ends[g]) }
+        }
+        // One line or card of it can be taken hold of.
+        let o = d.art(data, e)
+        let got = false
+        for l in o.lines { if d.hit(if l.bend is .Some(c) { along(along(l.a, c, 0.5), along(c, l.b, 0.5), 0.5) } else { along(l.a, l.b, 0.5) }, data, e) is .Some(_) { got = true } }
+        for c in o.cards { if d.covers(((c.at.x + c.at.w / 2.0).to_f64(), (c.at.y + c.at.h / 2.0).to_f64()), data, e) { got = true } }
+        if o.solid || k.shape.framed() { got = true }
+        assert got
+        assert std.json.decode<Drawing>(std.json.encode(d))? == d
+    }
+}
+
+test "no shape fails without candles or on a log scale" {
+    let none: Vec<charts.core.Bar> = []
+    let data = rising(100)
+    let e = looking()
+    let log = Eye { sc: Scale { top: 220.0, bottom: 80.0, h: 560.0, log: true }, ..e }
+    for k in KINDS {
+        let d = sample(k.shape, data, if k.clicks == 0 || k.clicks == OPEN { 6 } else { k.clicks })
+        assert right_kind(d.art(data, log))
+        let _ = d.art(none, e)
+    }
+}
+
+test "channels are parallel and pitchforks go through their points" {
+    let data = rising(100)
+    let e = looking()
+    let d = sample(.Channel, data, 3)
+    let o = d.art(data, e)
+    let c = e.spot(data, .Channel, d.more[0])
+    assert o.lines[1].away(c) < 0.001 || (height_at(o.lines[1].a, o.lines[1].b, c.0) - c.1).abs() < 0.001
+    assert (o.lines[0].b.1 - o.lines[0].a.1 - o.lines[1].b.1 + o.lines[1].a.1).abs() < 0.001
+    for shape in [Shape.Fork, .SchiffFork, .ModifiedFork, .InsideFork] {
+        let f = sample(shape, data, 3)
+        let p = [e.spot(data, shape, f.a), e.spot(data, shape, f.b), e.spot(data, shape, f.more[0])]
+        let (from, way) = prong(shape, p)
+        // The middle line meets the middle of the other two points, and the outer ones start at them.
+        assert turn(from, plus(from, way), along(p[1], p[2], 0.5)).abs() < 0.001
+        let art = f.art(data, e)
+        let (one, two) = (false, false)
+        for l in art.lines {
+            if l.a == p[1] && l.b != p[2] { one = true }
+            if l.a == p[2] { two = true }
+        }
+        assert one && two
+    }
+    assert prong(.Fork, [(0.0, 0.0), (10.0, 10.0), (20.0, 30.0)]) == ((0.0, 0.0), (15.0, 20.0))
+    assert prong(.SchiffFork, [(0.0, 0.0), (10.0, 10.0), (20.0, 30.0)]) == ((0.0, 5.0), (15.0, 15.0))
+    assert prong(.ModifiedFork, [(0.0, 0.0), (10.0, 10.0), (20.0, 30.0)]) == ((5.0, 5.0), (10.0, 15.0))
+    assert prong(.InsideFork, [(0.0, 0.0), (10.0, 10.0), (20.0, 30.0)]) == ((15.0, 20.0), (15.0, 25.0))
+}
+
+test "Fibonacci tools put their levels where the maths says" {
+    let data = rising(100)
+    let e = looking()
+    let d = Drawing { id: 1, symbol: "X", shape: .FibExtend, a: hour(10.0, 100.0), b: hour(20.0, 120.0), more: [hour(30.0, 110.0)] }
+    let o = d.art(data, e)
+    // The levels come after the two dotted lines: 0 at the third point, 1 as far on as the first leg.
+    assert (o.lines[2].a.1 - e.sc.y(110.0)).abs() < 0.001 && (o.lines[2 + 6].a.1 - e.sc.y(130.0)).abs() < 0.001
+    d.shape = .FibTime
+    assert (d.art(data, e).lines[2 + 4].a.0 - e.cam.x(40.0, 1000.0)).abs() < 0.001
+    d.shape = .FibZones
+    d.more = []
+    assert (d.art(data, e).lines[1 + 4].a.0 - e.cam.x(60.0, 1000.0)).abs() < 0.001
+    // The circle of level 1 and the spiral both go through the second point.
+    let b = e.spot(data, .Line, d.b)
+    for shape in [Shape.FibCircles, .FibSpiral, .FibArcs] {
+        d.shape = shape
+        let near = std.f64.INFINITY
+        for l in d.art(data, e).lines { if l.bend is .Some(_) { near = std.num.min<f64>(near, l.away(b)) } }
+        if shape != .FibArcs { assert near < 1.0 }
+    }
+    let (a, c) = ((0.0f64, 0.0f64), (30.0f64, -40.0f64))
+    assert squared(a, c) == (30.0, -30.0)
+}
+
+test "the regression line fits a straight rise exactly" {
+    let (from, to, off, fits) = regress(rising(50)) ?? fail std.Malformed { at: 0 }
+    assert (from - 101.0).abs() < 0.000001 && (to - 150.0).abs() < 0.000001 && off < 0.00001 && (fits - 1.0).abs() < 0.000001
+    // By hand for 1, 3, 2: a slope of 0.5 from 1.5, and 1.5 left over in squares.
+    let odd = rising(3)
+    odd[0].close = 1.0
+    odd[1].close = 3.0
+    odd[2].close = 2.0
+    let (a, b, c, r) = regress(odd) ?? fail std.Malformed { at: 0 }
+    assert (a - 1.5).abs() < 0.000001 && (b - 2.5).abs() < 0.000001 && (c - 0.5f64.sqrt()).abs() < 0.000001 && (r - 0.5).abs() < 0.000001
+    assert regress(rising(1)) is .None
+}
+
+test "a volume profile holds all that was traded, where it was traded" {
+    let data = rising(40)
+    data[3].close = data[3].open - 1.0
+    data[20].volume = 5000.0
+    let f = profile(data, 24) ?? fail std.Malformed { at: 0 }
+    let (up, down) = (0.0f64, 0.0f64)
+    for x in f.up { up += x }
+    for x in f.down { down += x }
+    assert (up - 5380.0).abs() < 0.001 && (down - 10.0).abs() < 0.001
+    let (best, lo, hi) = f.busy()
+    // Candle 20 went from 118 to 122.
+    let price = f.low + f.row * (best.to_f64() + 0.5)
+    assert price > 117.0 && price < 123.0 && lo <= best && hi >= best
+    let held: f64 = 0.0
+    for i in lo..=hi { held += f.up[i] + f.down[i] }
+    assert held >= 5390.0 * 0.7
+}
+
+test "the anchored VWAP starts at its candle and weighs by volume" {
+    let data = rising(100)
+    data[91].volume = 30.0
+    let e = looking()
+    let line = anchored(data, 90, e)
+    let typical = 190.0 + 1.0 / 3.0
+    assert (line[0].1 - e.sc.y(typical)).abs() < 0.001 && (line[1].1 - e.sc.y((typical * 10.0 + (typical + 1.0) * 30.0) / 40.0)).abs() < 0.001
+    assert line.len() == 10
+}
+
+test "a forecast knows whether it came true" {
+    let data = rising(100)
+    let e = looking()
+    let d = Drawing { id: 1, symbol: "X", shape: .Forecast, a: hour(10.5, 111.0), b: hour(30.5, 125.0) }
+    assert come_true(d, data, e) == .Some(true)
+    d.b.price = 200.0
+    assert come_true(d, data, e) == .Some(false)
+    d.b = hour(120.5, 230.0)
+    assert come_true(d, data, e) is .None
+}
+
+test "an area with dents is shaded exactly" {
+    let edge: Vec<(f64, f64)> = [(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (20.0, 10.0), (0.0, 40.0)]
+    for flipped in [false, true] {
+        if flipped { edge = [edge[4], edge[3], edge[2], edge[1], edge[0]] }
+        let size: f64 = 0.0
+        for t in inside(edge) { size += turn(t.0, t.1, t.2).abs() / 2.0 }
+        assert (size - 1000.0).abs() < 0.001
+    }
+}
+
+test "an idea's title comes from its link" {
+    assert idea_title("https://www.tradingview.com/chart/BTCUSD/tiKB4zrU-A-quick-tutorial/") == "BTCUSD: A quick tutorial"
+    assert idea_title("Buy the dip") == "Buy the dip"
+    assert idea_title("https://www.tradingview.com/chart/") == "https://www.tradingview.com/chart/"
+}
+
+test "anchored text stays in its place however the chart moves" {
+    let data = rising(100)
+    let e = looking()
+    let d = Drawing { id: 1, symbol: "X", shape: .AnchoredText, a: e.pinned((250.0, 140.0)), b: e.pinned((250.0, 140.0)), text: "Here" }
+    let moved = Eye { cam: Camera { right: 50.0, per_bar: 3.0 }, sc: Scale { top: 10.0, bottom: 1.0, h: 560.0 }, ..e }
+    assert e.spot(data, d.shape, d.a) == (250.0, 140.0) && moved.spot(data, d.shape, d.a) == (250.0, 140.0)
+}
+
+test "every shape takes the colour and thickness it offers, and nothing else changes" {
+    let data = rising(100)
+    let e = looking()
+    let ink = PENS[6].1
+    for k in KINDS {
+        let whole = if k.clicks == 0 || k.clicks == OPEN { 6 } else { k.clicks }
+        let d = sample(k.shape, data, whole)
+        d.complete(data, e)
+        d.text = "BUY"
+        let was = d.art(data, e)
+        d.ink = 7
+        d.wide = 4.0
+        let o = d.art(data, e)
+        assert o.lines.len() == was.lines.len() && o.tris.len() == was.tris.len() && o.words.len() == was.words.len()
+        let (many, thick) = (0u64, false)
+        for i in 0..o.lines.len() {
+            if same(o.lines[i].ink, ink) { many += 1 }
+            if o.lines[i].width > was.lines[i].width { thick = true }
+            // Nothing gets more or less see-through.
+            assert o.lines[i].ink.a == was.lines[i].ink.a
+        }
+        for t in o.tris { if same(t.3, ink) { many += 1 } }
+        for w in o.words { if same(w.ink, ink) { many += 1 } }
+        for r in o.cards { if same(r.border_color, ink) { many += 1 } }
+        if (many > 0) != k.shape.inked() || thick != k.shape.lined() { fail std.Malformed { at: k.shape.index() } }
+    }
+    // A colour from a later version of the app is left alone.
+    let d = sample(.Line, data, 2)
+    d.ink = 99
+    assert same(d.art(data, e).lines[0].ink, DRAWN)
+}
+
+test "a planned trade's size loses the chosen share at the stop" {
+    let d = Drawing { id: 1, symbol: "BTCUSDT", shape: .Long, a: hour(20.0, 50000.0), b: hour(40.0, 54000.0), more: [hour(20.0, 48000.0)], account: "10,000", risk: "1" }
+    let z = d.size() ?? fail std.Malformed { at: 0 }
+    assert (z.risk - 100.0).abs() < 1e-9 && (z.amount - 0.05).abs() < 1e-12 && (z.value - 2500.0).abs() < 1e-6
+    assert size_text(d) == ["Size 0.050000 BTC   Risk 100.00", "Value 2500.00"]
+    // A near stop needs more than there is, and the plan says so.
+    d.more[0].price = 49900.0
+    assert size_text(d) == ["Size 1.0000 BTC   Risk 100.00", "Value 50000.00  (5.0× the account)"]
+    d.shape = .Short
+    d.more[0].price = 52000.0
+    assert ((d.size() ?? z).amount - 0.05).abs() < 1e-12
+    d.risk = "101"
+    assert d.size() is .None && size_text(d) == ["Write the risk like 1 or 0.5"]
+    d.risk = "1"
+    d.account = "ten"
+    assert d.size() is .None && size_text(d) == ["Write the account like 10000"]
+    d.account = ""
+    assert size_text(d).is_empty()
+    // Nothing at risk has no size.
+    d.account = "10000"
+    d.more[0].price = 50000.0
+    assert d.size() is .None && size_text(d).is_empty()
+    assert show_amount(0.0299999) == "0.029999" && show_amount(123.456) == "123.45" && show_amount(0.05) == "0.050000"
+}
+
+test "numbers are read however they are written" {
+    assert number("10000") == .Some(10000.0) && number(" 10 000.5 ") == .Some(10000.5) && number("10,000") == .Some(10000.0) && number("1,250,000.5") == .Some(1250000.5)
+    assert number("0,5") == .Some(0.5) && number("1,25") == .Some(1.25)
+    for bad in ["", "0", "-5", "x", "1,2,3", "nan", "inf", "1,5.2"] { assert number(bad) is .None }
+}
+
+test "the profile on screen counts only what shows, from the right edge" {
+    let data = rising(100)
+    // A great deal was traded, but out of view.
+    data[5].volume = 100000.0
+    data[90].volume = 1000.0
+    let cam = Camera { right: 100.0, per_bar: 10.0 }
+    let f = on_screen(data, cam, 200.0, 300.0) ?? fail std.Malformed { at: 0 }
+    let all: f64 = 0.0
+    for i in 0..f.up.len() { all += f.up[i] + f.down[i] }
+    assert (all - 1190.0).abs() < 0.001 && f.up.len() == 30
+    // Candle 90 went from 188 to 192.
+    let (low, high) = f.range()
+    assert f.top_price() > 187.0 && f.top_price() < 193.0 && low < f.top_price() && high > f.top_price()
+    let sc = fit(data, cam, 200.0, 300.0, false) ?? fail std.Malformed { at: 0 }
+    let out: Vec<ui.PaintRect> = []
+    f.rows(sc, 200.0, GOLD, mut out)
+    // A row for each price that was traded at, and the line where most was.
+    assert out.len() == 31 && out[30].at.w == 200.0 && (out[30].at.y.to_f64() - sc.y(f.top_price())).abs() <= 0.5
+    for i in 0..30 {
+        let r = out[i].at
+        assert (r.x + r.w - 200.0).abs() < 0.01 && r.w <= 60.01 && r.h > 0.0 && r.y >= 0.0 && r.y + r.h <= 300.0
+    }
+    // The same rows count wherever the prices are stretched to, and those out of view aren't drawn.
+    let near: Vec<ui.PaintRect> = []
+    f.rows(Scale { top: 192.0, bottom: 188.0, h: 300.0 }, 200.0, GOLD, mut near)
+    assert near.len() < out.len()
+    for i in 0..data.len() { data[i].volume = 0.0 }
+    assert on_screen(data, cam, 200.0, 300.0) is .None && on_screen([], cam, 200.0, 300.0) is .None
+}

@@ -32,9 +32,9 @@ pub const STRIP: f32 = 26.0
 /// What the mouse does over a chart.
 @derive(Copy, Eq, Show)
 pub enum Act {
-    Zoom { dy: f32, x: f32 }
-    Grab { x: f32, y: f32, clicks: u32, shift: bool }
-    Move { x: f32, y: f32 }
+    Zoom { dy: f32, x: f32, y: f32 = 0.0 }
+    Grab { x: f32, y: f32, clicks: u32, shift: bool, ctrl: bool = false }
+    Move { x: f32, y: f32, shift: bool = false, ctrl: bool = false }
     Drop
     Leave
     /// An alert at a height in the plot.
@@ -46,6 +46,12 @@ pub enum Msg {
     On { right: bool, act: Act }
     /// Shows a second chart, or closes the one that isn't active.
     Split
+    /// Has both charts always show the same pair, or no longer.
+    ToggleLink
+    /// Opens the next or previous pair of the watchlist.
+    StepWatched(i64)
+    /// Does nothing. It keeps a key pressed in a text box from being taken for a shortcut.
+    Stay
     /// Makes the left or the right chart the active one.
     Activate(bool)
     /// Picks up the measuring tool, or puts it down again.
@@ -65,6 +71,54 @@ pub enum Msg {
     /// Picks up a drawing tool, or puts it down again.
     Tool(charts.chart.Shape)
     DropDrawing
+    /// The toolbar's bin: deletes the picked drawing, or else offers to delete them all.
+    Bin
+    /// Deletes all of the open pair's drawings.
+    DropDrawings
+    /// Puts every tool down.
+    Cursor
+    /// Picks up the tool that zooms in on a part, or puts it down again.
+    Zoom
+    ZoomBack
+    ToggleMagnet
+    /// Turns the magnet on, strong or weak.
+    Pull { strong: bool }
+    /// Has the magnet also take the values of indicators, or no longer.
+    ToggleSnapLines
+    ToggleKeep
+    ToggleLock
+    ToggleHide
+    /// Hides these, or shows them again.
+    Hide(Part)
+    /// Shows everything that was hidden.
+    ShowAll
+    /// Takes the indicators off the chart, and with `drawings` those too.
+    DropIndicators { drawings: bool }
+    /// Opens what belongs to a button of the toolbar, or shuts it.
+    Open(Fly)
+    /// Chooses how the mouse looks and what it does without a tool.
+    Point(Cursor)
+    /// Shows candles, Heikin Ashi or a line.
+    Look(charts.chart.Look)
+    /// Changes the picked drawing.
+    Style { ink: Option<u64>, wide: Option<f64> }
+    Stake { account: Option<str>, risk: Option<str> }
+    /// Where new drawings show.
+    Sync(Sync)
+    /// Puts a tool on the bar of favourites, or takes it off.
+    Star(str)
+    ToggleStars
+    /// Ends a drawing that takes any number of points.
+    Done
+    /// Shows the icons, emojis or stickers to choose from.
+    IconTab(u64)
+    Undo
+    Redo
+    /// Picks up the tool that puts this icon, emoji or sticker on the chart.
+    Mark { shape: charts.chart.Shape, text: str }
+    /// The text on the chart as it is being written.
+    Words(str)
+    EndWords
     LayoutName(str)
     SaveLayout
     OpenLayout(u64)
@@ -147,7 +201,16 @@ pub struct Layout {
 }
 
 /// A drawing being moved: how it was, and where the mouse took hold of it.
-pub struct Drag { pub grip: charts.chart.Grip, pub was: charts.chart.Drawing, pub from: (f64, f64) }
+/// `fresh` says it is a copy made just now.
+pub struct Drag { pub grip: charts.chart.Grip, pub was: charts.chart.Drawing, pub from: (f64, f64), pub fresh: bool = false }
+
+/// What is open beside the toolbar.
+@derive(Copy, Eq, Show)
+pub enum Fly { Shut, Magnet, Bin, Cursors, Hide, Sync, Look, Group(u64) }
+
+/// What can be hidden.
+@derive(Copy, Eq, Show)
+pub enum Part { Drawings, Indicators, Orders, All }
 
 /// The second chart as it is remembered. `right` says whether the active one is on the right.
 @derive(Eq, Show, std.Json)
@@ -178,7 +241,9 @@ pub struct State {
     /// The window's size.
     pub w: f64 = 0.0
     pub h: f64 = 0.0
-    pub held: Option<f32> = .None
+    pub held: Option<(f32, f32)> = .None
+    /// The height of the mouse while it stretches the prices.
+    pub squeezing: Option<f64> = .None
     pub trouble: str = ""
     /// The search text while the symbol search is open.
     pub find: Option<str> = .None
@@ -203,8 +268,44 @@ pub struct State {
     pub unread: Vec<str> = []
     pub menu: Menu = .Shut
     pub tool: Option<charts.chart.Shape> = .None
-    /// The first point of a drawing being made.
-    pub first: Option<charts.chart.Point> = .None
+    /// The points so far of a drawing being made, and whether the brush is down.
+    pub placed: Vec<charts.chart.Point> = []
+    pub painting: bool = false
+    /// The icon, emoji and sticker that their tools put on the chart, and which of them are shown to
+    /// choose from.
+    pub mark: str = "▲"
+    pub emoji: str = "🚀"
+    pub sticker: str = "BUY"
+    pub icon_tab: u64 = 0
+    /// Where the mouse was lately and when, for the cursors that leave a trail.
+    pub trail: Vec<(f64, f64, i64)> = []
+    /// The eraser is pressed, and whether it has deleted anything since.
+    pub erasing: bool = false
+    pub erased: bool = false
+    /// Posts on X whose words the main loop must ask for: a drawing and its link.
+    pub need_posts: Vec<(u64, str)> = []
+    pub shelf: Shelf = Shelf {}
+    /// The text drawing being written, and whether its box needs the keyboard.
+    pub words: Option<u64> = .None
+    /// The planned trade whose account or risk is being written.
+    pub staking: Option<u64> = .None
+    pub focus: bool = false
+    pub habits: Habits = Habits {}
+    /// Earlier drawings, for undo, and undone ones, newest last.
+    pub past: Vec<Before> = []
+    pub future: Vec<Before> = []
+    /// The newest drawing's id, also after it was undone.
+    pub last_id: u64 = 0
+    /// The tool that zooms in is picked up, and where the part begins.
+    pub zooming: bool = false
+    pub zoom_from: Option<charts.chart.Point> = .None
+    /// Where the mouse was pressed, until it is let go, and whether that began something with two ends.
+    pub press: Option<(f64, f64)> = .None
+    pub began: bool = false
+    /// The keys held with the mouse.
+    pub shift: bool = false
+    pub ctrl: bool = false
+    pub fly: Fly = .Shut
     pub drawings: Vec<charts.chart.Drawing> = []
     pub picked: Option<u64> = .None
     pub drag: Option<Drag> = .None
@@ -247,6 +348,12 @@ pub fn State.arrange(mut s: State) {
     let room = s.w - s.side() - TOOLS
     s.chart.w = if split { ((room - 1.0) / 2.0).floor() } else { room }
     s.chart.h = s.h - HEADER.to_f64() - if split { STRIP.to_f64() } else { 0.0 }
+    s.chart.bare = s.habits.bare
+    s.chart.cam.look = s.habits.look
+    if s.beside.len() > 0 {
+        s.beside[0].bare = s.habits.bare
+        s.beside[0].cam.look = s.habits.look
+    }
     if split {
         s.beside[0].w = s.chart.w
         s.beside[0].h = s.chart.h
@@ -256,11 +363,18 @@ pub fn State.arrange(mut s: State) {
 /// Makes the other chart the active one.
 fn State.turn(mut s: State) {
     if s.beside.is_empty() { return }
+    s.end_words()
     std.mem.swap<Chart>(mut s.chart, mut s.beside[0])
     s.on_right = !s.on_right
     // What the mouse was doing belongs to the chart it was on.
     s.held = .None
-    s.first = .None
+    s.squeezing = .None
+    if s.stretching { s.beside[0].measure = .None }
+    s.press = .None
+    s.fly = .Shut
+    s.placed = []
+    s.painting = false
+    s.zoom_from = .None
     s.picked = .None
     s.drag = .None
     s.stretching = false
@@ -297,6 +411,7 @@ fn State.toggle_split(mut s: State) {
         let new = Beside { on: true, symbol: if s.chart.file { "BTCUSDT" } else { s.chart.symbol.clone() }, tf: if s.chart.tf == .H1 { "1d" } else { "1h" } }
         let b = s.put_by.clone() ?? new
         b.right = false
+        if s.habits.linked && !s.chart.file { b.symbol = s.chart.symbol.clone() }
         s.put_beside(b)
     } else {
         if s.remembered() is .Some(b) {
@@ -401,11 +516,19 @@ pub fn State.next_warm(mut s: State) -> Option<(str, charts.core.Timeframe)> {
 
 pub fn State.scale(s: State) -> Option<charts.chart.Scale> { s.chart.scale(s.log) }
 
+/// How the active chart is being looked at.
+pub fn State.eye(s: State) -> Option<charts.chart.Eye> { .Some(s.chart.eye(s.scale()?)) }
+
 /// Empties the chart for another pair or timeframe.
 pub fn State.open(mut s: State, symbol: str, tf: charts.core.Timeframe) {
+    s.end_words()
     s.tag += 1
     s.chart.open(symbol, tf, s.tag)
-    s.first = .None
+    s.press = .None
+    s.fly = .Shut
+    s.placed = []
+    s.painting = false
+    s.zoom_from = .None
     s.picked = .None
     s.drag = .None
     s.replay = Replay {}
@@ -456,6 +579,8 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
         ("paper", std.json.encode(s.paper))
         ("lua", std.json.encode(s.chart.lua_on))
         ("log", std.json.encode(s.log))
+        ("tools", std.json.encode(s.habits))
+        ("shelf", std.json.encode(s.shelf))
     ]
     for x in more { all.push(x.clone()) }
     let out: Vec<(str, str)> = []
@@ -495,7 +620,7 @@ fn State.start_replay(mut s: State, i: u64) {
     s.arrange()
     s.ticket.why = ""
     s.sure = false
-    s.first = .None
+    s.placed = []
     s.chart.rework()
     s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
     s.chart.moved()
@@ -545,20 +670,26 @@ fn State.leave_replay(mut s: State) {
 pub fn State.account(s: State) -> charts.paper.Account { if s.replay.on { s.replay.account.clone() } else { s.paper.clone() } }
 
 /// The end of the newest candle shown, which is "now" in a replay.
-fn State.replay_ms(s: State) -> i64 { s.chart.bars[s.chart.bars.len() - 1].open_ms + s.chart.step_ms }
+fn State.replay_ms(s: State) -> i64 { charts.core.next_open(s.chart.bars[s.chart.bars.len() - 1].open_ms, s.chart.step_ms) }
 
 pub fn State.found(s: State) -> Vec<str> {
     if s.find is .Some(text) { charts.feed.find(s.symbols, text, FOUND) } else { [] }
 }
 
-/// Handles one message. Returns whether the search was opened and needs the keyboard.
+/// Handles one message. Returns whether the search or a text on the chart was opened and needs the
+/// keyboard.
 pub fn State.on(mut s: State, move msg: Msg) -> bool {
     let typing = s.react(move msg)
+    if s.focus {
+        s.focus = false
+        typing = true
+    }
     // Another chart would throw the practice account away.
     if s.replay.on && s.chart.want is .Some(_) {
         s.chart.want = .None
         s.replay.why = "Leave the replay first"
     }
+    if !s.replay.on { s.follow_pair() }
     s.arrange()
     typing
 }
@@ -568,12 +699,12 @@ pub fn State.on(mut s: State, move msg: Msg) -> bool {
 fn State.over(mut s: State, right: bool, act: Act) {
     if s.split() && right != s.on_right {
         match act {
-            .Zoom { dy, x } => {
-                s.beside[0].wheel(dy, x)
+            .Zoom { dy, x, y } => {
+                s.beside[0].wheel(s.log, dy, x, y)
                 return
             }
-            .Move { x, y } => {
-                if s.held is .None && s.drag is .None && !s.stretching { s.beside[0].at = .Some((x, y)) }
+            .Move { x, y, .. } => {
+                if s.held is .None && s.squeezing is .None && s.drag is .None && !s.stretching && !s.painting && s.zoom_from is .None { s.beside[0].at = .Some((x, y)) }
                 return
             }
             .Leave => {
@@ -590,58 +721,116 @@ fn State.over(mut s: State, right: bool, act: Act) {
 /// The mouse over the active chart.
 fn State.act(mut s: State, act: Act) {
     match act {
-        .Zoom { dy, x } => s.chart.wheel(dy, x)
-        .Grab { x, y, clicks, shift } => {
+        .Zoom { dy, x, y } => s.chart.wheel(s.log, dy, x, y)
+        .Grab { x, y, clicks, shift, ctrl } => {
+            s.end_words()
+            s.fly = .Shut
+            s.shift = shift
+            s.ctrl = ctrl
             s.chart.at = .Some((x, y))
-            s.chart.measure = .None
             let p = (x.to_f64(), y.to_f64())
+            s.press = .Some(p)
+            s.began = false
             let inside = p.0 < s.chart.plot_w() && p.1 < s.chart.plot_h()
+            // The second click of what a first one began.
+            if s.stretching {
+                s.stretch(p)
+                s.end_stretch()
+                return
+            }
+            if s.zoom_from is .Some(_) {
+                s.end_zoom(p)
+                return
+            }
+            let measured = s.chart.measure is .Some(_)
+            s.chart.measure = .None
             if s.replay.picking && inside {
                 if s.chart.cam.pick(p.0, s.chart.plot_w(), s.chart.bars.len()) is .Some(i) { s.start_replay(i) }
             }
-            else if s.tool is .Some(shape) && inside { s.put_point(shape, p) }
+            else if s.tool is .Some(shape) && inside {
+                s.began = s.placed.is_empty() && shape.clicks() == 2
+                // The second press of a double click ends a path instead of adding to it.
+                if shape.open() && clicks == 2 { s.end_path() }
+                else { s.put_point(shape, p) }
+            }
+            else if s.zooming && inside {
+                s.zoom_from = s.loose(p)
+                s.began = true
+            }
             else if (s.measuring || shift) && inside {
                 if s.point(p) is .Some(a) {
                     s.chart.measure = .Some((a, a))
                     s.stretching = true
+                    s.began = true
                     s.picked = .None
                 }
             }
-            else if inside && s.take_drawing(p) { }
+            else if inside && s.habits.cursor == .Eraser {
+                s.erasing = true
+                s.erased = false
+                s.erase(p)
+            }
+            else if inside && !measured && s.take_drawing(p, clicks) { }
             else {
                 s.picked = .None
-                if clicks == 2 {
-                    s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
+                let corner = p.0 >= s.chart.plot_w() && p.1 >= s.chart.area_h()
+                if clicks == 2 || corner {
+                    // Back to prices that follow the candles. On the axis that is all.
+                    s.chart.prices = .None
+                    if p.0 < s.chart.plot_w() { s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0 }
                     s.chart.moved()
-                } else { s.held = .Some(x) }
+                }
+                else if s.chart.on_prices(p.0, p.1) { s.squeezing = .Some(p.1) }
+                else { s.held = .Some((x, y)) }
             }
         }
-        .Move { x, y } => {
-            if s.stretching { s.stretch((x.to_f64(), y.to_f64())) }
-            if s.drag is .Some(_) { s.pull((x.to_f64(), y.to_f64())) }
+        .Move { x, y, shift, ctrl } => {
+            s.shift = shift
+            s.ctrl = ctrl
+            let p = (x.to_f64(), y.to_f64())
+            if s.stretching { s.stretch(p) }
+            if s.painting { s.paint_to(p) }
+            if s.erasing { s.erase(p) }
+            s.leave_trail(p)
+            if s.drag is .Some(_) { s.pull(p) }
+            if s.squeezing is .Some(from) {
+                // Down squeezes the prices together, up stretches them, both from the middle.
+                s.chart.squeeze(s.log, ((p.1 - from) * 0.005).exp(), s.chart.plot_h() / 2.0)
+                s.squeezing = .Some(p.1)
+            }
             if s.held is .Some(from) {
-                s.chart.cam.right -= (x - from).to_f64() / s.chart.cam.per_bar
-                s.held = .Some(x)
+                s.chart.cam.right -= (x - from.0).to_f64() / s.chart.cam.per_bar
+                s.chart.lift(s.log, (y - from.1).to_f64())
+                s.held = .Some((x, y))
                 s.chart.moved()
             }
             s.chart.at = .Some((x, y))
         }
         .Drop => {
             s.held = .None
-            if s.stretching {
-                s.stretching = false
-                // A click without a move measures nothing, and leaves the tool in hand.
-                if s.chart.measure is .Some((a, b)) && a != b { s.measuring = false }
-                else { s.chart.measure = .None }
-            }
-            if s.drag is .Some(_) {
-                s.drag = .None
-                s.resave = true
+            s.squeezing = .None
+            s.erasing = false
+            if s.painting { s.lift() }
+            s.let_go()
+            let pressed = std.mem.replace(mut s.press, .None)
+            if !std.mem.replace(mut s.began, false) { return }
+            // What has two ends can be dragged, or made with two clicks.
+            let .Some(from) = pressed else { return }
+            let .Some(at) = s.chart.at else { return }
+            let p = (at.0.to_f64(), at.1.to_f64())
+            if (p.0 - from.0).abs() < DRAG_FROM && (p.1 - from.1).abs() < DRAG_FROM { return }
+            if s.stretching { s.end_stretch() }
+            else if s.zoom_from is .Some(_) { s.end_zoom(p) }
+            else if s.tool is .Some(shape) && s.placed.len() == 1 {
+                s.put_point(shape, (std.num.clamp<f64>(p.0, 0.0, s.chart.plot_w() - 1.0), std.num.clamp<f64>(p.1, 0.0, s.chart.plot_h())))
             }
         }
         .Leave => s.chart.at = .None
         .AlertAt(y) => {
-            if s.scale() is .Some(sc) && y.to_f64() < s.chart.plot_h() {
+            // The right button ends a path, and gives up anything else that is being made.
+            if s.tool is .Some(shape) && shape.open() && s.placed.len() > 1 { s.end_path() }
+            else if s.busy() { s.put_down() }
+            else if s.scale() is .Some(sc) && y.to_f64() < s.chart.plot_h() {
                 s.add_alert(s.chart.rounded(sc.price(y.to_f64())))
             }
         }
@@ -654,35 +843,145 @@ fn State.stretch(mut s: State, p: (f64, f64)) {
     if s.chart.measure is .Some((a, _)) && to is .Some(b) { s.chart.measure = .Some((a, b)) }
 }
 
+/// Keeps what was measured and puts the tool down.
+fn State.end_stretch(mut s: State) {
+    s.stretching = false
+    s.measuring = false
+    if s.chart.measure is .Some((a, b)) && a == b { s.chart.measure = .None }
+}
+
 fn State.react(mut s: State, move msg: Msg) -> bool {
     match msg {
         .On { right, act } => s.over(right, act)
         .Split => s.toggle_split()
         .Activate(right) => if s.split() && right != s.on_right { s.turn() }
-        .Measure => {
-            s.measuring = !s.measuring
-            if s.measuring { s.chart.measure = .None }
-            s.replay.picking = false
-            s.tool = .None
-            s.first = .None
-            s.picked = .None
+        .ToggleLink => {
+            s.habits.linked = !s.habits.linked
+            s.resave = true
         }
+        .StepWatched(by) => s.step_watched(by)
+        .Stay => {}
+        .Measure => {
+            let on = !s.measuring
+            s.end_words()
+            s.put_down()
+            s.measuring = on
+            if on { s.chart.measure = .None }
+        }
+        .Cursor => {
+            s.end_words()
+            s.put_down()
+        }
+        .Zoom => {
+            let on = !s.zooming
+            s.end_words()
+            s.put_down()
+            s.zooming = on
+        }
+        .ZoomBack => s.zoom_back()
+        .ToggleMagnet => {
+            s.habits.magnet = !s.habits.magnet
+            s.resave = true
+        }
+        .Open(fly) => s.fly = if s.fly == fly { .Shut } else { fly }
+        .Point(cursor) => {
+            s.end_words()
+            s.put_down()
+            s.trail = []
+            s.habits.cursor = cursor
+            s.resave = true
+        }
+        .Look(look) => {
+            s.habits.look = look
+            s.fly = .Shut
+            s.resave = true
+        }
+        .Style { ink, wide } => s.style(ink, wide)
+        .Stake { account, risk } => s.stake(account, risk)
+        .Sync(sync) => {
+            s.habits.sync = sync
+            s.fly = .Shut
+            s.resave = true
+        }
+        .Star(key) => {
+            let left: Vec<str> = []
+            for x in s.shelf.stars { if x != key { left.push(x.clone()) } }
+            if left.len() == s.shelf.stars.len() {
+                if left.len() >= MOST_STARS { return false }
+                left.push(key.clone())
+                // The first one brings the bar with it.
+                if left.len() == 1 { s.shelf.shown = true }
+            }
+            s.shelf.stars = move left
+            s.resave = true
+        }
+        .ToggleStars => {
+            s.shelf.shown = !s.shelf.shown
+            s.resave = true
+        }
+        .Done => s.end_path()
+        .IconTab(tab) => s.icon_tab = tab
+        .Hide(part) => s.hide(part)
+        .ShowAll => {
+            s.habits.hidden = false
+            s.habits.bare = false
+            s.habits.calm = false
+            s.fly = .Shut
+            s.resave = true
+        }
+        .DropIndicators { drawings } => {
+            s.fly = .Shut
+            s.chart.use_indicators([])
+            s.chart.show_lua([])
+            s.resave = true
+            if drawings { s.drop_drawings() }
+        }
+        .Pull { strong } => {
+            s.habits.magnet = true
+            s.habits.strong = strong
+            s.fly = .Shut
+            s.resave = true
+        }
+        .ToggleSnapLines => {
+            s.habits.lines = !s.habits.lines
+            s.fly = .Shut
+            s.resave = true
+        }
+        .ToggleKeep => {
+            s.habits.keep = !s.habits.keep
+            s.resave = true
+        }
+        .ToggleLock => {
+            s.end_words()
+            s.habits.locked = !s.habits.locked
+            s.picked = .None
+            s.resave = true
+        }
+        .ToggleHide => s.hide(.Drawings)
+        .Undo => s.travel(false)
+        .Redo => s.travel(true)
+        .Mark { shape, text } => {
+            s.take_tool(shape)
+            if shape == .Mark { s.mark = text } else if shape == .Emoji { s.emoji = text } else { s.sticker = text }
+        }
+        .Words(text) => s.write(text)
+        .EndWords => s.end_words()
         .Menu(m) => {
             s.menu = if s.menu == m { .Shut } else { m }
             s.layout_why = ""
         }
         .Escape => {
             if s.menu != .Shut { s.menu = .Shut }
+            else if s.fly != .Shut { s.fly = .Shut }
+            else if s.words is .Some(_) { s.end_words() }
             else if s.replay.picking { s.replay = Replay {} }
-            else if s.tool is .Some(_) {
-                s.tool = .None
-                s.first = .None
-            } else if s.measuring { s.measuring = false }
+            else if s.busy() { s.put_down() }
             else if s.chart.measure is .Some(_) { s.chart.measure = .None }
             else { s.picked = .None }
         }
         .AddIndicator(kind) => {
-            if s.chart.series.len() < MOST_INDICATORS {
+            // A second volume profile would only hide the first.
+            if s.chart.series.len() < MOST_INDICATORS && !(kind == .Profile && s.chart.profiled() is .Some(_)) {
                 let spec = charts.indicators.usual(kind)
                 s.chart.series.push(charts.indicators.Series.new(spec, s.chart.bars))
                 s.chart.settings.push(spec.text())
@@ -707,22 +1006,18 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             }
         }
         .Tool(shape) => {
-            s.tool = if s.tool == .Some(shape) { .None } else { .Some(shape) }
-            s.measuring = false
-            s.replay.picking = false
-            s.first = .None
-            s.picked = .None
-        }
-        .DropDrawing => {
-            if s.picked is .Some(id) {
-                let left: Vec<charts.chart.Drawing> = []
-                for d in s.drawings { if d.id != id { left.push(d.clone()) } }
-                s.drawings = left
-                s.picked = .None
-                s.drag = .None
-                s.resave = true
+            if s.tool != .Some(shape) { s.take_tool(shape) }
+            else {
+                s.end_words()
+                s.put_down()
             }
         }
+        .DropDrawing => s.drop_drawing()
+        .Bin => {
+            if s.picked is .Some(_) && !s.habits.locked { s.drop_drawing() }
+            else if s.droppable() { s.fly = if s.fly == .Bin { .Shut } else { .Bin } }
+        }
+        .DropDrawings => s.drop_drawings()
         .LayoutName(text) => {
             s.layout_name = text
             s.layout_why = ""
@@ -736,11 +1031,15 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
                 let tf = charts.core.timeframe(l.tf) ?? s.chart.tf
                 if s.chart.file || l.symbol != s.chart.symbol || tf != s.chart.tf { s.chart.want = .Some((l.symbol.clone(), tf)) }
                 s.menu = .Shut
+                s.end_words()
+                s.put_down()
+                s.shelf.layout = l.name.clone()
                 s.resave = true
             }
         }
         .DropLayout(i) => {
             if i < s.layouts.len() {
+                s.free_layout(s.layouts[i].name.clone())
                 try { let _ = s.layouts.remove(i)? } catch { std.NotFound { .. } => {} }
                 s.resave = true
             }
@@ -842,11 +1141,10 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         }
         .PickReplay => {
             if s.replay.on { return false }
-            s.replay = Replay { picking: !s.replay.picking }
-            s.measuring = false
-            s.tool = .None
-            s.first = .None
-            s.picked = .None
+            let on = !s.replay.picking
+            s.end_words()
+            s.put_down()
+            s.replay = Replay { picking: on }
         }
         .NextBar => {
             s.replay.playing = false
@@ -877,85 +1175,6 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
     false
 }
 
-/// The moment and price under the mouse, at the middle of a candle.
-pub fn State.point(s: State, p: (f64, f64)) -> Option<charts.chart.Point> {
-    if s.scale() is .Some(sc) {
-        .Some(charts.chart.Point { ms: charts.chart.when(s.chart.bars, s.chart.step_ms, s.chart.cam.at(p.0, s.chart.plot_w()).floor() + 0.5), price: s.chart.rounded(sc.price(p.1)) })
-    } else { .None }
-}
-
-/// Sets a point of the drawing being made. The last one finishes it and puts the tool down.
-fn State.put_point(mut s: State, shape: charts.chart.Shape, p: (f64, f64)) {
-    let .Some(b) = s.point(p) else { return }
-    let here: u64 = 0
-    let id: u64 = 1
-    for d in s.drawings {
-        if d.symbol == s.chart.symbol { here += 1 }
-        id = std.num.max<u64>(id, d.id + 1)
-    }
-    if here >= MOST_DRAWINGS {
-        s.tool = .None
-        s.first = .None
-        return
-    }
-    let a = b
-    if shape != .Level {
-        if s.first is .Some(first) { a = first }
-        else {
-            s.first = .Some(b)
-            return
-        }
-    }
-    s.drawings.push(charts.chart.Drawing { id, symbol: s.chart.symbol.clone(), shape, a, b })
-    s.tool = .None
-    s.first = .None
-    s.picked = .Some(id)
-    s.resave = true
-}
-
-/// Takes hold of the drawing under the mouse, the newest first. Returns whether there was one.
-fn State.take_drawing(mut s: State, p: (f64, f64)) -> bool {
-    let .Some(sc) = s.scale() else { return false }
-    let i = s.drawings.len()
-    while i > 0 {
-        i -= 1
-        if s.drawings[i].symbol != s.chart.symbol { continue }
-        if s.drawings[i].hit(p, s.chart.bars, s.chart.step_ms, s.chart.cam, sc, s.chart.plot_w()) is .Some(grip) {
-            let was = s.drawings[i].clone()
-            s.picked = .Some(was.id)
-            s.drag = .Some(Drag { grip, was, from: p })
-            return true
-        }
-    }
-    false
-}
-
-/// Moves the drawing being held to follow the mouse.
-fn State.pull(mut s: State, p: (f64, f64)) {
-    let .Some(sc) = s.scale() else { return }
-    let .Some(to) = s.point(p) else { return }
-    let .Some(drag) = std.mem.replace(mut s.drag, .None) else { return }
-    let now = drag.was.clone()
-    match drag.grip {
-        .A => now.a = to
-        .B => now.b = to
-        .Whole => {
-            let bars = ((p.0 - drag.from.0) / s.chart.cam.per_bar).round()
-            let down = p.1 - drag.from.1
-            now.a = s.shifted(now.a, bars, sc, down)
-            now.b = s.shifted(now.b, bars, sc, down)
-        }
-    }
-    for i in 0..s.drawings.len() { if s.drawings[i].id == now.id { s.drawings[i] = now.clone() } }
-    s.drag = .Some(move drag)
-}
-
-/// A point moved by whole bars and by a height on screen, so a drawing keeps its look on any scale.
-fn State.shifted(s: State, p: charts.chart.Point, bars: f64, sc: charts.chart.Scale, down: f64) -> charts.chart.Point {
-    let ms = if bars == 0.0 { p.ms } else { charts.chart.when(s.chart.bars, s.chart.step_ms, charts.chart.place(s.chart.bars, s.chart.step_ms, p.ms) + bars) }
-    charts.chart.Point { ms, price: s.chart.rounded(sc.price(sc.y(p.price) + down)) }
-}
-
 /// Saves what is on screen under the typed name, replacing a layout of that name.
 fn State.save_layout(mut s: State) {
     let name = s.layout_name.trim()
@@ -977,6 +1196,8 @@ fn State.save_layout(mut s: State) {
         s.layout_why = "That's the most layouts: $MOST_LAYOUTS"
         return
     }
+    s.copy_layout(s.shelf.layout.clone(), name)
+    s.shelf.layout = name.clone()
     s.layout_name = ""
     s.resave = true
 }

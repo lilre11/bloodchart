@@ -1,16 +1,23 @@
 /// Measuring between two places on a chart.
 namespace charts.chart
 
-/// How far `b` is from `a`. Going left counts candles and time below 0.
+/// How far `b` is from `a`, and what was traded from the one's candle to the other's. Going left counts
+/// candles and time below 0.
 @derive(Copy, Eq, Show)
-pub struct Measured { pub price: f64, pub percent: f64, pub candles: i64, pub ms: i64 }
+pub struct Measured { pub price: f64, pub percent: f64, pub candles: i64, pub ms: i64, pub volume: f64 }
 
 pub fn measure(bars: [charts.core.Bar], step_ms: i64, a: Point, b: Point) -> Measured {
+    let (from, to) = (place(bars, step_ms, a.ms), place(bars, step_ms, b.ms))
+    let volume: f64 = 0.0
+    let n = bars.len.to_f64()
+    let (lo, hi) = (std.num.clamp<f64>(std.num.min<f64>(from, to).floor(), 0.0, n), std.num.clamp<f64>(std.num.max<f64>(from, to).floor() + 1.0, 0.0, n))
+    for i in lo.to_u64()..hi.to_u64() { volume += bars[i].volume }
     Measured {
         price: b.price - a.price
         percent: if a.price > 0.0 { (b.price - a.price) / a.price * 100.0 } else { 0.0 }
-        candles: (place(bars, step_ms, b.ms) - place(bars, step_ms, a.ms)).round().to_i64()
+        candles: (to - from).round().to_i64()
         ms: b.ms - a.ms
+        volume
     }
 }
 

@@ -85,3 +85,17 @@ test "says what is wrong with a CSV file" {
     assert refusal(b"date,open,high,low,close\n2026-01-01,5,2,1,1\n").0 == 2
     assert refusal(b"date,open,high,low,close\n").1 == "no candles in the file"
 }
+
+test "months follow each other by the calendar" {
+    // The 1st of November 2023 to June 2024, with a leap day in between.
+    let opens: [i64; 8] = [1_698_796_800_000, 1_701_388_800_000, 1_704_067_200_000, 1_706_745_600_000, 1_709_251_200_000, 1_711_929_600_000, 1_714_521_600_000, 1_717_200_000_000]
+    let bars: Vec<Bar> = []
+    for i in 0..opens.len {
+        if i > 0 { assert next_open(opens[i - 1], MONTH_MS) == opens[i] }
+        bars.push(Bar { open_ms: opens[i], open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0 })
+    }
+    assert unbroken_tail(bars, MONTH_MS).len == 8 && joins(bars[0..3], bars[3..8], MONTH_MS)
+    let _ = try { bars.remove(4)? } catch { std.NotFound { .. } => bars[0] }
+    assert unbroken_tail(bars, MONTH_MS).len == 3
+    assert next_open(60_000, 60_000) == 120_000 && timeframe("1M") == .Some(.Mo1) && timeframe("1m") == .Some(.M1)
+}

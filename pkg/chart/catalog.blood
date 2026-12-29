@@ -1,0 +1,153 @@
+/// Every drawing tool there is: what it is called, how many clicks it takes, and its icon.
+namespace charts.chart
+
+/// One tool. `icon` is drawn in a square of 28 points: parts divided by `;`, each a line through points
+/// `x,y`. `o` before a part makes a ring of `x,y,radius`, and `-` a dotted line.
+pub struct Kind { pub shape: Shape, pub key: str, pub name: str, pub section: u64, pub clicks: u64, pub icon: str }
+
+/// The clicks of a tool that takes points until it is told to stop, and most points it can have.
+pub const OPEN: u64 = 60
+
+/// The toolbar's menus, and the parts of each: which menu, and the part's name.
+pub const GROUPS: [(str, str); 7] = [
+    ("lines", "Lines, channels and pitchforks"), ("fibs", "Fibonacci and Gann"), ("patterns", "Patterns, waves and cycles"),
+    ("forecast", "Forecasting, volume and measuring"), ("shapes", "Brushes, arrows and shapes"), ("notes", "Text and notes"), ("icons", "Icons, emojis and stickers"),
+]
+pub const SECTIONS: [(u64, str); 17] = [
+    (0, "Lines"), (0, "Channels"), (0, "Pitchforks"), (1, "Fibonacci"), (1, "Gann"), (2, "Patterns"), (2, "Elliott waves"), (2, "Cycles"),
+    (3, "Projection"), (3, "Volume"), (3, "Measuring"), (4, "Brushes"), (4, "Arrows"), (4, "Shapes"), (5, "Text and notes"), (5, "Content"), (6, "Icons"),
+]
+
+pub const KINDS: [Kind; 92] = [
+    Kind { shape: .Line, key: "line", name: "Trendline", section: 0, clicks: 2, icon: "8.6,19.4 19.4,8.6;o7,21,2.2;o21,7,2.2" }
+    Kind { shape: .Ray, key: "ray", name: "Ray", section: 0, clicks: 2, icon: "8.6,19.4 12.4,15.6;15.6,12.4 24,4;o7,21,2.2;o14,14,2.2" }
+    Kind { shape: .Info, key: "info", name: "Info line", section: 0, clicks: 2, icon: "6.5,21.5 21.5,6.5;o5,23,2;16,16 24,16 24,23 16,23 16,16;20,18.5 20,20.5" }
+    Kind { shape: .Extended, key: "extended", name: "Extended line", section: 0, clicks: 2, icon: "4,24 8.5,19.5;11.5,16.5 16.5,11.5;19.5,8.5 24,4;o10,18,2.2;o18,10,2.2" }
+    Kind { shape: .Angle, key: "angle", name: "Trend angle", section: 0, clicks: 2, icon: "6,21 21,7;-6,21 23,21;15.5,21 15,17 13,14.5" }
+    Kind { shape: .Level, key: "level", name: "Horizontal line", section: 0, clicks: 1, icon: "4,14 11.8,14;16.2,14 24,14;o14,14,2.2" }
+    Kind { shape: .LevelRay, key: "level ray", name: "Horizontal ray", section: 0, clicks: 1, icon: "9.2,14 24,14;o7,14,2.2" }
+    Kind { shape: .Upright, key: "upright", name: "Vertical line", section: 0, clicks: 1, icon: "14,4 14,11.8;14,16.2 14,24;o14,14,2.2" }
+    Kind { shape: .Cross, key: "cross", name: "Cross line", section: 0, clicks: 1, icon: "14,4 14,11.8;14,16.2 14,24;4,14 11.8,14;16.2,14 24,14;o14,14,2.2" }
+    Kind { shape: .Channel, key: "channel", name: "Parallel channel", section: 1, clicks: 3, icon: "5,17 21,5;7,23 23,11;-6,20 22,8;o5,17,1.6;o21,5,1.6" }
+    Kind { shape: .Regression, key: "regression", name: "Regression trend", section: 1, clicks: 2, icon: "5,15 23,5;5,23 23,13;-5,19 23,9;8,14 10,19 13,12 16,15 19,8" }
+    Kind { shape: .Flat, key: "flat", name: "Flat top or bottom", section: 1, clicks: 3, icon: "5,15 23,6;5,22 23,22;o5,15,1.6;o23,6,1.6;o23,22,1.6" }
+    Kind { shape: .Disjoint, key: "disjoint", name: "Disjoint channel", section: 1, clicks: 3, icon: "4,14 17,5;11,23 24,14;o4,14,1.6;o17,5,1.6;o11,23,1.6;o24,14,1.6" }
+    Kind { shape: .Fork, key: "fork", name: "Pitchfork", section: 2, clicks: 3, icon: "4,18 24,10;10,8 22,3.5;13,22 24,18;10,8 13,22;o4,18,1.6" }
+    Kind { shape: .SchiffFork, key: "schiff", name: "Schiff pitchfork", section: 2, clicks: 3, icon: "5,14 24,11;11,7 23,5;13,20 24,18;11,7 13,20;-5,22 5,14;o5,22,1.6" }
+    Kind { shape: .ModifiedFork, key: "modified schiff", name: "Modified Schiff pitchfork", section: 2, clicks: 3, icon: "9,15 24,11;12,8 23,5;14,21 24,18;12,8 14,21;-5,23 12,8;o5,23,1.6" }
+    Kind { shape: .InsideFork, key: "inside", name: "Inside pitchfork", section: 2, clicks: 3, icon: "12.5,14 23,17;11,7 23,10.5;14,21 23,23.5;11,7 14,21;-4,20 11,7;o4,20,1.6" }
+    Kind { shape: .Fib, key: "fib", name: "Fibonacci retracement", section: 3, clicks: 2, icon: "8.5,6.5 24,6.5;4,11.5 24,11.5;4,16.5 24,16.5;4,21.5 19.5,21.5;o6.3,6.5,2.2;o21.7,21.5,2.2" }
+    Kind { shape: .FibExtend, key: "fib extension", name: "Trend-based Fibonacci extension", section: 3, clicks: 3, icon: "4,22 10,12 14,17;14,17 24,17;14,12 24,12;14,7 24,7;o4,22,1.6;o10,12,1.6" }
+    Kind { shape: .FibChannel, key: "fib channel", name: "Fibonacci channel", section: 3, clicks: 3, icon: "4,14 18,4;5,18.5 21,7;7,22 23,10.5;11,24 24,15;o4,14,1.6;o18,4,1.6" }
+    Kind { shape: .FibZones, key: "fib time zone", name: "Fibonacci time zone", section: 3, clicks: 2, icon: "5,5 5,23;8,5 8,23;12,5 12,23;17,5 17,23;24,5 24,23" }
+    Kind { shape: .FibFan, key: "fib fan", name: "Fibonacci speed resistance fan", section: 3, clicks: 2, icon: "5,23 24,5;5,23 24,12;5,23 24,18;5,23 17,5;5,23 10,5;o5,23,1.6" }
+    Kind { shape: .FibTime, key: "fib time", name: "Trend-based Fibonacci time", section: 3, clicks: 3, icon: "4,22 9,14 12,18;15,5 15,23;19,5 19,23;24,5 24,23;o4,22,1.6;o9,14,1.6" }
+    Kind { shape: .FibCircles, key: "fib circles", name: "Fibonacci circles", section: 3, clicks: 2, icon: "o14,14,3;o14,14,6.5;o14,14,10" }
+    Kind { shape: .FibSpiral, key: "fib spiral", name: "Fibonacci spiral", section: 3, clicks: 2, icon: "14,14 15.5,12.5 17,14 16,17 12.5,17.5 10,14 11.5,9.5 16.5,8 21,11.5 21,18 15.5,23 8,21.5 4.5,14" }
+    Kind { shape: .FibArcs, key: "fib arcs", name: "Fibonacci speed resistance arcs", section: 3, clicks: 2, icon: "10,20 11.2,17.2 14,16 16.8,17.2 18,20;7,20 9,15 14,13 19,15 21,20;4,20 7,13 14,10 21,13 24,20;14,20 14,5" }
+    Kind { shape: .FibWedge, key: "fib wedge", name: "Fibonacci wedge", section: 3, clicks: 3, icon: "5,22 14,4;5,22 24,17;8.6,14.8 12.6,20;11,10 15.5,13 18,18.6;14,4 20.5,9 24,17;o5,22,1.6" }
+    Kind { shape: .Pitchfan, key: "pitchfan", name: "Pitchfan", section: 4, clicks: 3, icon: "4,20 24,4;4,20 24,9;4,20 24,14;4,20 24,19;4,20 24,24;o4,20,1.6" }
+    Kind { shape: .GannBox, key: "gann box", name: "Gann box", section: 4, clicks: 2, icon: "5,5 23,5 23,23 5,23 5,5;5,11 23,11;5,17 23,17;11,5 11,23;17,5 17,23" }
+    Kind { shape: .GannFixed, key: "gann square fixed", name: "Gann square, fixed", section: 4, clicks: 2, icon: "5,5 23,5 23,23 5,23 5,5;5,23 23,5;5,23 14,5;5,23 23,14;o5,23,1.6;14,23 13,18 10,15 5,14" }
+    Kind { shape: .GannSquare, key: "gann square", name: "Gann square", section: 4, clicks: 2, icon: "4,8 24,8 24,22 4,22 4,8;4,22 24,8;4,22 14,8;4,22 24,15;13,22 12,18 9,15.5 4,15" }
+    Kind { shape: .GannFan, key: "gann fan", name: "Gann fan", section: 4, clicks: 2, icon: "5,23 7.5,4;5,23 14,4;5,23 24,4;5,23 24,14;5,23 24,20.5;o5,23,1.6" }
+    Kind { shape: .Pattern, key: "pattern", name: "XABCD pattern", section: 5, clicks: 5, icon: "5.5,20 9.5,8 14,15.5 18.5,8 22.5,20;5.5,20 14,15.5 22.5,20;o5.5,20,1.6;o9.5,8,1.6;o18.5,8,1.6;o22.5,20,1.6" }
+    Kind { shape: .Cypher, key: "cypher", name: "Cypher pattern", section: 5, clicks: 5, icon: "5,22 9,11 13,17 19,5 23,18;5,22 13,17 23,18;o5,22,1.6;o9,11,1.6;o19,5,1.6;o23,18,1.6" }
+    Kind { shape: .Shoulders, key: "shoulders", name: "Head and shoulders", section: 5, clicks: 7, icon: "3,21 7,12 10,17 14,6 18,17 21,12 25,21;-4,17 24,17" }
+    Kind { shape: .Abcd, key: "abcd", name: "ABCD pattern", section: 5, clicks: 4, icon: "5,21 11,9 16,17 23,6;o5,21,1.6;o11,9,1.6;o16,17,1.6;o23,6,1.6" }
+    Kind { shape: .TrianglePattern, key: "triangle pattern", name: "Triangle pattern", section: 5, clicks: 4, icon: "4,5 24,14 4,23;6,6 9,20.5 14,9.8 17,17" }
+    Kind { shape: .Drives, key: "drives", name: "Three drives pattern", section: 5, clicks: 7, icon: "3,23 7,14 10,18 14,9 17,14 21,4 25,10;o7,14,1.4;o14,9,1.4;o21,4,1.4" }
+    Kind { shape: .Impulse, key: "impulse", name: "Impulse wave (12345)", section: 6, clicks: 6, icon: "4,23 8,15 11,19 17,7 20,13 24,5" }
+    Kind { shape: .Correction, key: "correction", name: "Correction wave (ABC)", section: 6, clicks: 4, icon: "4,6 11,18 16,11 23,23;o11,18,1.4;o16,11,1.4;o23,23,1.4" }
+    Kind { shape: .WaveTriangle, key: "wave triangle", name: "Triangle wave (ABCDE)", section: 6, clicks: 6, icon: "4,5 8,22 12,8 16,19 20,11 24,16" }
+    Kind { shape: .DoubleCombo, key: "double combo", name: "Double combo wave (WXY)", section: 6, clicks: 4, icon: "4,5 9,20 17,8 24,23;o9,20,1.4;o17,8,1.4;o24,23,1.4" }
+    Kind { shape: .TripleCombo, key: "triple combo", name: "Triple combo wave (WXYXZ)", section: 6, clicks: 6, icon: "3,5 7,16 11,8 16,20 20,11 25,23" }
+    Kind { shape: .CyclicLines, key: "cyclic lines", name: "Cyclic lines", section: 7, clicks: 2, icon: "5,5 5,23;11,5 11,23;17,5 17,23;23,5 23,23;o5,14,1.6;o11,14,1.6" }
+    Kind { shape: .TimeCycles, key: "time cycles", name: "Time cycles", section: 7, clicks: 2, icon: "3,18 4.5,13 8.5,11 12.5,13 14,18 15.5,13 19.5,11 23.5,13 25,18;3,18 25,18" }
+    Kind { shape: .Sine, key: "sine", name: "Sine line", section: 7, clicks: 2, icon: "3,14 5,9 7,7.5 9,9 11,14 13,19 15,20.5 17,19 19,14 21,9 23,7.5 25,9" }
+    Kind { shape: .Long, key: "long", name: "Long position", section: 8, clicks: 1, icon: "4,17 24,17;14,14 14,5.5;10.5,9 14,5.5 17.5,9;-4,22 24,22" }
+    Kind { shape: .Short, key: "short", name: "Short position", section: 8, clicks: 1, icon: "4,11 24,11;14,14 14,22.5;10.5,19 14,22.5 17.5,19;-4,6 24,6" }
+    Kind { shape: .Forecast, key: "forecast", name: "Forecast", section: 8, clicks: 2, icon: "6,21 10,13 21,8;17,6.5 21,8 18.5,11.5;o5,22.5,1.8;17,17 24,17 24,22 17,22 17,17" }
+    Kind { shape: .BarsPattern, key: "bars pattern", name: "Bars pattern", section: 8, clicks: 3, icon: "6,12 6,22;4,18 6,18;6,14 8,14;14,7 14,18;12,14 14,14;14,9 16,9;22,5 22,15;20,12 22,12;22,7 24,7" }
+    Kind { shape: .Ghost, key: "ghost", name: "Ghost feed", section: 8, clicks: 60, icon: "-4,21 11,11 16,15 24,5;6,14 10,14 10,20 6,20 6,14;18,9 22,9 22,16 18,16 18,9" }
+    Kind { shape: .Projection, key: "projection", name: "Projection", section: 8, clicks: 3, icon: "4,22 10,10 14,16;-14,16 21,4;o4,22,1.6;o10,10,1.6;o14,16,1.6;17.5,4 21,4 21,8" }
+    Kind { shape: .Sector, key: "sector", name: "Sector", section: 8, clicks: 3, icon: "4,20 24,20;4,20 19,6;24,20 23,12 19,6;o4,20,1.6" }
+    Kind { shape: .AnchoredVwap, key: "anchored vwap", name: "Anchored VWAP", section: 9, clicks: 1, icon: "6,20 10,17 15,18 24,8;6,20 6,24;3.5,24 8.5,24;o6,18,1.8;-10,11 16,12 24,4" }
+    Kind { shape: .RangeProfile, key: "range profile", name: "Fixed range volume profile", section: 9, clicks: 2, icon: "5,4 5,24;23,4 23,24;5,8 11,8;5,12 18,12;5,16 15,16;5,20 9,20" }
+    Kind { shape: .AnchoredProfile, key: "anchored profile", name: "Anchored volume profile", section: 9, clicks: 1, icon: "5,4 5,24;5,7 12,7;5,11 20,11;5,15 16,15;5,19 10,19;o5,24,1.6" }
+    Kind { shape: .PriceRange, key: "price range", name: "Price range", section: 10, clicks: 2, icon: "6,5 22,5;6,23 22,23;14,8 14,20;11,11 14,8 17,11" }
+    Kind { shape: .DateRange, key: "date range", name: "Date range", section: 10, clicks: 2, icon: "5,6 5,22;23,6 23,22;8,14 20,14;17,11 20,14 17,17" }
+    Kind { shape: .BothRange, key: "date and price range", name: "Date and price range", section: 10, clicks: 2, icon: "5,5 23,5 23,23 5,23 5,5;14,20 14,8;11.5,10.5 14,8 16.5,10.5;8,14 20,14;17.5,11.5 20,14 17.5,16.5" }
+    Kind { shape: .Brush, key: "brush", name: "Brush", section: 11, clicks: 0, icon: "22.5,5.5 13,13.5 15.5,16 22.5,5.5;13,13.5 10,14.5 9,18 7.5,20.5 5,21.5 11,22.5 14.5,20 15.5,16" }
+    Kind { shape: .Highlighter, key: "highlighter", name: "Highlighter", section: 11, clicks: 0, icon: "9,14 18,5 23,10 14,19 9,14;9,14 7,18 10,21 14,19;7,18 4.5,22 8.5,21.5;14,24 24,24" }
+    Kind { shape: .ArrowMarker, key: "arrow marker", name: "Arrow marker", section: 12, clicks: 2, icon: "5,21 16,9 13,6 23,5 22,15 19,12 5,21" }
+    Kind { shape: .Arrow, key: "arrow", name: "Arrow", section: 12, clicks: 2, icon: "6,22 22,6;14,6 22,6 22,14" }
+    Kind { shape: .ArrowUp, key: "arrow up", name: "Arrow mark up", section: 12, clicks: 1, icon: "14,5 21,13 17,13 17,23 11,23 11,13 7,13 14,5" }
+    Kind { shape: .ArrowDown, key: "arrow down", name: "Arrow mark down", section: 12, clicks: 1, icon: "14,23 21,15 17,15 17,5 11,5 11,15 7,15 14,23" }
+    Kind { shape: .Zone, key: "zone", name: "Rectangle", section: 13, clicks: 2, icon: "6,8 22,8 22,20 6,20 6,8;o6,20,1.6;o22,8,1.6" }
+    Kind { shape: .Rotated, key: "rotated", name: "Rotated rectangle", section: 13, clicks: 3, icon: "4,15 17,4 24,13 11,24 4,15;o4,15,1.6;o17,4,1.6" }
+    Kind { shape: .Path, key: "path", name: "Path", section: 13, clicks: 60, icon: "4,21 10,10 16,17 23,6;18,7 23,6 23.5,11;o4,21,1.6;o10,10,1.6;o16,17,1.6" }
+    Kind { shape: .Circle, key: "circle", name: "Circle", section: 13, clicks: 2, icon: "o14,14,9;o14,14,1.4;o23,14,1.6" }
+    Kind { shape: .Ellipse, key: "ellipse", name: "Ellipse", section: 13, clicks: 3, icon: "4,14 6,9.5 10,7.5 14,7 18,7.5 22,9.5 24,14 22,18.5 18,20.5 14,21 10,20.5 6,18.5 4,14;o4,14,1.6;o24,14,1.6" }
+    Kind { shape: .Polyline, key: "polyline", name: "Polyline", section: 13, clicks: 60, icon: "5,19 9,7 18,5 23,14 15,23 5,19;o5,19,1.6;o9,7,1.6;o18,5,1.6;o23,14,1.6;o15,23,1.6" }
+    Kind { shape: .Triangle, key: "triangle", name: "Triangle", section: 13, clicks: 3, icon: "5,22 13,5 24,19 5,22;o5,22,1.6;o13,5,1.6;o24,19,1.6" }
+    Kind { shape: .Arc, key: "arc", name: "Arc", section: 13, clicks: 3, icon: "4,21 5.5,13 9.5,8.5 14,7 18.5,8.5 22.5,13 24,21;4,21 24,21;o4,21,1.6;o24,21,1.6" }
+    Kind { shape: .Curve, key: "curve", name: "Curve", section: 13, clicks: 2, icon: "5,22 7,14 12,9 22,6;o5,22,1.6;o22,6,1.6" }
+    Kind { shape: .DoubleCurve, key: "double curve", name: "Double curve", section: 13, clicks: 2, icon: "5,22 6,15 10,12.5 14,14 18,15.5 22,13 23,6;o5,22,1.6;o23,6,1.6" }
+    Kind { shape: .Text, key: "text", name: "Text", section: 14, clicks: 1, icon: "7,10 7,7 21,7 21,10;14,7 14,21.5;11.5,21.5 16.5,21.5" }
+    Kind { shape: .AnchoredText, key: "anchored text", name: "Anchored text", section: 14, clicks: 1, icon: "5,8 5,5 17,5 17,8;11,5 11,17;9,17 13,17;20,13 20,24;15.5,19 17,22.5 20,24 23,22.5 24.5,19;o20,11.5,1.6" }
+    Kind { shape: .Note, key: "note", name: "Note", section: 14, clicks: 1, icon: "6,5 22,5 22,17 16,23 6,23 6,5;22,17 16,17 16,23;9.5,10 18.5,10;9.5,14 15,14" }
+    Kind { shape: .PriceNote, key: "price note", name: "Price note", section: 14, clicks: 2, icon: "7,21 14,11;11,4 24,4 24,11 11,11 11,4;14,7.5 21,7.5;o6,22.5,1.8" }
+    Kind { shape: .Pin, key: "pin", name: "Pin", section: 14, clicks: 1, icon: "14,24 8,15 7,11 9,6.5 14,4.5 19,6.5 21,11 20,15 14,24;o14,11,2.6" }
+    Kind { shape: .Table, key: "table", name: "Table", section: 14, clicks: 1, icon: "4,6 24,6 24,22 4,22 4,6;4,11.5 24,11.5;4,16.5 24,16.5;11,6 11,22;17.5,6 17.5,22" }
+    Kind { shape: .Callout, key: "callout", name: "Callout", section: 14, clicks: 2, icon: "8,5 24,5 24,16 15,16 5,23 11,16 8,16 8,5;12,9 20,9;12,12.5 17,12.5" }
+    Kind { shape: .Comment, key: "comment", name: "Comment", section: 14, clicks: 1, icon: "5,22 5,10 7,6.5 10,5 18,5 21.5,6.5 23,10 23,15 21.5,18.5 18,20 9,20 5,22;10,10.5 18,10.5;10,14.5 15,14.5" }
+    Kind { shape: .PriceLabel, key: "price label", name: "Price label", section: 14, clicks: 1, icon: "5,23 5,8 24,8 24,18 10,18 5,23;9,13 20,13" }
+    Kind { shape: .Signpost, key: "signpost", name: "Signpost", section: 14, clicks: 1, icon: "14,14 14,24;6,5 19,5 23,9.5 19,14 6,14 6,5;11,24 17,24" }
+    Kind { shape: .Flag, key: "flag", name: "Flag mark", section: 14, clicks: 1, icon: "8,4 8,24;8,5 21,5 18,9.5 21,14 8,14" }
+    Kind { shape: .Image, key: "image", name: "Image", section: 15, clicks: 2, icon: "4,6 24,6 24,22 4,22 4,6;4,19 10,13 14,17 18,12 24,18;o9,10,1.6" }
+    Kind { shape: .Post, key: "post", name: "X post", section: 15, clicks: 1, icon: "6,6 22,22;22,6 6,22;4,4 24,4 24,24 4,24 4,4" }
+    Kind { shape: .Idea, key: "idea", name: "Idea", section: 15, clicks: 1, icon: "11,19 11,16.5 8,13 8,9 10,6 14,4.5 18,6 20,9 20,13 17,16.5 17,19 11,19;11.5,21.5 16.5,21.5;12.5,24 15.5,24" }
+    Kind { shape: .Mark, key: "mark", name: "Icon", section: 16, clicks: 1, icon: "14,5 16.6,11 23,11.5 18,15.8 19.7,22 14,18.6 8.3,22 10,15.8 5,11.5 11.4,11 14,5" }
+    Kind { shape: .Emoji, key: "emoji", name: "Emoji", section: 16, clicks: 1, icon: "o14,14,9;o10.8,11.5,0.8;o17.2,11.5,0.8;9.5,16.5 11.5,18.6 14,19.3 16.5,18.6 18.5,16.5" }
+    Kind { shape: .Sticker, key: "sticker", name: "Sticker", section: 16, clicks: 1, icon: "5,5 23,5 23,16 16,23 5,23 5,5;23,16 16,16 16,23;9,10 19,10;9,14 13,14" }
+]
+
+/// The tool that makes this shape.
+pub fn Shape.index(s: Shape) -> u64 {
+    for i in 0..KINDS.len { if KINDS[i].shape == s { return i } }
+    0
+}
+
+/// Whether a tool can be chosen. Pictures can't be shown, so theirs isn't; its shape stays so that
+/// drawings saved with one can still be read.
+pub fn Kind.offered(k: Kind) -> bool { k.shape != .Image }
+
+/// The tool with this key, if it can be chosen.
+pub fn tool(key: str) -> Option<u64> {
+    for i in 0..KINDS.len { if KINDS[i].offered() && KINDS[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Which of the toolbar's menus a tool is in.
+pub fn group_of(tool: u64) -> u64 { SECTIONS[KINDS[tool].section].0 }
+
+/// The lines and rings of an icon: its lines, whether each is dotted, and its rings.
+pub fn icon_parts(icon: str) -> (Vec<(Vec<(f64, f64)>, bool)>, Vec<(f64, f64, f64)>) {
+    let lines: Vec<(Vec<(f64, f64)>, bool)> = []
+    let rings: Vec<(f64, f64, f64)> = []
+    for part in std.text.split(icon, ";") {
+        let ring = part.starts_with("o")
+        let dotted = part.starts_with("-")
+        let text = if ring || dotted { part[1..part.len()].clone() } else { part.clone() }
+        let points: Vec<(f64, f64)> = []
+        for word in std.text.split(text, " ") {
+            let n: Vec<f64> = []
+            for x in std.text.split(word, ",") { n.push(std.num.parse_f64(x) ?? 0.0) }
+            if ring && n.len() == 3 { rings.push((n[0], n[1], n[2])) }
+            else if n.len() == 2 { points.push((n[0], n[1])) }
+        }
+        if points.len() > 1 { lines.push((points, dotted)) }
+    }
+    (lines, rings)
+}

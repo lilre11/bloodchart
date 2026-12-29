@@ -14,11 +14,45 @@ const VOLUME_SHARE: f64 = 0.18
 /// drops the rest; this leaves room for the grid, axes and panels.
 pub const MOST_RECTS: u64 = 3400
 
+/// How the bars show: as they are, as Heikin Ashi (averages, which make trends easier to see), or as a
+/// line through the closing prices.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Look { Candles, HeikinAshi, Line }
+
 /// `right` is the bar index at the right edge; `per_bar` is the width of one bar in points.
 @derive(Copy, Show)
 pub struct Camera {
     pub right: f64
     pub per_bar: f64 = 7.0
+    pub look: Look = .Candles
+}
+
+/// How many bars before the first one needed Heikin Ashi starts from. Each open counts the one before
+/// it by half, so what came earlier makes no difference.
+const WARM_UP: u64 = 64
+
+/// The Heikin Ashi candle of `b`, after the one `before` it.
+fn averaged(before: Option<charts.core.Bar>, b: charts.core.Bar) -> charts.core.Bar {
+    let close = (b.open + b.high + b.low + b.close) / 4.0
+    let open = if before is .Some(p) { (p.open + p.close) / 2.0 } else { (b.open + b.close) / 2.0 }
+    charts.core.Bar { open, high: std.num.max<f64>(b.high, std.num.max<f64>(open, close)), low: std.num.min<f64>(b.low, std.num.min<f64>(open, close)), close, ..b }
+}
+
+/// Bars `lo` to before `hi` as Heikin Ashi candles.
+pub fn heikin_ashi(bars: [charts.core.Bar], lo: u64, hi: u64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    let before: Option<charts.core.Bar> = .None
+    for i in lo - std.num.min<u64>(lo, WARM_UP)..hi {
+        let b = averaged(before, bars[i])
+        before = .Some(b)
+        if i >= lo { out.push(b) }
+    }
+    out
+}
+
+/// Bar `i` with the prices it shows.
+pub fn as_shown(bars: [charts.core.Bar], i: u64, look: Look) -> charts.core.Bar {
+    if look == .HeikinAshi { heikin_ashi(bars, i, i + 1)[0] } else { bars[i] }
 }
 
 /// Zooms by `factor`, keeping the bar under `x` (of a plot `w` wide) where it is.
@@ -79,9 +113,17 @@ pub fn fit(bars: [charts.core.Bar], cam: Camera, w: f64, h: f64, log: bool) -> O
     if lo >= hi || h < 1.0 { return .None }
     let top = bars[lo].high
     let bottom = bars[lo].low
-    for i in lo..hi {
-        top = std.num.max<f64>(top, bars[i].high)
-        bottom = std.num.min<f64>(bottom, bars[i].low)
+    let before: Option<charts.core.Bar> = .None
+    let averages = cam.look == .HeikinAshi
+    for i in if averages { lo - std.num.min<u64>(lo, WARM_UP) } else { lo }..hi {
+        let b = bars[i]
+        if averages {
+            b = averaged(before, b)
+            before = .Some(b)
+            if i < lo { continue }
+        }
+        top = std.num.max<f64>(top, b.high)
+        bottom = std.num.min<f64>(bottom, b.low)
     }
     if log && bottom > 0.0 {
         let part = (std.num.max<f64>((top / bottom).ln(), 0.001) * 0.12).exp()
@@ -114,7 +156,7 @@ fn merged(per_bar: f64, w: f64, extra: u64, most: u64) -> u64 {
     }
 }
 
-/// Adds the visible volume bars and candles. Bars too narrow to draw are merged, keeping each
+/// Adds the visible volume bars, and candles unless a line shows instead of them. Bars too narrow to draw are merged, keeping each
 /// column's high, low and total volume. `extra` is how many histograms share the room, and `most` how
 /// many rectangles they may use together, at most `MOST_RECTS` for the whole window.
 pub fn candles(bars: [charts.core.Bar], cam: Camera, scale: Scale, w: f64, extra: u64, most: u64, mut out: Vec<ui.PaintRect>) {
@@ -126,13 +168,16 @@ pub fn candles(bars: [charts.core.Bar], cam: Camera, scale: Scale, w: f64, extra
     let busiest: f64 = 0.0
     // Columns start at multiples of `step`, so panning doesn't regroup them.
     let i = lo - lo % step
+    let from = i
+    let averages: Vec<charts.core.Bar> = if cam.look == .HeikinAshi { heikin_ashi(bars, from, std.num.min<u64>(hi + step, bars.len)) } else { [] }
     while i < hi {
-        let b = bars[i]
+        let b = if averages.is_empty() { bars[i] } else { averages[i - from] }
         for j in i + 1..std.num.min<u64>(i + step, bars.len) {
-            b.high = std.num.max<f64>(b.high, bars[j].high)
-            b.low = std.num.min<f64>(b.low, bars[j].low)
-            b.close = bars[j].close
-            b.volume += bars[j].volume
+            let next = if averages.is_empty() { bars[j] } else { averages[j - from] }
+            b.high = std.num.max<f64>(b.high, next.high)
+            b.low = std.num.min<f64>(b.low, next.low)
+            b.close = next.close
+            b.volume += next.volume
         }
         busiest = std.num.max<f64>(busiest, b.volume)
         columns.push((cam.x(i.to_f64(), w), b))
@@ -145,6 +190,7 @@ pub fn candles(bars: [charts.core.Bar], cam: Camera, scale: Scale, w: f64, extra
             quad(mut out, x + gap, scale.h - tall, x + width - gap, scale.h, if b.close >= b.open { UP_SOFT } else { DOWN_SOFT })
         }
     }
+    if cam.look == .Line { return }
     for (x, b) in columns {
         let ink = if b.close >= b.open { UP } else { DOWN }
         let mid = x + width / 2.0
