@@ -1,0 +1,85 @@
+/// Percentages beside the prices, other pairs drawn over them, and the time a candle has left. Pure.
+namespace charts.chart
+
+/// Prices at round percentages away from `base`, at least `gap` points apart, and those percentages.
+pub fn percent_ticks(s: Scale, base: f64, gap: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if !(base > 0.0) { return out }
+    if s.log {
+        for t in price_ticks(Scale { top: s.top / base * 100.0, bottom: s.bottom / base * 100.0, h: s.h, log: true }, gap) { out.push((t * base / 100.0, t - 100.0)) }
+    } else {
+        for t in price_ticks(Scale { top: percent_of(s.top, base), bottom: percent_of(s.bottom, base), h: s.h }, gap) { out.push((base * (1.0 + t / 100.0), t)) }
+    }
+    out
+}
+
+/// How far `price` is from `base`, in percent.
+pub fn percent_of(price: f64, base: f64) -> f64 { (price / base - 1.0) * 100.0 }
+
+/// A percentage with its sign.
+pub fn show_percent(p: f64, decimals: u64) -> str { "${if p >= 0.0 { "+" } else { "" }}${show_price(p, decimals)}%" }
+
+/// Another pair's closes where it would be if it had started out at the same price: `at[0]` belongs to
+/// candle `from`. NaN where it has no candle yet. `base` is its own price at the start.
+pub struct Beside { pub from: u64, pub at: Vec<f64>, pub base: f64 }
+
+pub fn Beside.value(b: Beside, i: u64) -> f64 { if i >= b.from && i - b.from < b.at.len() { b.at[i - b.from] } else { std.f64.NAN } }
+
+/// Puts `other` beside the candles that show. Both start at the first of those, or `other` at its
+/// first candle after that. A candle goes with the newest one of `other` that opened by then.
+pub fn beside(bars: [charts.core.Bar], other: [charts.core.Bar], cam: Camera, w: f64) -> Option<Beside> {
+    let (lo, hi) = cam.span(w, bars.len)
+    if lo >= hi || other.len == 0 { return .None }
+    let start = bars[lo].close
+    // `follow` looks a little further than what shows.
+    let more = if cam.per_bar >= 1.0 { 2 } else { (2.0 / cam.per_bar).ceil().to_u64() + 2 }
+    let from = lo - std.num.min<u64>(lo, more)
+    let to = std.num.min<u64>(hi + more, bars.len)
+    // How many of `other` have opened by candle `from`.
+    let (k, end) = (0u64, other.len)
+    while k < end {
+        let mid = (k + end) / 2
+        if other[mid].open_ms <= bars[from].open_ms { k = mid + 1 } else { end = mid }
+    }
+    let out = Beside { from, at: Vec.with_capacity<f64>(to - from), base: 0.0 }
+    for i in from..to {
+        while k < other.len && other[k].open_ms <= bars[i].open_ms { k += 1 }
+        let v = if k > 0 { other[k - 1].close } else { std.f64.NAN }
+        if out.base == 0.0 && i >= lo && v > 0.0 { out.base = v }
+        out.at.push(v)
+    }
+    if !(out.base > 0.0) { return .None }
+    for i in 0..out.at.len() { out.at[i] = out.at[i] / out.base * start }
+    .Some(out)
+}
+
+/// The scale with room for what is beside the candles too.
+pub fn Scale.holding(s: Scale, b: Beside, cam: Camera, w: f64, n: u64) -> Scale {
+    let (lo, hi) = cam.span(w, n)
+    let (top, bottom) = (s.top, s.bottom)
+    for i in lo..hi {
+        let v = b.value(i)
+        if v.is_nan() { continue }
+        top = std.num.max<f64>(top, v)
+        bottom = std.num.min<f64>(bottom, v)
+    }
+    if s.log {
+        let part = ((top / bottom).ln() * 0.05).exp()
+        return Scale { top: if top > s.top { top * part } else { s.top }, bottom: if bottom < s.bottom { bottom / part } else { s.bottom }, h: s.h, log: true }
+    }
+    let room = (top - bottom) * 0.05
+    Scale { top: if top > s.top { top + room } else { s.top }, bottom: if bottom < s.bottom { bottom - room } else { s.bottom }, h: s.h }
+}
+
+/// How long a candle has left, such as "04:09", "1:02:03" or "2d 5h". Empty when its time is over, or
+/// can't be right because the computer's clock is wrong.
+pub fn show_left(open_ms: i64, step_ms: i64, now_ms: i64) -> str {
+    let end = charts.core.next_open(open_ms, step_ms)
+    // A second begins when the one before is over.
+    let left = (end - now_ms + 999) / 1000
+    if now_ms >= end || now_ms < open_ms - 60_000 { return "" }
+    if left >= 86_400 { return "${left / 86_400}d ${left % 86_400 / 3600}h" }
+    let (m, s) = (left % 3600 / 60, left % 60)
+    let short = "${if m < 10 { "0" } else { "" }}$m:${if s < 10 { "0" } else { "" }}$s"
+    if left >= 3600 { "${left / 3600}:$short" } else { short }
+}

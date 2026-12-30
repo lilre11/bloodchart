@@ -1,0 +1,333 @@
+/// Istanbul's and US stocks from Yahoo: an unofficial source, with prices that can be 15 minutes late.
+/// It is asked again and again, because its live prices need an older kind of encryption than Blood has.
+namespace charts.feed
+
+const YAHOO: str = "https://query1.finance.yahoo.com"
+
+/// Yahoo refuses programs that don't say what they are.
+const AGENT: str = "chart-client/1.0"
+
+/// How this app ends the names of stocks. Yahoo has the first too, and US stocks bare, which would look
+/// like the start of a pair.
+const ISTANBUL: str = ".IS"
+const US: str = ".US"
+
+/// The US exchanges as Yahoo writes them: Nasdaq's three, New York's three, and Cboe.
+const US_EXCHANGES: [str; 7] = ["NMS", "NGM", "NCM", "NYQ", "ASE", "PCX", "BTS"]
+
+/// How long to wait before asking for the open chart again. The wait grows while nothing changes, as
+/// at night, and while Yahoo refuses.
+const POLL_MS: u64 = 15_000
+const POLL_MOST_MS: u64 = 120_000
+
+/// How often to ask for the prices of the watchlist, and most stocks in one question.
+const QUOTES_MS: u64 = 30_000
+const TOGETHER: u64 = 20
+
+const DAY_MS: i64 = 86_400_000
+
+/// Whether a name is a stock's, which comes from Yahoo.
+pub fn is_stock(name: str) -> bool { name.ends_with(ISTANBUL) || name.ends_with(US) }
+
+/// The name Yahoo uses.
+fn yahoo_name(name: str) -> str { if name.ends_with(US) { name[0..name.len() - US.len()].clone() } else { name.clone() } }
+
+/// Whether a stock's name is safe to put in a web address as it is. A few have a dash, as in `BRK-B`.
+fn stock_usable(name: str) -> bool {
+    let bare = name[0..name.len() - ISTANBUL.len()].clone()
+    plain(bare.replace("-", ""))
+}
+
+/// A stock that was found, and the company's name.
+@derive(Eq, Show)
+pub struct Stock { pub name: str, pub title: str }
+
+fn ask_yahoo(path: str) -> str needs { http.Client } fails { FeedError } {
+    let url = "$YAHOO$path"
+    let page = try { http.Client.execute(http.ClientRequest.get(url).with_header("User-Agent", AGENT)?)? } catch { _ => fail FeedError { why: "no answer from Yahoo" } }
+    if page.status == 404 { fail FeedError { why: "Yahoo has no such stock" } }
+    if page.status == 429 { fail FeedError { why: "Yahoo wants to be asked less often" } }
+    if page.status != 200 { fail FeedError { why: "Yahoo answered with error ${page.status}" } }
+    try { page.text()? } catch { _ => fail FeedError { why: "Yahoo sent something that can't be read" } }
+}
+
+/// What to ask Yahoo for: the candles it has that are nearest to `tf`, all of them or only the newest.
+/// It keeps minutes for a month but gives a week at a time, other short candles for 60 days, and hours
+/// for two years. A month or more of days has to be asked for by date, or it gives months.
+fn question(tf: charts.core.Timeframe, whole: bool) -> str {
+    match tf {
+        .M1 | .M3 => if whole { "interval=1m&range=7d" } else { "interval=1m&range=1d" }
+        .M5 | .M15 | .M30 => "interval=${tf.code()}&range=${if whole { "60d" } else { "1d" }}"
+        .H1 | .H2 | .H4 => if whole { "interval=1h&range=730d" } else { "interval=1h&range=1d" }
+        .D1 => if whole { "interval=1d&period1=0&period2=9999999999" } else { "interval=1d&range=5d" }
+        .W1 | .Mo1 => if whole { "interval=1d&period1=0&period2=9999999999" } else { "interval=1d&range=3mo" }
+    }
+}
+
+/// How long the candles last that `question` asks for.
+fn asked_ms(tf: charts.core.Timeframe) -> i64 {
+    match tf {
+        .M1 | .M3 => 60_000
+        .H2 | .H4 => 3_600_000
+        .W1 | .Mo1 => DAY_MS
+        _ => tf.ms()
+    }
+}
+
+/// Every candle Yahoo has of a stock, or with `whole` off the newest few.
+fn stock_candles(symbol: str, tf: charts.core.Timeframe, whole: bool) -> Vec<charts.core.Bar> needs { http.Client } fails { FeedError } {
+    let text = ask_yahoo("/v8/finance/chart/${yahoo_name(symbol)}?${question(tf, whole)}")?
+    try { parse_stock(text, tf, whole)? } catch { _ => fail FeedError { why: "Yahoo sent candles that can't be read" } }
+}
+
+/// Yahoo's prices without the noise of the small numbers it keeps them in: 343.3999938964844 is 343.4.
+/// Five digits, and never fewer than two decimals.
+fn tidy(p: f64) -> f64 {
+    if !(p > 0.0) { return p }
+    let places = std.num.max<f64>(4.0 - (p.ln() / (10.0f64).ln()).floor(), 2.0)
+    let unit = std.f64.pow(10.0, places)
+    (p * unit).round() / unit
+}
+
+fn floor_div(a: i64, b: i64) -> i64 { if a % b < 0 { a / b - 1 } else { a / b } }
+
+/// Decodes candles and makes `tf`'s of them. All but the last are closed.
+pub fn parse_stock(text: str, tf: charts.core.Timeframe, whole: bool) -> Vec<charts.core.Bar> fails { std.json.Bad, std.Malformed } {
+    let doc = std.json.Doc.parse(text)?
+    let bad = std.Malformed { at: 0 }
+    let chart = doc.root().get("chart") ?? fail bad
+    let results = chart.get("result") ?? fail bad
+    let result = results.at(0) ?? fail bad
+    let meta = result.get("meta") ?? fail bad
+    let offset_ms = ((meta.get("gmtoffset") ?? fail bad).as_i64() ?? 0) * 1000
+    // Nothing was traded: there are no times then.
+    let times = result.get("timestamp") ?? return []
+    let sets = (result.get("indicators") ?? fail bad).get("quote") ?? fail bad
+    let quote = sets.at(0) ?? fail bad
+    let (opens, highs, lows) = (quote.get("open") ?? fail bad, quote.get("high") ?? fail bad, quote.get("low") ?? fail bad)
+    let (closes, volumes) = (quote.get("close") ?? fail bad, quote.get("volume") ?? fail bad)
+    let step = asked_ms(tf)
+    let n = times.len()
+    let (each_time, each_open, each_high) = (times.elems(), opens.elems(), highs.elems())
+    let (each_low, each_close, each_volume) = (lows.elems(), closes.elems(), volumes.elems())
+    let bars: Vec<charts.core.Bar> = []
+    let i: u64 = 0
+    while each_time.next(times) is .Some(time) {
+        i += 1
+        let at = (time.as_i64() ?? fail bad) * 1000
+        let open = each_open.next(opens) ?? fail bad
+        let high = each_high.next(highs) ?? fail bad
+        let low = each_low.next(lows) ?? fail bad
+        let close = each_close.next(closes) ?? fail bad
+        let volume = each_volume.next(volumes) ?? fail bad
+        // A minute without a trade is there without prices.
+        let (Some(o), Some(h), Some(l), Some(c)) = (open.as_f64(), high.as_f64(), low.as_f64(), close.as_f64()) else { continue }
+        let b = charts.core.Bar { open_ms: at, open: tidy(o), high: tidy(h), low: tidy(l), close: tidy(c), volume: volume.as_f64() ?? 0.0 }
+        let have = bars.len()
+        if step == DAY_MS {
+            // Days open at midnight UTC, as Binance's do, whatever the exchange's hours are.
+            b.open_ms = floor_div(at + offset_ms, DAY_MS) * DAY_MS
+        } else if i == n && have > 0 && (b.volume == 0.0 || (at - bars[have - 1].open_ms) % step != 0) {
+            // After the candles comes the newest trade at its own time. It belongs to the candle it falls
+            // in, and one at the very end of a day to the last candle.
+            let last = bars[have - 1].open_ms
+            b.open_ms = last + std.num.max<i64>(at - last - 1, 0) / step * step
+        }
+        if have > 0 && bars[have - 1].open_ms == b.open_ms { bars[have - 1] = both(bars[have - 1], b, false) }
+        else { bars.push(b) }
+    }
+    let out = grouped(move bars, tf, offset_ms, whole)
+    let last = out.len()
+    if last > 0 { out[last - 1].closed = false }
+    out
+}
+
+/// Two candles as one. `add` says that they are different times, whose volumes add up.
+fn both(a: charts.core.Bar, b: charts.core.Bar, add: bool) -> charts.core.Bar {
+    charts.core.Bar {
+        open_ms: a.open_ms, open: a.open, high: std.num.max<f64>(a.high, b.high), low: std.num.min<f64>(a.low, b.low), close: b.close
+        volume: if add { a.volume + b.volume } else { std.num.max<f64>(a.volume, b.volume) }
+    }
+}
+
+/// Makes candles that Yahoo doesn't have of shorter ones. Hours and minutes are counted from the
+/// first candle of the exchange's day, so none runs on into the next day. Weeks open on Monday and months on the 1st.
+fn grouped(move bars: Vec<charts.core.Bar>, tf: charts.core.Timeframe, offset_ms: i64, whole: bool) -> Vec<charts.core.Bar> {
+    if asked_ms(tf) == tf.ms() { return bars }
+    let out: Vec<charts.core.Bar> = []
+    let (day, day_from) = (std.i64.MIN, 0i64)
+    for b in bars {
+        let own = floor_div(b.open_ms + offset_ms, DAY_MS)
+        if own != day {
+            day = own
+            day_from = b.open_ms
+        }
+        let at = match tf {
+            // 1 January 1970 was a Thursday.
+            .W1 => (floor_div(b.open_ms / DAY_MS + 3, 7) * 7 - 3) * DAY_MS
+            .Mo1 => b.open_ms - (std.time.at_offset(std.time.Timestamp { ns: b.open_ms * 1_000_000 }, 0).date.day.to_i64() - 1) * DAY_MS
+            _ => day_from + (b.open_ms - day_from) / tf.ms() * tf.ms()
+        }
+        let have = out.len()
+        if have > 0 && out[have - 1].open_ms == at { out[have - 1] = both(out[have - 1], b, true) }
+        else {
+            out.push(b)
+            out[have].open_ms = at
+        }
+    }
+    // The newest days alone can begin in the middle of a week or a month.
+    if !whole && tf.ms() > DAY_MS && out.len() > 0 { return out[1..out.len()].to_vec() }
+    out
+}
+
+/// Loads a stock and asks for its newest candles again and again, until a newer target is waiting.
+/// Otherwise it only ends by failing.
+fn stock_session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
+    let last: Option<charts.core.Bar> = .None
+    let wait = POLL_MS
+    loop {
+        let fresh = stock_candles(t.symbol, t.tf, last is .None)?
+        if last is .Some(b) && fresh.len() > 0 && fresh[0].open_ms > b.open_ms {
+            // The computer slept for days. Only everything fills that gap.
+            fresh = stock_candles(t.symbol, t.tf, true)?
+            last = .None
+        }
+        if fresh.is_empty() && last is .None { fail FeedError { why: "Yahoo has no candles for ${t.symbol}" } }
+        if fresh.len() > 0 {
+            let newest = fresh[fresh.len() - 1]
+            wait = if last == .Some(newest) { std.num.min<u64>(wait * 2, POLL_MOST_MS) } else { POLL_MS }
+            if last is .Some(b) {
+                for x in fresh { if x.open_ms >= b.open_ms { let _ = out.try_send(Event { tag: t.tag, news: .Live(x) }) } }
+            } else {
+                let _ = out.try_send(Event { tag: t.tag, news: .Page(move fresh) })
+                let _ = out.try_send(Event { tag: t.tag, news: .Up })
+            }
+            last = .Some(newest)
+            t.have_ms = .Some(newest.open_ms)
+        }
+        match targets.recv_timeout(wait * 1_000_000) {
+            .Ok(next) => {
+                t = next.clone()
+                return
+            }
+            .Err(.Timeout) => {}
+            .Err(_) => fail FeedError { why: "stopped" }
+        }
+    }
+}
+
+/// Decodes the last prices of a few stocks, and what they closed at the day before.
+pub fn parse_stock_quotes(text: str) -> Vec<Quote> fails { std.json.Bad, std.Malformed } {
+    let out: Vec<Quote> = []
+    let doc = std.json.Doc.parse(text)?
+    let rows = (doc.root().get("spark") ?? fail std.Malformed { at: 0 }).get("result") ?? fail std.Malformed { at: 0 }
+    if !rows.is_array() { fail std.Malformed { at: 0 } }
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) {
+        let answers = row.get("response") ?? continue
+        let answer = answers.at(0) ?? continue
+        let meta = answer.get("meta") ?? continue
+        let last = (meta.get("regularMarketPrice") ?? continue).as_f64() ?? continue
+        let before = (meta.get("chartPreviousClose") ?? continue).as_f64() ?? continue
+        let name = text_at(row, "symbol")?
+        out.push(Quote { symbol: if name.ends_with(ISTANBUL) { name } else { "$name$US" }, last: tidy(last), before: tidy(before) })
+    }
+    out
+}
+
+/// Keeps the prices and minutes of the newest list of stocks up to date. Ends when its task is cancelled.
+pub fn watch_stocks(lists: std.sync.Channel<Watch>, out: std.sync.Sink<WatchNews>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } {
+    let w = Watch { symbols: [], minutes: [] }
+    let wait = QUOTES_MS
+    loop {
+        if w.symbols.is_empty() && w.minutes.is_empty() {
+            let _ = out.try_send(.StocksUp)
+            let next: Option<Watch> = try { .Some(lists.recv()?) } catch { _ => .None }
+            let .Some(newer) = move next else { return }
+            w = move newer
+        }
+        while lists.try_recv() is .Ok(newer) { w = newer.clone() }
+        try {
+            stock_round(mut w, out)?
+            wait = QUOTES_MS
+            let _ = out.try_send(.StocksUp)
+        } catch {
+            FeedError { why } => {
+                wait = std.num.min<u64>(wait * 2, 300_000)
+                let _ = out.try_send(.StocksDown(why))
+            }
+        }
+        match lists.recv_timeout(wait * 1_000_000) {
+            .Ok(newer) => w = newer.clone()
+            .Err(.Timeout) => {}
+            .Err(_) => return
+        }
+    }
+}
+
+/// Asks once for everything in the list.
+fn stock_round(mut w: Watch, out: std.sync.Sink<WatchNews>) needs { http.Client } fails { FeedError } {
+    let from: u64 = 0
+    while from < w.symbols.len() {
+        let names: Vec<str> = []
+        for i in from..std.num.min<u64>(from + TOGETHER, w.symbols.len()) { names.push(yahoo_name(w.symbols[i])) }
+        from += TOGETHER
+        let text = ask_yahoo("/v7/finance/spark?symbols=${std.text.join(names, ",")}&range=1d&interval=1d")?
+        for q in (try { parse_stock_quotes(text)? } catch { _ => fail FeedError { why: "Yahoo sent prices that can't be read" } }) { let _ = out.try_send(.Quote(q.clone())) }
+    }
+    for i in 0..w.minutes.len() {
+        let (symbol, since) = (w.minutes[i].symbol.clone(), w.minutes[i].from_ms)
+        let bars = stock_candles(symbol, .M1, false)?
+        // Minutes from before today, for an alert that waited while the app was closed.
+        if since != 0 && bars.len() > 0 && bars[0].open_ms > since { bars = stock_candles(symbol, .M1, true)? }
+        for k in 0..bars.len() {
+            // From now on means from the newest minute on.
+            if (since == 0 && k + 1 < bars.len()) || bars[k].open_ms < since - 60_000 { continue }
+            if bars[k].closed { w.minutes[i].from_ms = bars[k].open_ms + 60_000 }
+            else { w.minutes[i].from_ms = bars[k].open_ms }
+            let _ = out.try_send(.Minute { symbol: symbol.clone(), bar: bars[k] })
+        }
+    }
+}
+
+/// Text as a web address can hold it.
+fn escaped(text: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for b in std.bytes.of_str(text) {
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { out.push_byte(b) }
+        else {
+            let (high, low) = ((b / 16).to_u64(), (b % 16).to_u64())
+            out.push("%")
+            out.push(digits[high..high + 1])
+            out.push(digits[low..low + 1])
+        }
+    }
+    out
+}
+
+/// Istanbul's and US stocks, funds and indexes with this in their name or their company's.
+pub fn find_stocks(text: str) -> Vec<Stock> needs { http.Client } fails { FeedError } {
+    let page = ask_yahoo("/v1/finance/search?q=${escaped(text)}&quotesCount=20&newsCount=0")?
+    try { parse_stocks(page)? } catch { _ => fail FeedError { why: "Yahoo sent a list that can't be read" } }
+}
+
+/// Decodes what a search found, without other exchanges and what this app can't show.
+pub fn parse_stocks(text: str) -> Vec<Stock> fails { std.json.Bad, std.Malformed } {
+    let out: Vec<Stock> = []
+    let doc = std.json.Doc.parse(text)?
+    let rows = doc.root().get("quotes") ?? fail std.Malformed { at: 0 }
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) {
+        let wire = (row.get("symbol") ?? continue).as_str() ?? continue
+        let exchange = (row.get("exchange") ?? continue).as_str() ?? continue
+        let title = if row.get("shortname") is .Some(x) { x.as_str() ?? "" } else { "" }
+        let name = if wire.ends_with(ISTANBUL) { wire.clone() } else { "$wire$US" }
+        let ours = wire.ends_with(ISTANBUL)
+        for x in US_EXCHANGES { if x == exchange { ours = true } }
+        if ours && stock_usable(name) { out.push(Stock { name, title: title.trim().clone() }) }
+    }
+    out
+}

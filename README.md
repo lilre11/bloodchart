@@ -1,6 +1,6 @@
 # Blood Charts
 
-A native Windows app for live charts of crypto, stocks, ETFs, commodities and a few currencies, written in [Blood](https://github.com/anomalyco/blood). It shows Binance's public prices, needs no account or key, and has no code that can place a real order.
+A native Windows app for live charts of crypto, stocks, ETFs, commodities and a few currencies, written in [Blood](https://github.com/anomalyco/blood). It shows Binance's public prices and, if you turn them on, Istanbul and US stocks from Yahoo. It needs no account or key, and has no code that can place a real order.
 
 ![BTCUSDT 4h with a trendline, a planned trade, a volume profile, EMA and RSI](docs/screenshot.png)
 
@@ -14,9 +14,12 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 
 ## What it does
 
-- **Charts:** live candles from 1 minute to 1 month, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk, and those of your watchlist are loaded ahead.
+- **Charts:** live candles from 1 minute to 1 month, for any spot pair on Binance, and for its futures contracts on stocks, ETFs, commodities and currencies. Candles are saved, so a chart opens from disk. The open pair's other timeframes and the rest of your watchlist are loaded ahead.
+- **[Istanbul and US stocks](#istanbul-and-us-stocks)** from Yahoo, up to 15 minutes late. Off until you turn them on.
+- **Comparing:** up to three other pairs or stocks as lines on the same chart, in percent.
+- **The time left** until the candle closes, under the last price.
 - **Two charts side by side**, both live, each with its own pair, timeframe and indicators.
-- **Indicators:** SMA, EMA, Bollinger Bands, VWAP, RSI, MACD, ATR and a volume profile of the candles on screen, up to 8 at once.
+- **Indicators:** SMA, EMA, Bollinger Bands, VWAP, RSI, MACD, ATR, Supertrend, Stochastic, Ichimoku and a volume profile of the candles on screen, up to 8 at once.
 - **[Your own indicators](#write-an-indicator)**, in small Lua files.
 - **Drawings:** 91 tools: lines, channels and pitchforks, Fibonacci and Gann, chart patterns and Elliott waves, planned trades, forecasts and volume profiles, shapes and brushes, notes, icons, emojis and stickers. With undo, favourites and a magnet that snaps to candle prices. They belong to their pair and show on every timeframe.
 - **A ruler** that measures a move: in price and percent, in candles, in time and in volume.
@@ -33,6 +36,8 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Open another pair | Press `/`, or click the pair's name at the top left. Type, choose with ↑ and ↓, and press Enter. |
 | Zoom, move | Scroll the mouse wheel, drag the chart |
 | Show equal percentages at equal heights | **Log** at the bottom left. Charts with prices of 0 or less stay as they are. |
+| Show percentages instead of prices | **Chart** at the bottom left, then **Percentages instead of prices**. They count from the first candle on screen. |
+| Compare with other pairs or stocks | **Chart** at the bottom left, then **Compare with another pair**. All lines start at 0% at the first candle on screen, and move with the chart. The same menu removes them. |
 | Stretch or squeeze the prices | Drag the prices at the right up or down, or scroll or pinch on them. Double-click them, or click **Auto** under them, to fit the candles again. |
 | Show Heikin Ashi candles or a line | **Chart** at the bottom left. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
 | Go back to the newest candle | Double-click the chart |
@@ -55,6 +60,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Change or remove a drawing | Drag it or one of its handles. With Shift it moves in one direction only, and with Ctrl you drag a copy. Click it and press Delete to remove it. The bin on the left removes the picked one, or with none picked offers to remove all drawings, all indicators, or both. |
 | Measure a move | The ruler on the left, or hold Shift, then click two places or drag. The next click clears it. |
 | Show two charts | **Split** at the bottom left. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. **Split** again closes the other one. The crosshair shows the same moment on both, and **Link** makes both show the same pair. |
+| Save the chart as a picture | **Picture** at the bottom left, or Ctrl+Alt+S. It saves what the charts show, without the buttons, in `Pictures\Blood Charts`. |
 | Set an alert | Right-click the chart at a price, or type a price under **Alerts** and press Enter |
 | Replay the past | **Replay** at the bottom left, then click a candle. → shows the next candle, and Space plays and pauses. |
 | Close a menu or put a tool down | Esc |
@@ -70,7 +76,26 @@ Press `/` and type a ticker, such as `AAPL`, `SPY` or `XAU`. There are two kinds
 
 Both follow the real price but trade around the clock, so their candles aren't those of Nasdaq or the NYSE. Contracts only have history from the day Binance listed them, mostly in 2026.
 
-Paper trading only takes pairs priced in USDT, so `EURUSDUSDC.P` can be charted but not traded. Binance's crypto futures and Borsa Istanbul aren't included.
+Paper trading only takes pairs priced in USDT, so `EURUSDUSDC.P` can be charted but not traded. Binance's crypto futures aren't included.
+
+## Istanbul and US stocks
+
+These are the real shares, ETFs and indexes, such as `THYAO.IS`, `XU100.IS` or `AAPL.US`. To turn them on, press `/` and choose **Also find Istanbul and US stocks**. Then type a ticker or a company's name.
+
+- **The prices come from Yahoo**, for personal use. Yahoo doesn't offer this officially, so it can stop working any day.
+- **They are up to 15 minutes late**, so alerts on them go off late too. The chart asks for new prices every 15 seconds, and less often while nothing changes.
+- **How far back:** 1-minute candles go back 7 days, 5 to 30 minutes 60 days, hours 2 years, and days as far as Yahoo has them.
+- **Not saved on your PC**, because old prices change after a stock split. They are downloaded each time.
+- **No paper trading and no countdown** for them.
+
+## On a phone
+
+The phone version is a web page that runs the same chart code. Open **<https://emreyilmazdev.com/bloodchart/>** on your phone. Added to the home screen, it opens like an app, even without a connection.
+
+- **It shows** live charts of the same Binance pairs, in the same timeframes, with a watchlist, up to 4 indicators, Heikin Ashi, lines, log scale and percentages.
+- **Touch:** drag to move, pinch to zoom, and hold a finger on the chart to read a candle. A tap puts that away, and a double tap goes to the newest candle.
+- **It doesn't have** Istanbul and US stocks, because Yahoo doesn't let web pages read its prices. Drawings, alerts, paper trading, replay, comparing and Lua are also only on Windows.
+- **Nothing is shared** between the phone and the PC. The phone keeps its settings and the last chart in its browser, and connects only to Binance and the server the page is on.
 
 ## Paper trading and replay
 
@@ -99,7 +124,7 @@ Times are UTC: a date, a date and time, or Unix seconds or milliseconds. Prices 
 ## Your data
 
 - **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
-- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. It connects to nothing else. It has no accounts, keys, ads or tracking.
+- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. It connects to nothing else. It has no accounts, keys, ads or tracking.
 - **One window saves.** A second window on the same file still works, but says "Not saving" and keeps nothing.
 
 ## Build it
@@ -118,6 +143,8 @@ blood build charts.main -o charts.exe
 ```
 
 `bash release.sh` builds the download into `dist/`.
+
+`bash phone/build.sh` builds the [phone version](#on-a-phone) into `dist/phone/`. `bash phone/publish.sh` also puts it online, by pushing the built files to the `gh-pages` branch.
 
 ## Write an indicator
 
@@ -141,11 +168,12 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 |---|---|
 | Saved candles against a fresh Binance download | 9,469 candles, two pairs, four timeframes: none missing, none different |
 | Connection refused for 3 minutes, then silent for 3 minutes | Reconnected both times, with no candle missing |
-| Indicators against pandas, on 6,326 real candles | All match to 1 part in a trillion |
+| Indicators against pandas, on 7,326 real candles | All match to 3 parts in a trillion |
 | 30 paper orders over three days of real candles | Every fill, fee and gain matches a separate calculation |
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
-| Automated tests | 244 pass |
+| Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
+| Automated tests | 275 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 
@@ -162,11 +190,12 @@ The details are in [the plan](docs/PLAN.md).
 | Folder | What is in it |
 |---|---|
 | `app/` | The window, input and wiring, and three command-line tools: `record`, `values` and `luavalues` |
-| `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage and the Binance feed |
+| `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage and the price feeds |
+| `phone/` | The phone version: its chart as a package, and the web page around it |
 | `examples/` | Lua indicators and a sample CSV file |
 | `tools/` | Scripts that check saved candles against Binance and indicators against pandas, and one that drives the app in a hidden window |
 | `docs/PLAN.md` | The design, the limits, and what was tested with which result |
 
 ## Licence
 
-[MIT](LICENSE). The download also contains parts of Blood; their licences are in `THIRD-PARTY-LICENSES.txt` in each release. Not affiliated with Binance or TradingView. Binance's data comes under Binance's own terms.
+[MIT](LICENSE). The download also contains parts of Blood; their licences are in `THIRD-PARTY-LICENSES.txt` in each release. Not affiliated with Binance, Yahoo or TradingView. Their data comes under their own terms.

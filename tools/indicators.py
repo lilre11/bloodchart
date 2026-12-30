@@ -24,6 +24,29 @@ def ema(x, n):
     return smooth(x, n, 2 / (n + 1))
 
 
+def atr(n):
+    ranges = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
+    return smooth(ranges, n, 1 / n)
+
+
+def supertrend(n, width):
+    """The line under the price while it rises, and the one over it while it falls."""
+    mid, off = (high + low) / 2, atr(n) * width
+    tops, bottoms, c = (mid + off).to_numpy(copy=True), (mid - off).to_numpy(copy=True), close.to_numpy()
+    under, over = np.full(len(c), np.nan), np.full(len(c), np.nan)
+    rising = False
+    for i in range(n - 1, len(c)):
+        if i >= n:
+            tops[i] = min(tops[i], tops[i - 1]) if c[i - 1] <= tops[i - 1] else tops[i]
+            bottoms[i] = max(bottoms[i], bottoms[i - 1]) if c[i - 1] >= bottoms[i - 1] else bottoms[i]
+            rising = c[i] >= bottoms[i] if rising else c[i] > tops[i]
+        if rising:
+            under[i] = bottoms[i]
+        else:
+            over[i] = tops[i]
+    return [pd.Series(under), pd.Series(over)]
+
+
 def expect(name, p):
     if name == "SMA":
         return [close.rolling(int(p[0])).mean()]
@@ -50,8 +73,19 @@ def expect(name, p):
         return [line, signal, line - signal]
     if name == "ATR":
         n = int(p[0])
-        ranges = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
-        return [smooth(ranges, n, 1 / n)]
+        return [atr(n)]
+    if name == "Supertrend":
+        return supertrend(int(p[0]), float(p[1]))
+    if name == "Stochastic":
+        n, slow, sig = map(int, p)
+        top, bottom = high.rolling(n).max(), low.rolling(n).min()
+        place = ((close - bottom) / (top - bottom) * 100).mask(top == bottom, 50)
+        line = place.rolling(slow).mean()
+        return [line, line.rolling(sig).mean()]
+    if name == "Ichimoku":
+        a, b, c = ((high.rolling(int(n)).max() + low.rolling(int(n)).min()) / 2 for n in p)
+        far = int(p[1]) - 1
+        return [a, b, ((a + b) / 2).shift(far), c.shift(far), close.shift(-far)]
 
 
 bad = False

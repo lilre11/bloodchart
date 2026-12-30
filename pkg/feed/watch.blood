@@ -7,11 +7,19 @@ pub struct Since { pub symbol: str, pub from_ms: i64 }
 
 pub struct Watch { pub symbols: Vec<str>, pub minutes: Vec<Since> }
 
-/// Only the futures contracts, or only the spot pairs. Each kind has its own connection.
+/// Only the futures contracts, or only the spot pairs. Each kind has its own connection. Stocks are in neither.
 pub fn Watch.part(w: Watch, contracts: bool) -> Watch {
     let out = Watch { symbols: [], minutes: [] }
-    for s in w.symbols { if is_contract(s) == contracts { out.symbols.push(s.clone()) } }
-    for m in w.minutes { if is_contract(m.symbol) == contracts { out.minutes.push(m.clone()) } }
+    for s in w.symbols { if !is_stock(s) && is_contract(s) == contracts { out.symbols.push(s.clone()) } }
+    for m in w.minutes { if !is_stock(m.symbol) && is_contract(m.symbol) == contracts { out.minutes.push(m.clone()) } }
+    out
+}
+
+/// Only the stocks.
+pub fn Watch.stocks(w: Watch) -> Watch {
+    let out = Watch { symbols: [], minutes: [] }
+    for s in w.symbols { if is_stock(s) { out.symbols.push(s.clone()) } }
+    for m in w.minutes { if is_stock(m.symbol) { out.minutes.push(m.clone()) } }
     out
 }
 
@@ -19,8 +27,8 @@ pub fn Watch.part(w: Watch, contracts: bool) -> Watch {
 @derive(Eq, Show)
 pub struct Quote { pub symbol: str, pub last: f64, pub before: f64 }
 
-/// `Up` and `Down` say which connection they are about.
-pub enum WatchNews { Up { contracts: bool }, Quote(Quote), Minute { symbol: str, bar: charts.core.Bar }, Down { contracts: bool, why: str } }
+/// `Up` and `Down` say which connection they are about. Stocks have their own.
+pub enum WatchNews { Up { contracts: bool }, Quote(Quote), Minute { symbol: str, bar: charts.core.Bar }, Down { contracts: bool, why: str }, StocksUp, StocksDown(str) }
 
 fn text_at(n: std.json.DocNode, key: str) -> str fails { std.Malformed } {
     (n.get(key) ?? fail std.Malformed { at: 0 }).as_str() ?? fail std.Malformed { at: 0 }

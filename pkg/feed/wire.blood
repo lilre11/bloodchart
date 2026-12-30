@@ -68,16 +68,16 @@ const CONTRACT: str = ".P"
 pub fn is_contract(name: str) -> bool { name.ends_with(CONTRACT) }
 
 /// The name Binance uses.
-fn wire_name(name: str) -> str { if is_contract(name) { name.replace(CONTRACT, "") } else { name.clone() } }
+fn wire_name(name: str) -> str { if is_stock(name) { yahoo_name(name) } else if is_contract(name) { name.replace(CONTRACT, "") } else { name.clone() } }
 
 /// The name this app uses for what Binance calls `name`.
 fn app_name(name: str, contracts: bool) -> str { if contracts { "$name$CONTRACT" } else { name.clone() } }
 
 /// Whether a saved name can be asked for.
-pub fn usable(name: str) -> bool { plain(wire_name(name)) }
+pub fn usable(name: str) -> bool { if is_stock(name) { stock_usable(name) } else { plain(wire_name(name)) } }
 
 /// Whether the price is in USDT.
-pub fn in_usdt(name: str) -> bool { wire_name(name).ends_with("USDT") }
+pub fn in_usdt(name: str) -> bool { !is_stock(name) && wire_name(name).ends_with("USDT") }
 
 /// Whether a name is safe to put in a web address as it is.
 fn plain(name: str) -> bool {

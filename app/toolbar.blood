@@ -23,7 +23,7 @@ const ROW: f64 = 30.0
 const DIVIDE: f64 = 9.0
 const GROUPS: [u64; 3] = [4, 6, 8]
 /// The lowest window that has room for the whole bar.
-const TOOLS_FROM: f64 = 548.0
+const TOOLS_FROM: f64 = 576.0
 /// Sizes in the menus: their width, a line, a heading, and an icon to choose.
 const FLY_W: f64 = 262.0
 const LINE_H: f64 = 28.0
@@ -282,6 +282,7 @@ fn draw_buttons(s: State, mut v: ui.View<Msg>) {
     if s.beside.len() > 0 { v.button_box("link", "Link", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.habits.linked { on } else { off }, .ToggleLink) }
     v.button_box("look", "Chart", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.fly == .Look { on } else { off }, .Open(.Look))
     v.button_box("log", "Log", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.log { on } else { off }, .ToggleLog)
+    v.button_box("picture", "Picture", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, off, .Picture)
     if !s.replay.on { v.button_box("replay", "Replay", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.replay.picking { on } else { off }, .PickReplay) }
 }
 
@@ -325,10 +326,14 @@ fn fly_tall(s: State) -> f64 {
             let (some, more) = (!s.habits.locked && !s.showing().is_empty(), s.indicators() > 0)
             if some && more { 3.0 * LINE_H } else { LINE_H }
         }
-        .Magnet | .Sync | .Look => 3.0 * LINE_H
+        .Look => (4 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * LINE_H
+        .Magnet | .Sync => 3.0 * LINE_H
         _ => 4.0 * LINE_H
     }
 }
+
+/// Whether there is room for another pair on the chart. A file has no pairs to compare with.
+fn comparable(s: State) -> bool { !s.chart.file && s.chart.others.len() < MOST_OTHERS }
 
 /// A menu beside the bar, or what the button under the mouse is for.
 fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
@@ -396,6 +401,9 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
             draw_item("candles", "Candles", s.habits.look == .Candles, look, .Look(.Candles), mut v)
             draw_item("heikin ashi", "Heikin Ashi (averages)", s.habits.look == .HeikinAshi, look, .Look(.HeikinAshi), mut v)
             draw_item("line", "Line", s.habits.look == .Line, look, .Look(.Line), mut v)
+            draw_item("percent", "Percentages instead of prices", s.percent, look, .TogglePercent, mut v)
+            for i in 0..s.chart.others.len() { draw_item("other $i", "Stop comparing with ${s.chart.others[i].symbol}", false, look, .DropOther(i), mut v) }
+            if comparable(s) { draw_item("compare", "Compare with another pair", false, look, .OpenCompare, mut v) }
         }
         .Bin => {
             let (n, m) = (s.showing().len(), s.indicators())

@@ -40,8 +40,8 @@ pub fn closes(bars: [charts.core.Bar], cam: Camera, pane: Pane, w: f64, ink: ui.
     follow(bars.len, { i => bars[i].close }, cam, pane, w, ink)
 }
 
-/// Follows the `value` of each of `n` bars.
-fn follow(n: u64, value: |u64| -> f64, cam: Camera, pane: Pane, w: f64, ink: ui.Color) -> Trace {
+/// Follows the `value` of each of `n` bars, which may be more than there are candles.
+pub fn follow(n: u64, value: |u64| -> f64, cam: Camera, pane: Pane, w: f64, ink: ui.Color) -> Trace {
     let out = Trace { runs: [], ink, top: pane.top, bottom: pane.top + pane.scale.h }
     let (lo, hi) = cam.span(w, n)
     if lo >= hi { return out }
@@ -60,6 +60,56 @@ fn follow(n: u64, value: |u64| -> f64, cam: Camera, pane: Pane, w: f64, ink: ui.
         i += step
     }
     if !run.is_empty() { out.runs.push(run) }
+    out
+}
+
+/// Most triangles for the clouds of the whole window.
+pub const MOST_CLOUD: u64 = 1000
+const UP_CLOUD: ui.Color = ui.Color.srgb(38, 166, 154, 0.05)
+const DOWN_CLOUD: ui.Color = ui.Color.srgb(239, 83, 80, 0.05)
+
+/// Shades between the values `a` and `b` of each of `n` bars, green where `a` is higher, with at most
+/// `most` triangles. Zoomed far out, a shaded part covers several bars.
+pub fn cloud(n: u64, a: |u64| -> f64, b: |u64| -> f64, cam: Camera, sc: Scale, w: f64, most: u64) -> Vec<((f64, f64), (f64, f64), (f64, f64), ui.Color)> {
+    let out: Vec<((f64, f64), (f64, f64), (f64, f64), ui.Color)> = []
+    let (lo, hi) = cam.span(w, n)
+    if lo >= hi { return out }
+    // Each part takes two triangles, and there are up to three parts more than fit in the plot.
+    let step: u64 = 1
+    while ((hi - lo) / step + 3) * 2 > most {
+        if step > n { return out }
+        step += 1
+    }
+    let i = lo - lo % step
+    i = if i >= step { i - step } else { 0 }
+    let end = std.num.min<u64>(hi + step, n)
+    // Where the last part ended: x and both heights.
+    let last: Option<(f64, f64, f64)> = .None
+    while i < end {
+        let j = std.num.min<u64>(i + step, n) - 1
+        i += step
+        let (p, q) = (a(j), b(j))
+        if p.is_nan() || q.is_nan() {
+            last = .None
+            continue
+        }
+        let now = (cam.x(j.to_f64() + 0.5, w), sc.y(p), sc.y(q))
+        if last is .Some(was) {
+            // Heights run downwards.
+            let (before, after) = (was.2 - was.1, now.2 - now.1)
+            if (before > 0.0 && after < 0.0) || (before < 0.0 && after > 0.0) {
+                let part = before / (before - after)
+                let mid = (was.0 + (now.0 - was.0) * part, was.1 + (now.1 - was.1) * part)
+                out.push(((was.0, was.1), (was.0, was.2), mid, if before > 0.0 { UP_CLOUD } else { DOWN_CLOUD }))
+                out.push(((now.0, now.1), (now.0, now.2), mid, if after > 0.0 { UP_CLOUD } else { DOWN_CLOUD }))
+            } else if before != 0.0 || after != 0.0 {
+                let ink = if before + after > 0.0 { UP_CLOUD } else { DOWN_CLOUD }
+                out.push(((was.0, was.1), (was.0, was.2), (now.0, now.1), ink))
+                out.push(((was.0, was.2), (now.0, now.1), (now.0, now.2), ink))
+            }
+        }
+        last = .Some(now)
+    }
     out
 }
 

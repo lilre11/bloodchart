@@ -18,6 +18,54 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.on(move msg) { cmds.focus(if s.words is .Some(_) { words_id() } else { find_id() }) }
 }
 
+/// Where the user's pictures are, or `.None` when that isn't known.
+fn pictures_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    // OneDrive may have moved the folder, and then the usual one is gone.
+    for name in ["USERPROFILE", "OneDrive"] {
+        if std.sys.Env.var(name) is .Some(home) {
+            let dir = "$home\\Pictures"
+            if (try { std.sys.Fs.exists(dir)? } catch { _ => false }) { return .Some(dir) }
+        }
+    }
+    .None
+}
+
+/// Draws the charts without buttons and mouse in a window that never shows, and saves that as a
+/// picture at `path`. Returns whether that worked.
+fn save_picture(mut s: State, path: str) -> bool needs { ui.WindowHost } {
+    let (at, picked) = (s.chart.at, s.picked)
+    s.chart.at = .None
+    s.picked = .None
+    let size = picture_size(s)
+    let saved = false
+    let turns: u64 = 0
+    let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+    r.set_idle_wait_ms(0)
+    while turns < 3 && r.next(mut s, { _s, mut sh => sh.window_with(ui.app.MAIN, "Picture", ui.app.WindowSpec.standard(size.0, size.1)) }, draw_picture, update) {
+        turns += 1
+        let _ = r.with_window(ui.app.MAIN, |mut w| { saved = w.screenshot(path) })
+        if saved { break }
+        r.invalidate_all()
+    }
+    r.close()
+    s.chart.at = at
+    s.picked = picked
+    saved
+}
+
+/// Saves the picture that was asked for, and says where it is.
+fn snap(mut s: State) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    s.said_ms = s.now_ms
+    s.said = "Can't save the picture"
+    if pictures_dir() is .Some(home) {
+        let dir = "$home\\Blood Charts"
+        try { std.sys.Fs.create_dir(dir)? } catch { _ => {} }
+        let when = charts.chart.show_time(s.now_ms + offset_ms(s.now_ms), "%Y-%m-%d %H.%M.%S")
+        if save_picture(mut s, "$dir\\${s.chart.title()} $when.png") { s.said = "Picture saved in Pictures\\Blood Charts" }
+    }
+    s.snap = false
+}
+
 /// Applies everything the feed and the worker sent. Returns whether the picture changed.
 /// `lua_asked` goes down once the Lua files that were asked for have been read.
 fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, targets_b: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>, mut lua_asked: bool) -> bool {
@@ -39,9 +87,11 @@ fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std
             }
             .OlderFailed { tag } => s.set_older(tag, .Failed)
             .Symbols(list) => s.symbols = list
+            .Stocks { text, list, why } => s.stocks_found(text, list, why)
             .Warmed => { s.warming = false; moved = false }
             .Book { symbol, text, why } => s.book(symbol, text, why)
             .Trouble(why) => s.trouble = why
+            .Other { tag, symbol, before_ms, bars, why } => s.other_came(tag, symbol, before_ms, bars, why)
             .Post { id, link, note } => s.posted(id, link, note)
             .Lua(scan) => {
                 lua_asked = false
@@ -58,7 +108,7 @@ fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std
                 s.page(e.tag, bars)
                 let _ = asks.try_send(.Save { symbol: of.0.clone(), tf: of.1, bars })
             }
-            .Up => s.noted(e.tag, "Live")
+            .Up => s.noted(e.tag, on_air(of.0))
             .Live(b) => {
                 s.tick(e.tag, b)
                 if b.closed { let _ = asks.try_send(.Save { symbol: of.0.clone(), tf: of.1, bars: [b] }) }
@@ -79,6 +129,8 @@ fn drain_watch(mut s: State, prices: std.sync.Channel<charts.feed.WatchNews>) ->
             .Quote(q) => s.quote(q)
             .Minute { symbol, bar } => s.minute(symbol, bar)
             .Down { contracts, why } => if contracts { s.contracts_down = why } else { s.watch_down = why }
+            .StocksUp => s.stocks_down = ""
+            .StocksDown(why) => s.stocks_down = why
         }
     }
     changed
@@ -92,7 +144,7 @@ fn read<T: std.Json>(text: str) -> Option<T> {
 /// Opens the window and runs until it closes. `opened` turns true once the database works.
 /// `lua` is what was found at `place`, which is read again every `LUA_POLL_MS`.
 fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened: bool)
-    needs { sql.Db, http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.tasks.Tasks, ui.WindowHost } fails { sql.Error } {
+    needs { sql.Db, http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.tasks.Tasks, ui.WindowHost } fails { sql.Error } {
     charts.store.prepare()?
     let symbol = charts.store.setting("symbol")? ?? "BTCUSDT"
     let tf = charts.core.timeframe(charts.store.setting("timeframe")? ?? "1h") ?? .H1
@@ -105,6 +157,8 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let lua_on = charts.store.setting("lua")? ?? "[]"
     let log = charts.store.setting("log")? ?? "false"
     let beside = charts.store.setting("beside")? ?? "null"
+    let percent = charts.store.setting("percent")? ?? "false"
+    let compare = charts.store.setting("compare")? ?? "[]"
     let tools = charts.store.setting("tools")? ?? "{}"
     let shelf = charts.store.setting("shelf")? ?? "{}"
     opened = true
@@ -113,6 +167,10 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     else { s.cannot_read("lua") }
     if read<bool>(log) is .Some(yes) { s.log = yes }
     else { s.cannot_read("log") }
+    if read<bool>(percent) is .Some(yes) { s.percent = yes }
+    else { s.cannot_read("percent") }
+    if read<Vec<str>>(compare) is .Some(names) { s.chart.compare_with(names) }
+    else { s.cannot_read("compare") }
     if read<Habits>(tools) is .Some(habits) { s.habits = habits }
     else { s.cannot_read("tools") }
     // The eraser isn't left in hand from last time.
@@ -139,6 +197,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         if b is .Some(two) && two.on { s.put_beside(two) }
         s.put_by = b
     } else { s.cannot_read("beside") }
+    s.keep_off_stocks()
     s.relist = true
     let events: std.sync.Channel<charts.feed.Event> = std.sync.Channel.unbounded()
     let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
@@ -149,6 +208,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let gets: std.sync.Channel<Get> = std.sync.Channel.unbounded()
     let lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
     let contract_lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
+    let stock_lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
     let prices: std.sync.Channel<charts.feed.WatchNews> = std.sync.Channel.unbounded()
     let quotes = prices.sink()
     let news = events.sink()
@@ -160,6 +220,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         let feed_b = fork { charts.feed.follow(targets_b, news) }
         let watch = fork { charts.feed.watch(false, lists, quotes) }
         let contracts = fork { charts.feed.watch(true, contract_lists, quotes) }
+        let stocks = fork { charts.feed.watch_stocks(stock_lists, quotes) }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         r.set_idle_wait_ms(16)
         let listed = false
@@ -177,12 +238,18 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
             if drain_watch(mut s, prices) { changed = true }
             if s.play() { changed = true }
             if s.fade() { changed = true }
+            if s.clock() { changed = true }
+            if s.snap {
+                snap(mut s)
+                changed = true
+            }
             for x in std.mem.replace(mut s.need_posts, []) { let _ = gets.try_send(.Post { id: x.0, link: x.1.clone() }) }
             if s.relist {
                 s.relist = false
                 let all = s.watch_list()
                 let _ = lists.try_send(all.part(false))
                 let _ = contract_lists.try_send(all.part(true))
+                let _ = stock_lists.try_send(all.stocks())
             }
             if s.hush is .Some(which) {
                 s.hush = .None
@@ -211,10 +278,12 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
                 s.need_book = false
                 if s.deal is .Some(deal) { let _ = gets.try_send(.Book(deal.symbol.clone())) }
             }
+            if s.stocks_wanted() is .Some(text) { let _ = gets.try_send(.Stocks(text)) }
             if !listed {
                 listed = true
                 let _ = gets.try_send(.Symbols)
             }
+            for x in s.others_wanted() { let _ = gets.try_send(.Other { tag: x.0, symbol: x.1.clone(), tf: x.2, before_ms: x.3 }) }
             for x in s.older_wanted() { let _ = asks.try_send(.Older { tag: x.0, symbol: x.1.clone(), tf: x.2, before_ms: x.3 }) }
             if changed { r.invalidate_all() }
         }
@@ -229,11 +298,13 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         std.tasks.Task.cancel(move feed_b)
         std.tasks.Task.cancel(move watch)
         std.tasks.Task.cancel(move contracts)
+        std.tasks.Task.cancel(move stocks)
     }
     std.sync.Sink.release(move quotes)
     std.sync.Channel.release(move prices)
     std.sync.Channel.release(move lists)
     std.sync.Channel.release(move contract_lists)
+    std.sync.Channel.release(move stock_lists)
     std.sync.Sink.release(move news)
     std.sync.Sink.release(move replies)
     std.sync.Channel.release(move events)

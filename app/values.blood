@@ -2,7 +2,7 @@
 /// `tools/indicators.py` to check against pandas.
 namespace charts.values
 
-const SPECS: [charts.indicators.Spec; 11] = [
+const SPECS: [charts.indicators.Spec; 16] = [
     charts.indicators.Spec { kind: .Sma, a: 20 }
     charts.indicators.Spec { kind: .Sma, a: 200 }
     charts.indicators.Spec { kind: .Ema, a: 20 }
@@ -14,6 +14,11 @@ const SPECS: [charts.indicators.Spec; 11] = [
     charts.indicators.Spec { kind: .Macd, a: 12, b: 26, c: 9 }
     charts.indicators.Spec { kind: .Macd, a: 5, b: 35, c: 5 }
     charts.indicators.Spec { kind: .Atr, a: 14 }
+    charts.indicators.Spec { kind: .Supertrend, a: 10, width: 3.0 }
+    charts.indicators.Spec { kind: .Supertrend, a: 7, width: 1.5 }
+    charts.indicators.Spec { kind: .Stochastic, a: 14, b: 1, c: 3 }
+    charts.indicators.Spec { kind: .Stochastic, a: 5, b: 3, c: 4 }
+    charts.indicators.Spec { kind: .Ichimoku, a: 9, b: 26, c: 52 }
 ]
 
 fn run(symbol: str, tf: charts.core.Timeframe) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
@@ -32,7 +37,7 @@ fn run(symbol: str, tf: charts.core.Timeframe) needs { sql.Db, std.sys.Stdio } f
     for i in 0..bars.len() {
         let b = bars[i]
         let line = "${b.open_ms},${b.open},${b.high},${b.low},${b.close},${b.volume}"
-        for s in all { for k in 0..s.spec.kind.lines() { line.push(",${s.at[i][k]}") } }
+        for s in all { for k in 0..s.spec.kind.lines() { line.push(",${s.value(bars, i, k)}") } }
         out.push("$line\n")
     }
     try { std.sys.Stdio.write_out(out)? } catch { _ => {} }

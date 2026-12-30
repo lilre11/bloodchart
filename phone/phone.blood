@@ -1,0 +1,296 @@
+/// One chart as a phone shows it, laid out by the same code as the Windows app's.
+namespace charts.phone
+
+/// Width of the prices beside the plot, and height of the times under it.
+pub const AXIS_W: f64 = 66.0
+pub const AXIS_H: f64 = 24.0
+
+const DAY_MS: i64 = 86_400_000
+const TEXT: ui.Color = ui.Color.srgb(209, 212, 220, 1.0)
+const DIM: ui.Color = ui.Color.srgb(135, 140, 155, 1.0)
+const LINE: ui.Color = ui.Color.srgb(42, 46, 57, 1.0)
+const TAG_BACK: ui.Color = ui.Color.srgb(50, 55, 70, 1.0)
+const CROSS: ui.Color = ui.Color.srgb(150, 155, 170, 0.55)
+const WHITE: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
+const SIGNAL: ui.Color = ui.Color.srgb(255, 152, 60, 1.0)
+const UP_LINE: ui.Color = ui.Color.srgb(38, 166, 154, 0.75)
+const DOWN_LINE: ui.Color = ui.Color.srgb(239, 83, 80, 0.75)
+/// Indicator colours, in the order they were added.
+const INKS: [ui.Color; 4] = [ui.Color.srgb(66, 182, 245, 1.0), ui.Color.srgb(255, 128, 80, 1.0), ui.Color.srgb(190, 110, 220, 1.0), ui.Color.srgb(240, 220, 90, 1.0)]
+
+/// Most indicators at once. A phone has no room for more.
+pub const MOST_SPECS: u64 = 4
+
+/// What part of the candles to show, how, and in how much room. The axes are inside `w` and `h`.
+@derive(Copy)
+pub struct View {
+    pub cam: charts.chart.Camera
+    pub w: f64
+    pub h: f64
+    pub step_ms: i64
+    pub log: bool = false
+    pub percent: bool = false
+    /// The time, to show how long the newest candle has left, or 0 not to.
+    pub now_ms: i64 = 0
+    /// Where the crosshair is, if it shows.
+    pub cross: Option<(f64, f64)> = .None
+}
+
+/// Words with their middle at the height `y`. `x` is their left edge, or their middle with `mid`.
+/// They are squeezed to `room` points if that isn't 0.
+pub struct Word { pub text: str, pub x: f64, pub y: f64, pub mid: bool = false, pub room: f64 = 0.0, pub ink: ui.Color }
+
+/// Everything to paint, in this order. All but `marks` and `words` stay inside the plot.
+pub struct Picture {
+    /// The view, moved back where it had left the candles behind.
+    pub cam: charts.chart.Camera
+    /// Width of the plot, and its height with the panes under it.
+    pub w: f64
+    pub h: f64
+    pub tris: Vec<((f64, f64), (f64, f64), (f64, f64), ui.Color)> = []
+    pub rects: Vec<ui.PaintRect> = []
+    pub strokes: Vec<charts.chart.Stroke> = []
+    pub marks: Vec<ui.PaintRect> = []
+    pub words: Vec<Word> = []
+}
+
+/// An indicator's own pane: which one, and where its values show.
+struct Shown { i: u64, pane: charts.chart.Pane }
+
+fn mark(mut p: Picture, x: f64, y: f64, w: f64, h: f64, ink: ui.Color) {
+    p.marks.push(ui.PaintRect { at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() }, fill: ink })
+}
+
+/// The middle of a price tag `tall` points high for the line at `y`, kept inside a pane `h` tall.
+fn tag_mid(y: f64, h: f64, tall: f64) -> f64 { std.num.clamp<f64>(y - 9.0, 0.0, std.num.max<f64>(h - tall, 0.0)) + 9.0 }
+
+/// Whether an indicator can't be shown on these candles.
+fn too_long(spec: charts.indicators.Spec, step_ms: i64) -> bool { spec.kind == .Vwap && step_ms >= DAY_MS }
+
+/// The colour of line `k` of indicator `i`.
+fn line_ink(kind: charts.indicators.Kind, i: u64, k: u64) -> ui.Color {
+    // The second indicator is orange itself.
+    let second = if i == 1 { TEXT } else { SIGNAL }
+    match kind {
+        .Supertrend => if k == 0 { charts.chart.UP } else { charts.chart.DOWN }
+        .Ichimoku => match k { 0 => INKS[i], 1 => second, 2 => UP_LINE, 3 => DOWN_LINE, _ => DIM }
+        .Macd | .Stochastic => if k == 0 { INKS[i] } else { second }
+        _ => INKS[i]
+    }
+}
+
+/// Values to label in a pane. RSI shows the usual 30 and 70, and Stochastic 20 and 80.
+fn pane_ticks(kind: charts.indicators.Kind, sc: charts.chart.Scale) -> Vec<f64> {
+    match kind {
+        .Rsi => [30.0, 70.0]
+        .Stochastic => [20.0, 80.0]
+        _ => charts.chart.price_ticks(sc, 32.0)
+    }
+}
+
+/// An indicator's name and its values at candle `at`.
+fn legend(s: charts.indicators.Series, bars: [charts.core.Bar], at: u64, step_ms: i64, decimals: u64) -> str {
+    let spec = s.spec
+    let out = if spec.kind == .Bollinger { "BB" } else { spec.kind.name() }
+    if !spec.text().is_empty() { out.push(" ${spec.text()}") }
+    if too_long(spec, step_ms) { return "$out  needs candles shorter than a day" }
+    let d = if spec.kind == .Rsi || spec.kind == .Stochastic { 2 } else { decimals }
+    // Ichimoku's last line is only a close from later on.
+    for k in 0..std.num.min<u64>(spec.kind.lines(), 4) {
+        let value = s.value(bars, at, k)
+        // Supertrend is on one of its lines at a time.
+        if spec.kind == .Supertrend && value.is_nan() { continue }
+        out.push("  ${if value.is_nan() { "–" } else { charts.chart.show_price(value, d) }}")
+    }
+    out
+}
+
+/// A price as it shows beside the chart: as a percentage from `base` if there is one.
+fn shown_price(p: f64, base: Option<f64>, decimals: u64) -> str {
+    if base is .Some(from) { charts.chart.show_percent(charts.chart.percent_of(p, from), 2) } else { charts.chart.show_price(p, decimals) }
+}
+
+/// Lays out a chart. Without candles, or without room, the picture is empty.
+pub fn picture(bars: [charts.core.Bar], specs: [charts.indicators.Spec], zone: [charts.chart.Shift], view: View) -> Picture {
+    let n = bars.len
+    let w = std.num.max<f64>(view.w - AXIS_W, 1.0)
+    let full = std.num.max<f64>(view.h - AXIS_H, 1.0)
+    let cam = view.cam
+    cam.keep_in_view(n, w)
+    let out = Picture { cam, w, h: full }
+    let series: Vec<charts.indicators.Series> = []
+    let below: u64 = 0
+    for spec in specs {
+        if series.len() == MOST_SPECS { break }
+        if !spec.kind.over_price() { below += 1 }
+        series.push(charts.indicators.Series.new(spec, bars))
+    }
+    // The price chart keeps at least 40% of the room.
+    let tall = std.num.min<f64>(110.0, full * 0.6 / std.num.max<f64>(below.to_f64(), 1.0)).floor()
+    let h = std.num.max<f64>(full - tall * below.to_f64(), 1.0)
+    let .Some(sc) = charts.chart.fit(bars, cam, w, h, view.log) else { return out }
+    let decimals = charts.core.decimals(bars)
+
+    let under: Vec<Shown> = []
+    let top = h
+    for i in 0..series.len() {
+        let kind = series[i].spec.kind
+        if kind.over_price() { continue }
+        let scale: Option<charts.chart.Scale> = if kind == .Rsi || kind == .Stochastic { .Some(charts.chart.Scale { top: 100.0, bottom: 0.0, h: tall }) }
+            else { charts.chart.fit_values(series[i].at, kind.lines(), kind == .Macd, cam, w, tall) }
+        if scale is .Some(own) { under.push(Shown { i, pane: charts.chart.Pane { scale: own, top } }) }
+        out.marks.push(ui.PaintRect { at: ui.Rect { x: 0.0, y: top.to_f32(), w: view.w.to_f32(), h: 1.0 }, fill: LINE })
+        top += tall
+    }
+
+    // The close of the first candle that shows, which percentages count from.
+    let first = bars[cam.span(w, n).0].close
+    let base: Option<f64> = if view.percent && first > 0.0 { .Some(first) } else { .None }
+
+    // Grid and axes.
+    let prices: Vec<f64> = []
+    let percents: Vec<f64> = []
+    if base is .Some(from) {
+        for t in charts.chart.percent_ticks(sc, from, 46.0) {
+            prices.push(t.0)
+            percents.push(t.1)
+        }
+    } else { prices = charts.chart.price_ticks(sc, 46.0) }
+    let times = charts.chart.time_ticks(bars, cam, w, view.step_ms, zone, 72.0)
+    let ys: Vec<f64> = []
+    let xs: Vec<f64> = []
+    for p in prices { ys.push(sc.y(p)) }
+    for t in times { xs.push(cam.x(t.0.to_f64() + 0.5, w)) }
+    for p in under { for t in pane_ticks(series[p.i].spec.kind, p.pane.scale) { ys.push(p.pane.top + p.pane.scale.y(t)) } }
+    charts.chart.grid(ys, xs, w, full, mut out.rects)
+
+    // Behind the candles.
+    let clouded: u64 = 0
+    let histograms: u64 = 0
+    for s in series {
+        if s.spec.kind == .Ichimoku { clouded += 1 }
+        if s.spec.kind == .Macd { histograms += 1 }
+    }
+    for s in series {
+        if s.spec.kind != .Ichimoku { continue }
+        for t in charts.chart.cloud(n + s.spec.ahead(), { j => s.value(bars, j, 2) }, { j => s.value(bars, j, 3) }, cam, sc, w, charts.chart.MOST_CLOUD / clouded) { out.tris.push(t) }
+    }
+    let traded: Option<charts.chart.Profile> = .None
+    let from = out.rects.len()
+    for i in 0..series.len() {
+        if series[i].spec.kind != .Profile || traded is .Some(_) { continue }
+        traded = charts.chart.on_screen(bars, cam, w, h)
+        if traded is .Some(f) { f.rows(sc, w, INKS[i], mut out.rects) }
+    }
+    let most = charts.chart.MOST_RECTS - (out.rects.len() - from)
+    charts.chart.candles(bars, cam, sc, w, histograms, most, mut out.rects)
+    for p in under { if series[p.i].spec.kind == .Macd { charts.chart.histogram(series[p.i].at, 2, cam, p.pane, w, histograms, most, mut out.rects) } }
+
+    // Lines.
+    let over = charts.chart.Pane { scale: sc, top: 0.0 }
+    let traces: Vec<charts.chart.Trace> = []
+    if cam.look == .Line { traces.push(charts.chart.closes(bars, cam, over, w, TEXT)) }
+    for i in 0..series.len() {
+        let spec = series[i].spec
+        if !spec.kind.over_price() || too_long(spec, view.step_ms) { continue }
+        for k in 0..spec.kind.lines() { traces.push(charts.chart.follow(n + spec.ahead(), { j => series[i].value(bars, j, k) }, cam, over, w, line_ink(spec.kind, i, k))) }
+    }
+    for p in under {
+        let kind = series[p.i].spec.kind
+        // MACD's third line is its histogram.
+        for k in 0..std.num.min<u64>(kind.lines(), 2) { traces.push(charts.chart.trace(series[p.i].at, k, cam, p.pane, w, line_ink(kind, p.i, k))) }
+    }
+    out.strokes = charts.chart.strokes(traces, charts.chart.MOST_STROKES)
+
+    // The last price and its tag, with the time its candle has left.
+    mark(mut out, w, 0.0, 1.0, full, LINE)
+    mark(mut out, 0.0, full, view.w, 1.0, LINE)
+    let last = bars[n - 1]
+    let last_y = sc.y(last.close)
+    let left = if view.now_ms > 0 { charts.chart.show_left(last.open_ms, view.step_ms, view.now_ms) } else { "" }
+    let tag_h: f64 = if left.is_empty() { 18.0 } else { 33.0 }
+    let last_seen = last_y >= 0.0 && last_y <= h
+    let tag = if last_seen { tag_mid(last_y, h, tag_h) } else { -1000.0 }
+    if last_seen {
+        let ink = if last.close >= last.open { charts.chart.UP } else { charts.chart.DOWN }
+        let x: f64 = 0.0
+        while x < w {
+            mark(mut out, x, last_y.round(), std.num.min<f64>(4.0, w - x), 1.0, ink)
+            x += 8.0
+        }
+        mark(mut out, w + 1.0, tag - 9.0, AXIS_W - 1.0, tag_h, ink)
+    }
+
+    // The crosshair: the candle it is on, and the height with the value there.
+    let shown = n - 1
+    let level: Option<(f64, str)> = .None
+    if view.cross is .Some((x, y)) && x < w && y >= 0.0 && y < full && cam.pick(x, w, n) is .Some(i) {
+        shown = i
+        let at = cam.x(i.to_f64() + 0.5, w)
+        mark(mut out, at.round(), 0.0, 1.0, full, CROSS)
+        mark(mut out, 0.0, y.round(), w, 1.0, CROSS)
+        if y < h { level = .Some((tag_mid(y, h, 18.0), shown_price(sc.price(y), base, decimals))) }
+        for p in under {
+            if y < p.pane.top || y >= p.pane.top + p.pane.scale.h { continue }
+            let kind = series[p.i].spec.kind
+            level = .Some((p.pane.top + tag_mid(y - p.pane.top, p.pane.scale.h, 18.0), charts.chart.show_price(p.pane.scale.price(y - p.pane.top), if kind == .Rsi || kind == .Stochastic { 2 } else { decimals })))
+        }
+        let form = if view.step_ms == charts.core.MONTH_MS { "%B %Y" } else if view.step_ms >= DAY_MS { "%a %d %b %Y" } else { "%a %d %b %Y  %H:%M" }
+        let mid = std.num.clamp<f64>(at, 70.0, std.num.max<f64>(w - 70.0, 70.0))
+        mark(mut out, mid - 70.0, full + 2.0, 140.0, 20.0, TAG_BACK)
+        out.words.push(Word { text: charts.chart.show_time(charts.chart.local(zone, bars[i].open_ms), form), x: mid, y: full + 12.0, mid: true, ink: WHITE })
+        if level is .Some((y, _)) { mark(mut out, w + 1.0, y - 9.0, AXIS_W - 1.0, 18.0, TAG_BACK) }
+    } else {
+        for t in times {
+            let x = cam.x(t.0.to_f64() + 0.5, w)
+            if x > 16.0 && x < w - 16.0 { out.words.push(Word { text: t.1.clone(), x, y: full + 12.0, mid: true, ink: DIM }) }
+        }
+    }
+
+    // The words beside the plot. A tag hides those under it.
+    let level_y = if level is .Some((y, _)) { y } else { -1000.0 }
+    let beside = w + 6.0
+    let room = AXIS_W - 8.0
+    let places = if percents.is_empty() { charts.chart.places(prices, decimals) } else { charts.chart.places(percents, 0) }
+    for i in 0..prices.len() {
+        let y = sc.y(prices[i])
+        if y < 8.0 || y > h - 8.0 || (y > tag - 17.0 && y < tag + tag_h - 1.0) || (y - level_y).abs() < 17.0 { continue }
+        out.words.push(Word { text: if percents.is_empty() { charts.chart.show_price(prices[i], places) } else { charts.chart.show_percent(percents[i], places) }, x: beside, y, room, ink: DIM })
+    }
+    for p in under {
+        let ticks = pane_ticks(series[p.i].spec.kind, p.pane.scale)
+        let digits = charts.chart.places(ticks, 0)
+        for t in ticks {
+            let y = p.pane.scale.y(t)
+            if y < 8.0 || y > p.pane.scale.h - 8.0 || (p.pane.top + y - level_y).abs() < 17.0 { continue }
+            out.words.push(Word { text: charts.chart.show_price(t, digits), x: beside, y: p.pane.top + y, room, ink: DIM })
+        }
+    }
+    if last_seen {
+        if (level_y - tag).abs() >= 18.0 { out.words.push(Word { text: shown_price(last.close, base, decimals), x: beside, y: tag, room, ink: WHITE }) }
+        if !left.is_empty() && (level_y - tag - 15.0).abs() >= 18.0 { out.words.push(Word { text: left, x: beside, y: tag + 15.0, room, ink: WHITE }) }
+    }
+    if level is .Some((y, text)) { out.words.push(Word { text: text.clone(), x: beside, y, room, ink: WHITE }) }
+
+    // Legends. The candle's own prices only show with the crosshair: the page has the last one.
+    let line: f64 = 14.0
+    if view.cross is .Some(_) && level is .Some(_) {
+        let b = charts.chart.as_shown(bars, shown, cam.look)
+        let change = if b.open > 0.0 { (b.close / b.open - 1.0) * 100.0 } else { 0.0 }
+        let ink = if b.close >= b.open { charts.chart.UP } else { charts.chart.DOWN }
+        out.words.push(Word { text: "O ${charts.chart.show_price(b.open, decimals)}  H ${charts.chart.show_price(b.high, decimals)}  L ${charts.chart.show_price(b.low, decimals)}  C ${charts.chart.show_price(b.close, decimals)}", x: 8.0, y: line, room: w - 12.0, ink })
+        out.words.push(Word { text: "${charts.chart.show_percent(change, 2)}  Vol ${charts.chart.show_volume(b.volume)}", x: 8.0, y: line + 16.0, room: w - 12.0, ink })
+        line += 32.0
+    }
+    for i in 0..series.len() {
+        let kind = series[i].spec.kind
+        if !kind.over_price() { continue }
+        let text = if kind != .Profile { legend(series[i], bars, shown, view.step_ms, decimals) }
+            else if traded is .Some(f) { "Volume profile  most at ${charts.chart.show_price(f.top_price(), decimals)}" }
+            else { "Volume profile  nothing traded here" }
+        out.words.push(Word { text, x: 8.0, y: line, room: w - 12.0, ink: INKS[i] })
+        line += 16.0
+    }
+    for p in under { out.words.push(Word { text: legend(series[p.i], bars, shown, view.step_ms, decimals), x: 8.0, y: p.pane.top + 12.0, room: w - 12.0, ink: INKS[p.i] }) }
+    out
+}

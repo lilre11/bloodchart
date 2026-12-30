@@ -59,6 +59,38 @@ test "hovering, drawing and typing reach the chart through the real view" {
     assert s.drawings.is_empty()
 }
 
+test "the Picture button and its keys ask for a picture, which shows the charts without buttons" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    click(mut s, mut w, mut sh, text, tool_id("picture"))
+    assert s.snap
+    s.snap = false
+    let _ = w.step_with(s, mut sh, text, paint)
+    type_key(mut s, mut w, mut sh, text, .Char { ch: 115 }, ui.Mods { cmd: true, opt: true })
+    assert s.snap
+    let size = picture_size(s)
+    assert size == (s.chart.w.to_f32(), s.chart.h.to_f32() + STRIP)
+    let shot = ui.Scene.open<Msg>(4096, size.0, size.1)
+    let _ = shot.step_with(s, mut sh, text, { s, mut v => draw_picture(ui.app.MAIN, s, mut v) })
+    // Nothing is asked for while there is nothing to see.
+    let empty = blank()
+    let _ = empty.on(.Picture)
+    assert !empty.snap
+}
+
+test "where the picture went is told for a few seconds" {
+    let s = shown(0, 300)
+    s.said = "Picture saved"
+    s.said_ms = 1000
+    s.now_ms = 1000 + SAID_MS - 1
+    assert !s.fade() && !s.said.is_empty()
+    s.now_ms += 1
+    assert s.fade() && s.said.is_empty() && !s.fade()
+}
+
 test "the Log button changes the price scale through the real view" {
     let s = shown(0, 300)
     let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
@@ -736,4 +768,30 @@ test "the picked drawing is changed through the real view" {
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, paint)
     assert w.rect_of(bar) is .None
+}
+
+test "Supertrend, Stochastic and Ichimoku draw their own lines, cloud and legend" {
+    let s = shown(0, 300)
+    s.chart.bars = waves(300, 300, 5)
+    for kind in [charts.indicators.Kind.Supertrend, .Stochastic, .Ichimoku] { let _ = s.on(.AddIndicator(kind)) }
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    // Only Stochastic has a pane, from 0 to 100.
+    assert s.chart.panes() == 1 && panes(s.chart)[0].i == 1 && panes(s.chart)[0].pane.scale.top == 100.0
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    assert clouds(s, s.chart, sc).len() > 0
+    let up = s.chart.series[0].at[200][0]
+    assert legend(s.chart, 0, 200) == "Supertrend 10 3   ${charts.chart.show_price(if up.is_nan() { s.chart.series[0].at[200][1] } else { up }, s.chart.decimals)}"
+    assert legend(s.chart, 1, 5) == "Stochastic 14 1 3   –   –" && legend(s.chart, 2, 5) == "Ichimoku 9 26 52   –   –   –   –"
+    // The cloud goes on past the last candle once there is room for it.
+    s.chart.cam.right = 330.0
+    let edge = s.chart.cam.x(300.0, s.chart.plot_w())
+    let past = false
+    for t in clouds(s, s.chart, sc) { if t.2.0 > edge { past = true } }
+    assert past
+    let _ = w.step_with(s, mut sh, text, paint)
+    s.chart.bare = true
+    assert clouds(s, s.chart, sc).is_empty()
 }

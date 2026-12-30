@@ -8,9 +8,9 @@ pub const LONGEST: u64 = 500
 /// `Profile` shows what was traded at each price by the candles on screen. It depends on what is looked
 /// at, so it has no values of its own and is worked out where it is drawn.
 @derive(Copy, Eq, Show, std.Json)
-pub enum Kind { Sma, Ema, Bollinger, Vwap, Rsi, Macd, Atr, Profile }
+pub enum Kind { Sma, Ema, Bollinger, Vwap, Rsi, Macd, Atr, Profile, Supertrend, Stochastic, Ichimoku }
 
-pub const KINDS: [Kind; 8] = [.Sma, .Ema, .Bollinger, .Vwap, .Rsi, .Macd, .Atr, .Profile]
+pub const KINDS: [Kind; 11] = [.Sma, .Ema, .Bollinger, .Vwap, .Rsi, .Macd, .Atr, .Profile, .Supertrend, .Stochastic, .Ichimoku]
 
 pub fn Kind.name(k: Kind) -> str {
     match k {
@@ -22,19 +22,24 @@ pub fn Kind.name(k: Kind) -> str {
         .Macd => "MACD"
         .Atr => "ATR"
         .Profile => "Volume profile"
+        .Supertrend => "Supertrend"
+        .Stochastic => "Stochastic"
+        .Ichimoku => "Ichimoku"
     }
 }
 
 /// Whether it is drawn over the candles, in prices, rather than in a pane of its own.
 pub fn Kind.over_price(k: Kind) -> bool {
     match k {
-        .Sma | .Ema | .Bollinger | .Vwap | .Profile => true
-        .Rsi | .Macd | .Atr => false
+        .Sma | .Ema | .Bollinger | .Vwap | .Profile | .Supertrend | .Ichimoku => true
+        .Rsi | .Macd | .Atr | .Stochastic => false
     }
 }
 
 /// An indicator and its settings. `a` is the length; MACD uses `a`, `b` and `c` for its fast, slow
-/// and signal lengths. `width` is how many deviations wide Bollinger Bands are.
+/// and signal lengths, Stochastic for its length and the two averages of it, and Ichimoku for its
+/// conversion, base and slow lengths. `width` is how many deviations wide Bollinger Bands are, and how
+/// many average ranges Supertrend keeps away.
 @derive(Copy, Eq, Show, std.Json)
 pub struct Spec {
     pub kind: Kind
@@ -52,6 +57,9 @@ pub fn usual(kind: Kind) -> Spec {
         .Vwap | .Profile => Spec { kind }
         .Rsi | .Atr => Spec { kind, a: 14 }
         .Macd => Spec { kind, a: 12, b: 26, c: 9 }
+        .Supertrend => Spec { kind, a: 10, width: 3.0 }
+        .Stochastic => Spec { kind, a: 14, b: 1, c: 3 }
+        .Ichimoku => Spec { kind, a: 9, b: 26, c: 52 }
     }
 }
 
@@ -59,8 +67,8 @@ pub fn usual(kind: Kind) -> Spec {
 pub fn Spec.text(s: Spec) -> str {
     match s.kind {
         .Vwap | .Profile => ""
-        .Macd => "${s.a} ${s.b} ${s.c}"
-        .Bollinger => {
+        .Macd | .Stochastic | .Ichimoku => "${s.a} ${s.b} ${s.c}"
+        .Bollinger | .Supertrend => {
             let out = "${s.a} "
             std.text.push_f64_trimmed(mut out, s.width, 2)
             out
@@ -80,14 +88,14 @@ pub fn parse(kind: Kind, text: str) -> Option<Spec> {
     for p in text.replace(",", " ").split(" ") { if !p.is_empty() { parts.push(p.clone()) } }
     match kind {
         .Vwap | .Profile => if parts.is_empty() { .Some(usual(kind)) } else { .None }
-        .Macd => {
+        .Macd | .Stochastic | .Ichimoku => {
             if parts.len() != 3 { return .None }
             let a = length(parts[0])?
             let b = length(parts[1])?
             let c = length(parts[2])?
-            if a < b { .Some(Spec { kind, a, b, c }) } else { .None }
+            if a < b || kind != .Macd { .Some(Spec { kind, a, b, c }) } else { .None }
         }
-        .Bollinger => {
+        .Bollinger | .Supertrend => {
             if parts.len() != 2 { return .None }
             let a = length(parts[0])?
             let width = std.num.parse_f64(parts[1]) ?? 0.0
@@ -107,7 +115,7 @@ struct Smooth { n: u64, weight: f64, seen: u64 = 0, sum: f64 = 0.0, value: f64 =
 /// The usual exponential average: weight 2 / (n + 1).
 fn ema(n: u64) -> Smooth { Smooth { n, weight: 2.0 / (n.to_f64() + 1.0) } }
 
-/// Wilder's average, used by RSI and ATR: weight 1 / n.
+/// Wilder's average, used by RSI, ATR and Supertrend: weight 1 / n.
 fn wilder(n: u64) -> Smooth { Smooth { n, weight: 1.0 / n.to_f64() } }
 
 fn Smooth.push(mut s: Smooth, x: f64) -> f64 {
@@ -121,12 +129,23 @@ fn Smooth.push(mut s: Smooth, x: f64) -> f64 {
 
 /// What an indicator carries from one candle to the next.
 @derive(Copy, Show)
-struct Carry { x: Smooth, y: Smooth, z: Smooth, money: f64 = 0.0, volume: f64 = 0.0, day_known: bool = false }
+struct Carry {
+    x: Smooth
+    y: Smooth
+    z: Smooth
+    money: f64 = 0.0
+    volume: f64 = 0.0
+    day_known: bool = false
+    /// Supertrend's two lines, and whether it is on the lower one.
+    top: f64 = std.f64.NAN
+    bottom: f64 = std.f64.NAN
+    rising: bool = false
+}
 
 fn start(s: Spec) -> Carry {
     match s.kind {
         .Rsi => Carry { x: wilder(s.a), y: wilder(s.a), z: ema(1) }
-        .Atr => Carry { x: wilder(s.a), y: ema(1), z: ema(1) }
+        .Atr | .Supertrend => Carry { x: wilder(s.a), y: ema(1), z: ema(1) }
         .Macd => Carry { x: ema(s.a), y: ema(s.b), z: ema(s.c) }
         _ => Carry { x: ema(std.num.max<u64>(s.a, 1)), y: ema(1), z: ema(1) }
     }
@@ -139,8 +158,41 @@ fn mean(bars: [charts.core.Bar], i: u64, n: u64) -> f64 {
     sum / n.to_f64()
 }
 
-/// The values at candle `i`, given what was carried up to it.
-fn step(s: Spec, mut c: Carry, bars: [charts.core.Bar], i: u64) -> [f64; 3] {
+/// The highest and lowest price of the last `n` candles up to candle `i`.
+fn ends(bars: [charts.core.Bar], i: u64, n: u64) -> (f64, f64) {
+    let (high, low) = (bars[i].high, bars[i].low)
+    for b in bars[i + 1 - n..i] {
+        high = std.num.max<f64>(high, b.high)
+        low = std.num.min<f64>(low, b.low)
+    }
+    (high, low)
+}
+
+/// Halfway between them, or NaN with fewer than `n` candles.
+fn middle(bars: [charts.core.Bar], i: u64, n: u64) -> f64 {
+    if i + 1 < n { return std.f64.NAN }
+    let (high, low) = ends(bars, i, n)
+    (high + low) / 2.0
+}
+
+/// How far candle `i` moved, counting the gap from the close before it.
+fn moved(bars: [charts.core.Bar], i: u64) -> f64 {
+    let b = bars[i]
+    if i == 0 { return b.high - b.low }
+    let before = bars[i - 1].close
+    std.num.max<f64>(b.high - b.low, std.num.max<f64>((b.high - before).abs(), (b.low - before).abs()))
+}
+
+/// The mean of value `k` over the `n` candles up to `i`, whose own value is `now`.
+fn mean_at(at: [[f64; 3]], k: u64, i: u64, n: u64, now: f64) -> f64 {
+    if i + 1 < n { return std.f64.NAN }
+    let sum = now
+    for x in at[i + 1 - n..i] { sum += x[k] }
+    sum / n.to_f64()
+}
+
+/// The values at candle `i`, given what was carried up to it and the values `at` the candles before.
+fn step(s: Spec, mut c: Carry, bars: [charts.core.Bar], at: [[f64; 3]], i: u64) -> [f64; 3] {
     let none = std.f64.NAN
     let b = bars[i]
     match s.kind {
@@ -183,20 +235,41 @@ fn step(s: Spec, mut c: Carry, bars: [charts.core.Bar], i: u64) -> [f64; 3] {
             let signal = c.z.push(line)
             [line, signal, line - signal]
         }
-        .Atr => {
-            let range = b.high - b.low
-            if i > 0 {
+        .Atr => [c.x.push(moved(bars, i)), none, none]
+        .Supertrend => {
+            let range = c.x.push(moved(bars, i))
+            if range.is_nan() { return [none, none, none] }
+            let mid = (b.high + b.low) / 2.0
+            let (top, bottom) = (mid + range * s.width, mid - range * s.width)
+            if !c.top.is_nan() {
+                // Each line only moves towards the price, until a close passes it.
                 let before = bars[i - 1].close
-                range = std.num.max<f64>(range, std.num.max<f64>((b.high - before).abs(), (b.low - before).abs()))
+                if top >= c.top && before <= c.top { top = c.top }
+                if bottom <= c.bottom && before >= c.bottom { bottom = c.bottom }
+                c.rising = if c.rising { b.close >= bottom } else { b.close > top }
             }
-            [c.x.push(range), none, none]
+            c.top = top
+            c.bottom = bottom
+            if c.rising { [bottom, none, none] } else { [none, top, none] }
         }
+        .Stochastic => {
+            if i + 1 < s.a { return [none, none, none] }
+            let (high, low) = ends(bars, i, s.a)
+            // In the middle when nothing moved, like RSI.
+            let place = if high > low { (b.close - low) / (high - low) * 100.0 } else { 50.0 }
+            let line = mean_at(at, 2, i, s.b, place)
+            [line, mean_at(at, 0, i, s.c, line), place]
+        }
+        .Ichimoku => [middle(bars, i, s.a), middle(bars, i, s.b), middle(bars, i, s.c)]
         .Profile => [none, none, none]
     }
 }
 
 /// An indicator worked out for a run of candles. `at[i]` belongs to candle `i`: Bollinger Bands hold
-/// middle, upper and lower; MACD holds line, signal and histogram; the rest use only the first.
+/// middle, upper and lower; MACD holds line, signal and histogram; Supertrend holds its line in the
+/// first while it is below the price and in the second while above; Stochastic holds line, signal and
+/// the line before averaging; Ichimoku holds conversion, base and slow middle. The rest use only the
+/// first. `Series.value` gives what is drawn.
 pub struct Series {
     pub spec: Spec
     pub at: Vec<[f64; 3]>
@@ -211,9 +284,13 @@ pub fn Series.new(spec: Spec, bars: [charts.core.Bar]) -> Series {
 }
 
 fn Series.add(mut s: Series, bars: [charts.core.Bar], i: u64) {
-    if i > 0 { let _ = step(s.spec, mut s.before, bars, i - 1) }
     let c = s.before
-    s.at.push(step(s.spec, mut c, bars, i))
+    if i > 0 {
+        s.at[i - 1] = step(s.spec, mut c, bars, s.at, i - 1)
+        s.before = c
+    }
+    let now = step(s.spec, mut c, bars, s.at, i)
+    s.at.push(now)
 }
 
 /// Follows a change to the last candle, or one candle added after it. Costs the same however many
@@ -223,14 +300,32 @@ pub fn Series.tick(mut s: Series, bars: [charts.core.Bar]) {
     if bars.len == n + 1 { s.add(bars, n) }
     else if bars.len == n && n > 0 {
         let c = s.before
-        s.at[n - 1] = step(s.spec, mut c, bars, n - 1)
+        s.at[n - 1] = step(s.spec, mut c, bars, s.at, n - 1)
     }
 }
 
-/// How many of the three values it uses.
+/// How many candles past its own Ichimoku's cloud is drawn. The candle itself counts, as in other apps.
+pub fn Spec.ahead(s: Spec) -> u64 { if s.kind == .Ichimoku { s.b - 1 } else { 0 } }
+
+/// Line `k` as it is drawn at candle `i`, which may be up to `ahead` past the last of `bars`, or NaN.
+/// Ichimoku's lines are conversion, base, the cloud's two edges, which are drawn later than the candle
+/// they come from, and the close, which is drawn earlier. The others are simply `at`.
+pub fn Series.value(s: Series, bars: [charts.core.Bar], i: u64, k: u64) -> f64 {
+    let none = std.f64.NAN
+    if s.spec.kind != .Ichimoku || k < 2 { return if i < s.at.len() { s.at[i][k] } else { none } }
+    let far = s.spec.ahead()
+    if k == 4 { return if i + far < bars.len { bars[i + far].close } else { none } }
+    if i < far || i - far >= s.at.len() { return none }
+    let from = s.at[i - far]
+    if k == 2 { (from[0] + from[1]) / 2.0 } else { from[2] }
+}
+
+/// How many lines it draws, counting MACD's histogram.
 pub fn Kind.lines(k: Kind) -> u64 {
     match k {
         .Bollinger | .Macd => 3
+        .Supertrend | .Stochastic => 2
+        .Ichimoku => 5
         .Profile => 0
         _ => 1
     }

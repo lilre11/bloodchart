@@ -1,0 +1,12 @@
+/// The phone page's chart, built for WebAssembly: candles in, everything to paint out. Pure.
+Package {
+    name: "charts.phone"
+    caps: []
+    ffi: Ffi { symbols: ["chart_frame", "chart_indicators", "chart_settings"] }
+    deps: [
+        Dep { name: "charts.core", caps: [] }
+        Dep { name: "charts.chart", caps: [], allow_ffi: true }
+        Dep { name: "charts.indicators", caps: [] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

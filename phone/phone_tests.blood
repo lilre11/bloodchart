@@ -1,0 +1,90 @@
+namespace charts.phone
+
+/// Hourly candles that wander around 100.
+fn waves(n: u64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    let was: f64 = 100.0
+    for i in 0..n {
+        let now = 100.0 + (i.to_f64() * 0.13).sin() * 8.0
+        out.push(charts.core.Bar { open_ms: 1_764_547_200_000 + i.to_i64() * 3_600_000, open: was, high: std.num.max<f64>(was, now) + 0.5, low: std.num.min<f64>(was, now) - 0.5, close: now, volume: 1.0 + (i % 7).to_f64() })
+        was = now
+    }
+    out
+}
+
+fn upright(n: u64) -> View { View { cam: charts.chart.Camera { right: n.to_f64() + 3.0 }, w: 375.0, h: 560.0, step_ms: 3_600_000 } }
+
+fn says(p: Picture, part: str) -> bool {
+    for x in p.words { if x.text.contains(part) { return true } }
+    false
+}
+
+test "every indicator fits on a phone, and nothing leaves its place" {
+    let bars = waves(400)
+    for kind in charts.indicators.KINDS {
+        let p = picture(bars, [charts.indicators.usual(kind), charts.indicators.usual(.Rsi)], [], upright(400))
+        assert says(p, if kind == .Bollinger { "BB" } else { kind.name() }) && says(p, "RSI 14")
+        for x in p.words { assert x.y > 0.0 && x.y < 560.0 && x.x >= 0.0 && x.x < 375.0 }
+        for r in p.rects { assert r.at.y >= -1.0 && r.at.y + r.at.h <= p.h.to_f32() + 1.0 }
+        // Lines over the prices stop above the pane of the RSI.
+        for k in p.strokes { assert k.bottom <= p.h && k.top >= 0.0 }
+    }
+    let many = [charts.indicators.usual(.Rsi), charts.indicators.usual(.Macd), charts.indicators.usual(.Atr), charts.indicators.usual(.Stochastic), charts.indicators.usual(.Sma)]
+    assert !says(picture(bars, many, [], upright(400)), "SMA")
+}
+
+test "the crosshair tells about its candle" {
+    let bars = waves(400)
+    let v = upright(400)
+    assert !says(picture(bars, [], [], v), "Vol")
+    // The middle of candle 380.
+    let x = v.cam.x(380.5, 375.0 - AXIS_W)
+    v.cross = .Some((x, 200.0))
+    let p = picture(bars, [], [], v)
+    assert says(p, "C ${charts.chart.show_price(bars[380].close, charts.core.decimals(bars))}") && says(p, "Vol")
+    assert says(p, charts.chart.show_time(bars[380].open_ms, "%a %d %b %Y  %H:%M"))
+    // Beside the plot, or right of the last candle, there is none.
+    v.cross = .Some((370.0, 200.0))
+    assert !says(picture(bars, [], [], v), "Vol")
+}
+
+test "percentages, the time left and an empty chart" {
+    let bars = waves(400)
+    let v = upright(400)
+    v.percent = true
+    v.now_ms = bars[399].open_ms + 60_000
+    let p = picture(bars, [], [], v)
+    assert says(p, "59:00") && says(p, "%")
+    let none = picture([], [charts.indicators.usual(.Rsi)], [], v)
+    assert none.words.is_empty() && none.rects.is_empty()
+    let one = picture(bars[0..1], [charts.indicators.usual(.Ichimoku)], [], View { cam: charts.chart.Camera { right: 900.0 }, w: 1.0, h: 1.0, step_ms: 3_600_000 })
+    assert one.cam.right < 100.0
+}
+
+test "a picture crosses over in numbers and text" {
+    let bars = waves(300)
+    let flat: Vec<f64> = []
+    for b in bars { for x in [b.open_ms.to_f64(), b.open, b.high, b.low, b.close, b.volume] { flat.push(x) } }
+    let spec: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0]
+    assert chart_settings(2, std.bytes.of_str("20 2.5"), mut spec) == 1
+    assert spec == [2.0, 20.0, 0.0, 0.0, 2.5]
+    assert chart_settings(2, std.bytes.of_str("0"), mut spec) == 0 && chart_settings(99, [], mut spec) == 0
+    let out: Vec<f64> = []
+    for _ in 0..RECORD * 4000 { out.push(0.0) }
+    let text: Vec<u8> = []
+    for _ in 0..4000u64 { text.push(0) }
+    let view = [303.0f64, 7.0, 0.0, 375.0, 560.0, 3600000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let n = chart_frame(flat, spec, [], view, mut out, mut text).to_u64()
+    let p = picture(bars, [charts.indicators.Spec { kind: .Bollinger, a: 20, width: 2.5 }], [], upright(300))
+    assert n == 1 + p.tris.len() + p.rects.len() + p.strokes.len() + p.marks.len() + p.words.len()
+    assert out[0] == 0.0 && out[1] == 303.0 && out[3] == 375.0 - AXIS_W
+    let at = (n - 1) * RECORD
+    assert out[at] == 5.0
+    let from = out[at + 5].to_u64()
+    assert (std.text.from_utf8_slice(text[from..from + out[at + 6].to_u64()]) ?? "") == p.words[p.words.len() - 1].text
+    // Too little room leaves the rest out instead of failing.
+    let few: Vec<f64> = []
+    for _ in 0..RECORD * 5 { few.push(0.0) }
+    assert chart_frame(flat, spec, [], view, mut few, mut text) == 5
+    assert chart_indicators(mut text) > 80
+}

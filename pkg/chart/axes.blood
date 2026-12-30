@@ -93,6 +93,19 @@ fn slot(local_ms: i64, every: (i64, i64)) -> i64 {
     months(local_ms) * 31 + std.num.min<i64>((date(local_ms).day.to_i64() - 1) / days, 30 / days - 1)
 }
 
+/// How many candles the last whole day of these has, or 0 when they don't have one.
+fn day_bars(bars: [charts.core.Bar], zone: [Shift]) -> u64 {
+    let end: u64 = 0
+    let i = bars.len
+    while i > 1 {
+        i -= 1
+        if floor_div(local(zone, bars[i].open_ms), DAY) == floor_div(local(zone, bars[i - 1].open_ms), DAY) { continue }
+        if end > 0 { return end - i }
+        end = i
+    }
+    0
+}
+
 /// Where and how to label the time axis: a bar index and its text, at least `gap` points apart.
 /// A label marks the first bar of a new minute, hour, day, month or year.
 pub fn time_ticks(bars: [charts.core.Bar], cam: Camera, w: f64, step_ms: i64, zone: [Shift], gap: f64) -> Vec<(u64, str)> {
@@ -108,15 +121,31 @@ pub fn time_ticks(bars: [charts.core.Bar], cam: Camera, w: f64, step_ms: i64, zo
             break
         }
     }
+    // A stock trades for part of the day. When that part has no room for two labels, only days get them.
+    let traded = day_bars(bars[0..hi], zone).to_f64()
+    let day_w = traded * cam.per_bar
+    if every.0 < DAY && traded > 0.0 && traded * step_ms.to_f64() < DAY.to_f64() * 0.9 && day_w < gap * 2.0 {
+        for e in EVERY {
+            if e.0 >= DAY && day_w * (e.0 / DAY).to_f64() >= gap * 0.7 {
+                every = e
+                break
+            }
+        }
+    }
     let last: f64 = -1000000.0
+    let dated = false
     for i in std.num.max<u64>(lo, 1)..hi {
         let now = local(zone, bars[i].open_ms)
         let before = local(zone, bars[i - 1].open_ms)
         if slot(now, every) == slot(before, every) { continue }
-        // Gaps in the data can put two labels side by side; keep the first.
+        // Gaps in the data can put two labels side by side; keep the first, or the one with the date.
         let x = cam.x(i.to_f64(), w)
-        if x - last < gap * 0.7 { continue }
+        if x - last < gap * 0.7 {
+            if floor_div(now, DAY) == floor_div(before, DAY) || out.is_empty() || dated { continue }
+            try { let _ = out.pop()? } catch { std.NotFound { .. } => {} }
+        }
         last = x
+        dated = floor_div(now, DAY) != floor_div(before, DAY)
         let form = if months(now) / 12 != months(before) / 12 { "%Y" }
             else if months(now) != months(before) { "%b" }
             else if floor_div(now, DAY) != floor_div(before, DAY) { "%d %b" }

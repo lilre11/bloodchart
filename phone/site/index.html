@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blood Charts</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Live charts of Binance's public prices, for a phone.">
+<meta name="theme-color" content="#131722">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; manifest-src 'self'; connect-src 'self' https://api.binance.com https://fapi.binance.com wss://stream.binance.com:9443 wss://fstream.binance.com; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="page.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<header>
+  <button id="pair" aria-haspopup="dialog"><b id="name"></b><span aria-hidden="true">▾</span></button>
+  <p><b id="price"></b> <span id="day"></span></p>
+</header>
+<nav id="frames" aria-label="Timeframe"></nav>
+<main><canvas id="chart" role="img" aria-label="Chart"></canvas><p id="note" role="status"></p></main>
+<footer>
+  <button id="open-pairs" aria-haspopup="dialog">Pairs</button>
+  <button id="open-tools" aria-haspopup="dialog">Indicators</button>
+  <button id="open-looks" aria-haspopup="dialog">Chart</button>
+</footer>
+
+<dialog id="pairs" aria-label="Pairs">
+  <div class="top"><input id="find" type="search" placeholder="Search, such as BTC, AAPL or XAU" aria-label="Search pairs" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="close">Close</button></div>
+  <p id="about" class="dim" role="status"></p>
+  <ul id="list"></ul>
+</dialog>
+
+<dialog id="tools" aria-label="Indicators">
+  <div class="top"><h2>Indicators</h2><button class="close">Close</button></div>
+  <ul id="used"></ul>
+  <p id="full" class="dim"></p>
+  <div id="more"></div>
+</dialog>
+
+<dialog id="looks" aria-label="Chart">
+  <div class="top"><h2>Chart</h2><button class="close">Close</button></div>
+  <fieldset><legend class="dim">Show prices as</legend>
+    <label><input type="radio" name="look" value="0"> Candles</label>
+    <label><input type="radio" name="look" value="1"> Heikin Ashi</label>
+    <label><input type="radio" name="look" value="2"> Line</label>
+  </fieldset>
+  <label><input type="checkbox" id="log"> Log scale</label>
+  <label><input type="checkbox" id="percent"> Percentages instead of prices</label>
+  <p class="dim">Hold a finger on the chart to read a candle. Tap to put that away. Double-tap to go to the newest candle.</p>
+  <p class="dim">Prices come from Binance's public addresses. Your settings stay on this phone. Not financial advice.</p>
+</dialog>
+</body>
+</html>

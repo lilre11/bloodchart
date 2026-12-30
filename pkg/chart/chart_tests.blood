@@ -420,3 +420,82 @@ test "the scale fits Heikin Ashi candles, and a line has no candles" {
     let line = closes(data, Camera { look: .Line, ..cam }, Pane { scale: sc, top: 0.0 }, 80.0, UP)
     assert line.runs.len() == 1 && line.runs[0][line.runs[0].len() - 1] == (70.0, sc.y(10.0))
 }
+
+test "a cloud is shaded between its edges, changes colour where they cross, and stays small" {
+    let cam = Camera { right: 4.0, per_bar: 10.0 }
+    let sc = Scale { top: 10.0, bottom: 0.0, h: 100.0 }
+    // 6 over 4, then 4 over 6: they cross halfway, at 5. The third has no value.
+    let (a, b): ([f64; 3], [f64; 3]) = ([6.0, 4.0, std.f64.NAN], [4.0, 6.0, 1.0])
+    let all = cloud(3, { i => a[i] }, { i => b[i] }, cam, sc, 40.0, 100)
+    assert all.len() == 2
+    assert all[0] == ((5.0, 40.0), (5.0, 60.0), (10.0, 50.0), UP_CLOUD) && all[1] == ((15.0, 60.0), (15.0, 40.0), (10.0, 50.0), DOWN_CLOUD)
+    for per_bar in [0.05f64, 0.4, 1.0, 9.0] { for most in [100u64, 1000] {
+        let far = Camera { right: 80_000.0, per_bar }
+        let many = cloud(80_025, { i => (i % 7).to_f64() }, { _ => 3.0 }, far, sc, 1900.0, most)
+        assert many.len() > 0 && many.len() <= most
+    } }
+}
+
+/// Candles that open every `step` minutes from `from` on, and close at these prices.
+fn closing(from: i64, step: i64, closes: [f64]) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    for i in 0..closes.len { out.push(charts.core.Bar { open_ms: (from + i.to_i64() * step) * 60_000, open: closes[i], high: closes[i], low: closes[i], close: closes[i], volume: 1.0 }) }
+    out
+}
+
+test "percentages are round, and sit at the prices they stand for" {
+    for log in [false, true] {
+        let ticks = percent_ticks(Scale { top: 260.0, bottom: 180.0, h: 400.0, log }, 200.0, 46.0)
+        assert ticks.len() >= 3
+        for t in ticks {
+            assert (t.1 / 5.0 - (t.1 / 5.0).round()).abs() < 0.000001
+            assert (percent_of(t.0, 200.0) - t.1).abs() < 0.000001
+        }
+    }
+    assert percent_ticks(Scale { top: 1.0, bottom: -1.0, h: 100.0 }, 0.0, 46.0).is_empty()
+    assert show_percent(2.5, 2) == "+2.50%" && show_percent(-3.0, 0) == "-3%"
+}
+
+test "another pair starts at the price of the first candle that shows" {
+    let bars = closing(0, 1, [50.0, 100.0, 110.0, 120.0, 130.0])
+    // Four candles fit: the first one is out of view.
+    let cam = Camera { right: 5.0, per_bar: 10.0 }
+    // It has no candle for the third minute, so the one before it still counts.
+    let other = closing(0, 1, [1.0, 2.0])
+    for b in closing(3, 1, [3.0, 1.0]) { other.push(b) }
+    let .Some(b) = beside(bars, other, cam, 40.0) else { assert false; return }
+    assert b.base == 2.0
+    assert b.value(1) == 100.0 && b.value(2) == 100.0 && b.value(3) == 150.0 && b.value(4) == 50.0
+    assert b.value(0) == 50.0 && b.value(9).is_nan()
+    // Both lines fit.
+    let sc = Scale { top: 131.0, bottom: 99.0, h: 100.0 }.holding(b, cam, 40.0, 5)
+    assert sc.top > 150.0 && sc.bottom < 50.0
+    // One that began later starts at 0% there, and one that is still to come doesn't show.
+    let .Some(late) = beside(bars, closing(3, 1, [7.0, 14.0]), cam, 40.0) else { assert false; return }
+    assert late.value(2).is_nan() && late.value(3) == 100.0 && late.value(4) == 200.0
+    assert beside(bars, closing(9, 1, [7.0]), cam, 40.0) is .None
+}
+
+test "a candle's time runs out" {
+    let hour: i64 = 3_600_000
+    assert show_left(0, hour, 0) == "1:00:00" && show_left(0, hour, 1) == "1:00:00"
+    assert show_left(0, hour, 1000) == "59:59" && show_left(0, hour, hour - 1) == "00:01"
+    assert show_left(0, hour, hour).is_empty() && show_left(10 * hour, hour, 0).is_empty()
+    assert show_left(0, 604_800_000, 5 * hour) == "6d 19h"
+    // February has 28 days in 2027.
+    assert show_left(1_801_440_000_000, charts.core.MONTH_MS, 1_801_440_000_000) == "28d 0h"
+}
+
+test "a stock's days get labels, not the same hour again and again" {
+    // Nine hourly candles a day from 09:30, for 30 days.
+    let hours: Vec<charts.core.Bar> = []
+    for d in 0..30i64 { for b in closing(d * 1440 + 570, 60, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]) { hours.push(b) } }
+    let ticks = time_ticks(hours, Camera { right: 266.0, per_bar: 7.0 }, 700.0, 3_600_000, [], 84.0)
+    assert ticks.len() >= 10
+    for t in ticks { assert t.0 % 9 == 0 && !t.1.contains(":") }
+    // Closer up the day has room for hours too, and its first candle still shows the date.
+    let near = time_ticks(hours, Camera { right: 266.0, per_bar: 40.0 }, 700.0, 3_600_000, [], 84.0)
+    let (dates, times) = (0u64, 0u64)
+    for t in near { if t.1.contains(":") { times += 1 } else { dates += 1 } }
+    assert dates == 2 && times >= 2
+}

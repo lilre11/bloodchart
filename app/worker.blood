@@ -63,7 +63,11 @@ pub enum Ask {
 /// What has to be downloaded.
 pub enum Get {
     Symbols
+    /// Stocks with this in their name or their company's.
+    Stocks(str)
     Book(str)
+    /// Candles of a pair that the chart `tag` is compared with.
+    Other { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64> }
     /// Candles that weren't on disk.
     Older { tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64 }
     Warm { symbol: str, tf: charts.core.Timeframe }
@@ -78,9 +82,13 @@ pub enum Answer {
     Older { tag: u64, bars: Vec<charts.core.Bar> }
     OlderFailed { tag: u64 }
     Symbols(Vec<charts.feed.Symbol>)
+    /// The stocks found for `text`, or why there are none.
+    Stocks { text: str, list: Vec<charts.feed.Stock>, why: str }
     /// The order book, or why there is none.
     Book { symbol: str, text: str, why: str }
     Trouble(str)
+    /// Candles of a compared pair, or why there are none.
+    Other { tag: u64, symbol: str, before_ms: Option<i64>, bars: Vec<charts.core.Bar>, why: str }
     /// Who wrote a post on X and what it says on the lines after, or why it can't be shown.
     Post { id: u64, link: str, note: str }
     /// The Lua indicators as `read_scripts` gives them.
@@ -123,6 +131,16 @@ pub fn download(gets: std.sync.Channel<Get>, asks: std.sync.Channel<Ask>, out: s
                 let bars: Vec<charts.core.Bar> = try { charts.feed.history(symbol, tf, .None)? } catch { _ => [] }
                 if !bars.is_empty() { let _ = asks.try_send(.Save { symbol, tf, bars }) }
                 let _ = out.try_send(.Warmed)
+            }
+            .Other { tag, symbol, tf, before_ms } => {
+                try { let _ = out.try_send(.Other { tag, symbol: symbol.clone(), before_ms, bars: charts.feed.history(symbol, tf, before_ms)?, why: "" }) } catch {
+                    charts.feed.FeedError { why } => { let _ = out.try_send(.Other { tag, symbol: symbol.clone(), before_ms, bars: [], why }) }
+                }
+            }
+            .Stocks(text) => {
+                try { let _ = out.try_send(.Stocks { text: text.clone(), list: charts.feed.find_stocks(text)?, why: "" }) } catch {
+                    charts.feed.FeedError { why } => { let _ = out.try_send(.Stocks { text: text.clone(), list: [], why }) }
+                }
             }
             .Book(symbol) => {
                 try { let _ = out.try_send(.Book { symbol: symbol.clone(), text: charts.feed.depth(symbol)?, why: "" }) } catch {
@@ -172,6 +190,8 @@ pub fn work(asks: std.sync.Channel<Ask>, gets: std.sync.Channel<Get>, out: std.s
                 else { let _ = gets.try_send(.Warm { symbol, tf }) }
             }
             .Save { symbol, tf, bars } => {
+                // Yahoo changes all of a stock's old prices when it is split, so saved ones would go wrong.
+                if charts.feed.is_stock(symbol) { continue }
                 try { charts.store.save(symbol, tf, bars)? } catch { e => trouble(out, e) }
             }
             .Set { name, value } => {

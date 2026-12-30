@@ -1,10 +1,10 @@
-/// Remembers where Binance's downloads come from. Windows can take half a second to look an address
+/// Remembers where Binance's downloads come from, and Yahoo's. Windows can take half a second to look an address
 /// up, and the HTTP client asks before every download, even on a connection that is already open.
 namespace charts.feed
 
 /// Only these are remembered. Each has several addresses, which stay good for far longer than this.
 /// The live streams are looked up every time, so a reconnect always goes to where Binance is now.
-const REMEMBERED: [str; 2] = ["api.binance.com", "fapi.binance.com"]
+const REMEMBERED: [str; 3] = ["api.binance.com", "fapi.binance.com", "query1.finance.yahoo.com"]
 const REMEMBER_NS: u64 = 600_000_000_000
 
 /// How long an unused connection for downloads is kept. The HTTP client connects again by itself when

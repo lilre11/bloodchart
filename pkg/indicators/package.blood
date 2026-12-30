@@ -1,4 +1,4 @@
-/// SMA, EMA, Bollinger Bands, VWAP, RSI, MACD and ATR. Pure.
+/// SMA, EMA, Bollinger Bands, VWAP, RSI, MACD, ATR, Supertrend, Stochastic and Ichimoku. Pure.
 Package {
     name: "charts.indicators"
     caps: []

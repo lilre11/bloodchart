@@ -844,7 +844,7 @@ test "a setting that can't be read is never written over" {
     let s = shown(0, 300)
     let names: Vec<str> = []
     for x in s.saves() { names.push(x.0.clone()) }
-    assert names == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "tools", "shelf"]
+    assert names == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "shelf"]
     s.cannot_read("layouts")
     s.cannot_read("paper")
     assert s.trouble == "Can't read saved layouts, paper: not saving changes to them"
@@ -854,7 +854,7 @@ test "a setting that can't be read is never written over" {
     assert s.resave && s.layouts.len() == 1
     let left: Vec<str> = []
     for x in s.saves() { left.push(x.0.clone()) }
-    assert left == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "lua", "log", "tools", "shelf"]
+    assert left == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "lua", "log", "percent", "compare", "tools", "shelf"]
 }
 
 fn press(mut s: State, right: bool, act: Act) { let _ = s.on(.On { right, act }) }
@@ -998,8 +998,24 @@ test "a replay hides the second chart, and a narrow window shows only the active
     assert !s.split() && s.beside.len() == 1 && s.chart.w == 600.0 - TOOLS
 }
 
+test "the open pair's other timeframes load ahead first, one at a time" {
+    let s = shown(0, 300)
+    s.watched = ["BTCUSDT", "ETHUSDT"]
+    s.chart.note = "Live"
+    let got: Vec<charts.core.Timeframe> = []
+    for _ in 1..charts.core.TIMEFRAMES.len {
+        let next = s.next_warm() ?? fail std.Malformed { at: 0 }
+        assert next.0 == "BTCUSDT" && s.next_warm() is .None
+        got.push(next.1)
+        s.warming = false
+    }
+    assert !got.contains(.H1) && got.contains(.M1) && got.contains(.Mo1)
+    assert s.next_warm() == .Some(("ETHUSDT", charts.core.Timeframe.H1))
+}
+
 test "the watchlist's charts load ahead one at a time, after the open one is live" {
     let s = shown(0, 300)
+    for tf in charts.core.TIMEFRAMES { s.warmed.push(("BTCUSDT", tf)) }
     s.watched = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
     s.chart.note = "Connecting"
     assert s.next_warm() is .None
@@ -1098,4 +1114,127 @@ test "the volume profile is an indicator like the others, but only once" {
     assert profile_legend(s.chart, charts.chart.on_screen(s.chart.bars, s.chart.cam, s.chart.plot_w(), s.chart.plot_h())).starts_with("Volume profile   most at ")
     let _ = s.on(.DropIndicator(0))
     assert s.chart.profiled() is .None && s.chart.specs().len() == 1
+}
+
+test "stocks are only searched, watched and shown while they are on" {
+    let s = State { chart: Chart { symbol: "BTCUSDT", tf: .D1 }, find: .Some("thy"), now_ms: 10_000, watched: ["ETHUSDT", "THYAO.IS"] }
+    assert s.stocks_wanted() is .None && s.stocks_idle() && s.watch_list().symbols == ["ETHUSDT"]
+    // Off, a stock in the watchlist doesn't open.
+    let _ = s.on(.OpenWatched(1))
+    assert s.chart.want is .None && s.said.starts_with("Stocks are off")
+    let _ = s.on(.ToggleStocks)
+    assert !s.stocks_idle() && s.watch_list().symbols == ["ETHUSDT", "THYAO.IS"]
+    let _ = s.on(.Find("thya"))
+    assert s.stocks_wanted() is .None
+    s.now_ms += TYPING_MS
+    assert s.stocks_wanted() == .Some("thya") && s.stocks_wanted() is .None
+    s.stocks_found("thy", [charts.feed.Stock { name: "OLD.US", title: "" }], "")
+    assert s.found().is_empty()
+    s.stocks_found("thya", [charts.feed.Stock { name: "THYAO.IS", title: "TURK HAVA YOLLARI" }], "")
+    let _ = s.on(.Choose(0))
+    assert s.chart.want == .Some(("THYAO.IS", charts.core.Timeframe.D1))
+    let _ = s.wanted()
+    assert s.chart.symbol == "THYAO.IS"
+    // Off again, a pair takes its place.
+    let _ = s.on(.ToggleStocks)
+    assert s.chart.want == .Some(("BTCUSDT", charts.core.Timeframe.D1))
+}
+
+test "all there is of a stock comes at once, so it never asks for older candles" {
+    let s = State { chart: Chart { symbol: "THYAO.IS", w: 1000.0, h: 600.0 } }
+    let bars: Vec<charts.core.Bar> = []
+    for i in 0..50i64 { bars.push(charts.core.Bar { open_ms: i * 3_600_000, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 1.0 }) }
+    s.take(bars)
+    assert s.older_wanted().is_empty()
+    s.live(bars[49])
+    assert s.chart.note.starts_with("Yahoo")
+}
+
+/// Hourly candles that close at `price`, the last one still open.
+fn flat(from: i64, to: i64, price: f64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    for i in from..to { out.push(charts.core.Bar { open_ms: i * 3_600_000, open: price, high: price, low: price, close: price, volume: 1.0, closed: i + 1 < to }) }
+    out
+}
+
+test "a pair to compare with is found, loaded as far as shows, and kept up to date" {
+    let s = blank()
+    s.chart.tag = 7
+    s.now_ms = 100_000
+    s.symbols = [charts.feed.Symbol { name: "ETHUSDT", turnover: 1.0 }]
+    s.chart.join(flat(0, 300, 100.0), 0)
+    let _ = s.on(.OpenCompare)
+    let _ = s.on(.Choose(0))
+    assert s.chart.want is .None && s.find is .None && s.chart.other_names() == ["ETHUSDT"]
+    assert s.watch_list().symbols == ["ETHUSDT"]
+    let asked = s.others_wanted()
+    assert asked.len() == 1 && asked[0].0 == 7 && asked[0].1 == "ETHUSDT" && asked[0].3 is .None
+    assert s.others_wanted().is_empty()
+    s.other_came(7, "ETHUSDT", .None, flat(250, 300, 10.0), "")
+    // The left edge is before its first candle.
+    let more = s.others_wanted()
+    assert more.len() == 1 && more[0].3 == .Some(250 * 3_600_000)
+    s.other_came(7, "ETHUSDT", more[0].3, flat(100, 250, 20.0), "")
+    assert s.chart.others[0].bars.len() == 200 && s.others_wanted().is_empty()
+    let .Some(b) = s.chart.compared(0) else { assert false; return }
+    assert b.value(299) == 50.0 && s.chart.base(false) == .Some(100.0)
+    s.quote(charts.feed.Quote { symbol: "ETHUSDT", last: 40.0, before: 1.0 })
+    let .Some(live) = s.chart.compared(0) else { assert false; return }
+    assert live.value(299) == 200.0
+    // The chart makes room for it.
+    let .Some(sc) = s.scale() else { assert false; return }
+    assert sc.top > 200.0 && sc.bottom < 50.0
+    // The next candle asks for its newest ones, and an answer for an earlier chart is ignored.
+    s.live(flat(300, 301, 100.0)[0])
+    assert s.others_wanted()[0].3 is .None
+    s.other_came(6, "ETHUSDT", .None, [], "late")
+    assert s.chart.others[0].why.is_empty()
+    // A failure is told, and tried again half a minute later.
+    s.other_came(7, "ETHUSDT", .None, [], "no connection")
+    assert s.others_wanted().is_empty()
+    s.now_ms += 30_000
+    assert s.others_wanted().len() == 1
+    let _ = s.on(.DropOther(0))
+    assert s.chart.others.is_empty() && s.chart.base(false) is .None
+}
+
+test "compared pairs stay for another pair and timeframe, without their old candles" {
+    let s = State { chart: Chart { symbol: "BTCUSDT", w: 778.0, h: 600.0 } }
+    s.chart.compare_with(["ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"])
+    assert s.chart.others.len() == MOST_OTHERS
+    s.chart.others[0].bars = flat(0, 5, 1.0)
+    s.open("ETHUSDT", .D1)
+    assert s.chart.others.len() == MOST_OTHERS && s.chart.others[0].bars.is_empty()
+    // The chart's own pair isn't another one.
+    assert !s.chart.other(0) && s.chart.other(1)
+    s.put_beside(Beside { on: true, symbol: "BTCUSDT", tf: "1h", compare: ["ETHUSDT"] })
+    let .Some(b) = s.remembered() else { assert false; return }
+    assert b.compare == ["ETHUSDT"]
+}
+
+test "a replay's comparison can't see ahead" {
+    let s = replaying(flat(0, 100, 100.0), 49)
+    s.chart.symbol = "BTCUSDT"
+    s.chart.file = false
+    s.chart.w = 778.0
+    s.chart.compare_with(["ETHUSDT"])
+    s.chart.others[0].bars = flat(0, 100, 10.0)
+    for i in 50..100u64 { s.chart.others[0].bars[i].close = 1000.0 }
+    let .Some(b) = s.chart.compared(0) else { assert false; return }
+    for v in b.at { assert v == 100.0 }
+    assert s.others_wanted().is_empty()
+}
+
+test "the time a candle has left shows for live pairs only" {
+    let s = State { chart: Chart { symbol: "BTCUSDT", w: 778.0, h: 600.0 }, now_ms: 299 * 3_600_000 + 60_000 }
+    s.chart.join(flat(200, 300, 100.0), 0)
+    assert s.chart.left(s.now_ms) == "59:00"
+    assert s.clock() && !s.clock()
+    s.now_ms += 1000
+    assert s.clock()
+    s.chart.symbol = "THYAO.IS"
+    assert s.chart.left(s.now_ms).is_empty()
+    s.chart.symbol = "BTCUSDT"
+    s.chart.file = true
+    assert s.chart.left(s.now_ms).is_empty()
 }

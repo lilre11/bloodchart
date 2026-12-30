@@ -1,4 +1,4 @@
-/// Public Binance market data: symbols, history and live candles. No keys, no orders.
+/// Public market data: symbols, history and live candles from Binance, and stocks from Yahoo. No keys, no orders.
 Package {
     name: "charts.feed"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]

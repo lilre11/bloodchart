@@ -62,7 +62,7 @@ One workspace. Everything that can be pure is pure, so it can be tested without 
 | Package | Job | Host access |
 |---|---|---|
 | `core` | Bars, symbols, timeframes, column storage, resampling | none |
-| `indicators` | SMA, EMA, RSI, MACD, Bollinger Bands, ATR, VWAP | none |
+| `indicators` | SMA, EMA, RSI, MACD, Bollinger Bands, ATR, VWAP, Supertrend, Stochastic, Ichimoku | none |
 | `chart` | Zoom and pan, price and time axes, crosshair, hit testing, geometry | none |
 | `alerts` | Price-crossing rules | none |
 | `paper` | Simulated orders, positions, profit and loss | none |
@@ -537,6 +537,107 @@ This version against 0.2.0, on the same PC. Frames were timed in a hidden window
 | Size of `charts.exe` | 11.4 MB | 11.9 MB |
 
 The slowest single frame was 65 ms. Each version had a few slow ones, in different runs. Not measured: two charts of 200,000 candles, and a visible window.
+
+## Pictures, timeframes ahead and size (30 December 2026)
+
+**Picture** draws the charts again in a window that never shows, twice as sharp and without buttons, crosshair and handles, and saves that in `Pictures\Blood Charts`.
+
+**Timeframes:** Binance needs 0.35 to 0.5 s for any timeframe once connected, and fewer candles aren't faster. A timeframe was slow when it wasn't saved yet. The open pair's other ten are now loaded ahead, before the watchlist, which adds about 1 MB to the saved data for each pair that stays open for some seconds.
+
+**Size:** of 9.9 MB of code, 5.0 MB is the database (`bsqlite`), 0.8 MB is Blood Charts, 0.7 MB the window (`ui`) and 0.7 MB TLS and cryptography. Releases are now built with `--opt s`. Frames were timed like in the speed check for 1.0, but with bigger moves, on 200,000 candles with 8 indicators, three runs each.
+
+| Build | Size | Median frame | 99% under | Processor time, average |
+|---|---|---|---|---|
+| As before | 11.9 MB | 5.6 ms | 11.3 ms | 5.4 s |
+| `--opt s` | 9.7 MB | 5.6 ms | 11.3 ms | 5.2 s |
+| `--opt z` | 8.5 MB | 5.6 ms | 11.3 ms | 5.9 s |
+| `--lto full` | 12.6 MB | | | |
+
+| Check | Result |
+|---|---|
+| 5m chart 0.3 s after its key, 12 s after a first start | 1.0.0 still loads, now it shows |
+| Saving a picture, 200,000 candles and 8 indicators | 34 to 57 ms |
+
+**Free price data**, tried from this PC. All of these offer TLS 1.3, which Blood needs.
+
+| Source | Key | What it gives |
+|---|---|---|
+| Yahoo Finance | No | US stocks and Borsa Istanbul with years of days, a month of 5-minute candles. Unofficial: no published terms for this use, and it turns some programs away (429). |
+| Alpaca | Yes, free | US stocks since 2016, live from the IEX exchange only, 30 symbols |
+| Hyperliquid | No | 153 contracts on stocks, indices, metals and currencies, the newest 5,000 candles |
+| Kraken | No | Crypto, the newest 720 candles |
+| Coinbase | No | Crypto |
+| Twelve Data | Yes, free | US stocks, currencies and crypto, 800 requests a day, for personal use |
+
+## Supertrend, Stochastic and Ichimoku (30 December 2026)
+
+The first part of 1.1. The rest is in the next section.
+
+- **Supertrend** (10 3) uses Wilder's average range and starts above the price. It is green below the price and red above it.
+- **Stochastic** (14 1 3) has a pane from 0 to 100. It is 50 while the price doesn't move at all, like RSI.
+- **Ichimoku** (9 26 52) draws its cloud 25 candles later and the close 25 earlier, counting the candle itself, as other apps do. The shift follows the second number. The cloud goes on past the last candle: drag the chart left to see it.
+- **The cloud** may use 1,000 triangles a frame, shared by all clouds in the window. Zoomed far out, a shaded part covers several candles.
+
+| Check | Result |
+|---|---|
+| Against TickerGlass, 7 made-up sets of candles, 9 decimals | Supertrend and Ichimoku: every value the same. Stochastic: the same except while the price is perfectly flat, where TickerGlass has a gap. |
+| Against pandas | 16 settings, 30 lines, 7,326 real candles in five sets: all match to 3 parts in a trillion. |
+| The real window, hidden, on live BTCUSDT | Added through the menu, drawn, and back after a restart. |
+| Tests | 253 of 253 pass. |
+
+Only TickerGlass's results were compared. None of its code is in here, as it has another license.
+
+## Stocks, comparing, percent and the countdown (30 December 2026)
+
+The rest of 1.1. It isn't published yet.
+
+- **Istanbul and US stocks** come from Yahoo's chart address, which has no published terms for this use. So they are off until turned on in the search, and the chart says "Yahoo, up to 15 minutes late". Names end in `.IS` or `.US`, so they can't be mistaken for Binance's pairs.
+- **Asking:** a chart asks every 15 s, and the watchlist every 30 s for 20 stocks at once. Both wait longer while nothing changes or Yahoo refuses.
+- **Not saved:** Yahoo changes old prices after a split, so saved candles would stop fitting. There are no new tables; the settings are two new rows, `percent` and `compare`, and a switch in `tools`.
+- **3 minutes, 2 and 4 hours** are put together from smaller candles, counted from the day's first one. Weeks start on Monday.
+- **Comparing** takes the close of the other pair's last candle up to each of the chart's candles. Lines start at the first candle on screen, or at their own first candle if that is later. A replay shows no candle of theirs that is ahead of it.
+- **The countdown** isn't shown for stocks, files, replays and pictures. Stock exchanges close, and their prices are late.
+- **Time labels:** a stock's hourly chart said "12:30" again and again. When a trading day is too narrow for two labels, only days get them.
+
+| Check | Result |
+|---|---|
+| Stock candles against a separate calculation in Python, from saved answers for THYAO, AAPL and IBM | 66,350 candles in 20 sets, every timeframe: none missing, none different |
+| The real window, hidden, on live prices | Search, 1m, 5m, 1h, 1d and 1w of THYAO.IS, its watchlist price, an alert on it, three compared lines, percent, log, split view, a restart, and turning stocks off: all worked |
+| Frames, 200,000 candles, moving and zooming for 3,000 frames, three runs each | 1.0.0 and now: median 5.6 ms, 99% under 6.1 to 6.3 ms, with 8 indicators and without. The slowest single frame was 16 ms. The same with the three new indicators among the 8, and with three compared lines. |
+| Processor time for those, average | 8 indicators: 5.1 s in 1.0.0, 5.0 s now, 6.0 s with the three new ones among them. None: 3.2 s and 3.3 s, 3.9 s with three compared lines. |
+| 70 s with live prices and nothing else, processor time | 0.9 s in 1.0.0, 1.1 s now. The countdown redraws the window every second. |
+| Size of `charts.exe` | 9.7 MB |
+| Tests | 271 of 271 pass |
+
+Not tested: a full trading day, a stock on the day of its split, and what Yahoo does after many hours of asking.
+
+## Phone version (30 December 2026)
+
+A web page that only shows charts, without an account or sync. GitHub Pages shows it at <https://emreyilmazdev.com/bloodchart/>.
+
+- **One chart code.** `phone/` is a package that lays out a chart with `pkg/chart` and `pkg/indicators`, and returns rectangles, lines and words. It is built for WebAssembly, and the page paints what it returns. The page has no chart maths of its own, apart from moving and zooming.
+- **Crossing over:** the page puts candles and settings into the module's memory as numbers, and reads back records of 11 numbers and a piece of text. The candles stay there, so a new price only writes one.
+- **Prices** come straight from Binance, which lets web pages read them. Yahoo doesn't, so Istanbul and US stocks would need a server.
+- **Quick to open:** a service worker keeps the page's files, and the browser keeps the last 300 candles. `phone/build.sh` stamps the files with a version, so a change is fetched in the background and shows on the next start. Prices are never kept by the service worker.
+- **Publishing:** `phone/publish.sh` builds the page on the PC and pushes only the built files to the `gh-pages` branch, because GitHub's own machines have no Blood. Blood's license notices go with it.
+- **At most** 4 indicators, 40 watched pairs and about 10,000 candles.
+- **While hidden** the page closes its connection. When it is back, it loads the candles it missed.
+- **Its content policy** only allows its own files, and connections to Binance's four addresses.
+
+| Check, in Chromium at phone size on the PC | Result |
+|---|---|
+| Candles against a second download, 9 pairs and timeframes, spot and contracts | None missing, none different, no gaps |
+| SMA, EMA, Bollinger, RSI, MACD and two Ichimoku lines against a separate calculation | The same to the 2 decimals shown |
+| 3 candles removed, a dropped connection, and refused downloads | All recovered, with no candle missing |
+| 8,000 candles loaded by moving back | No gaps, and the candles in view stay in place |
+| Time to work out and paint a picture, 8,000 candles | Median 0.4 ms without indicators and 7.5 ms with the four slowest, on the PC. A phone is slower. |
+| Opening with the web server off | Page ready in about 20 ms, with the last chart |
+| Sizes | 320, 375 and 768 points wide, and a phone on its side |
+| Download | About 90 KB zipped |
+| Tests | 275 of 275 pass |
+| The page online, in Chrome without a window | Prices move, and it opens again without a connection |
+
+Not tested: a real phone, Safari, adding it to a home screen, and hours of use. It has no icon yet, and Android only offers to install a page that has one.
 
 ## Setup
 

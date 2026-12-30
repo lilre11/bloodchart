@@ -44,8 +44,10 @@ fn get(url: str) -> str needs { http.Client } fails { FeedError } {
     }
 }
 
-/// The newest candles, or those that open before `before_ms`. Empty when there are none.
+/// The newest candles, or those that open before `before_ms`. Empty when there are none. All there is
+/// of a stock comes at once.
 pub fn history(symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>) -> Vec<charts.core.Bar> needs { http.Client } fails { FeedError } {
+    if is_stock(symbol) { return if before_ms is .None { stock_candles(symbol, tf, true)? } else { [] } }
     page(symbol, tf, before_ms, PAGE)?
 }
 
@@ -139,9 +141,13 @@ fn ask(mut conn: http.WsConn, what: str, streams: Vec<str>) needs { std.sys.Net,
 
 /// Follows `t`, and then every newer target its connection can carry, so changing charts doesn't wait
 /// for a new one. Returns when the newest target, left in `t`, needs another connection, because
-/// futures have their own, or none. Otherwise it only ends by failing.
+/// futures have their own, or none, as for a stock. Otherwise it only ends by failing.
 fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
+    if is_stock(t.symbol) {
+        stock_session(mut t, targets, out)?
+        return
+    }
     // Opening a stream takes longer than loading candles, so those are shown first.
     let last = catch_up(t, out)?
     t.have_ms = .Some(last.open_ms)
@@ -156,7 +162,7 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
     let opened = true
     loop {
         if newer(mut t, targets) is .Some(before) {
-            if t.symbol.is_empty() || is_contract(t.symbol) != contracts { return }
+            if t.symbol.is_empty() || is_stock(t.symbol) || is_contract(t.symbol) != contracts { return }
             if !left.contains(before) { left.push(before) }
             let now = stream(t)
             left.retain(|x| x != now)

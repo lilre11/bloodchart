@@ -1,0 +1,103 @@
+/// What the page calls. Numbers and text cross over in plain memory, so a picture is a list of
+/// records of `RECORD` numbers: what it is, six numbers about it, and its colour.
+namespace charts.phone
+
+const RECORD: u64 = 11
+/// Numbers a candle, an indicator and a clock change take on the way in.
+const BAR: u64 = 6
+const SPEC: u64 = 5
+
+/// Records and text on their way out, as far as there is room.
+struct Pen { records: u64 = 0, bytes: u64 = 0 }
+
+fn Pen.put(mut p: Pen, mut out: [f64], what: f64, about: [f64; 6], ink: ui.Color) {
+    let at = p.records * RECORD
+    if at + RECORD > out.len { return }
+    out[at] = what
+    for i in 0..6u64 { out[at + 1 + i] = about[i] }
+    out[at + 7] = ink.r.to_f64()
+    out[at + 8] = ink.g.to_f64()
+    out[at + 9] = ink.b.to_f64()
+    out[at + 10] = ink.a.to_f64()
+    p.records += 1
+}
+
+fn Pen.rect(mut p: Pen, mut out: [f64], what: f64, r: ui.PaintRect) {
+    p.put(mut out, what, [r.at.x.to_f64(), r.at.y.to_f64(), r.at.w.to_f64(), r.at.h.to_f64(), 0.0, 0.0], r.fill)
+}
+
+/// Adds text, and returns how many bytes it took, or 0 without room.
+fn Pen.write(mut p: Pen, mut text: [u8], what: str) -> u64 {
+    let from = std.bytes.of_str(what)
+    if p.bytes + from.len() > text.len { return 0 }
+    for i in 0..from.len() { text[p.bytes + i] = from[i] }
+    p.bytes += from.len()
+    from.len()
+}
+
+fn kind_at(i: f64) -> charts.indicators.Kind { charts.indicators.KINDS[std.num.clamp<f64>(i, 0.0, (charts.indicators.KINDS.len - 1).to_f64()).to_u64()] }
+
+/// Lays out a chart, and returns how many records are in `out`. The first one is the view:
+/// the bar at its right edge, a bar's width, and the plot's size.
+///
+/// `bars`: open time, open, high, low, close and volume of each. `specs`: kind, three lengths and
+/// width of each. `zone`: time and offset of each clock change. `view`: right edge, bar width, look,
+/// width, height, candle length, log, percent, time, and whether there is a crosshair, with its place.
+@export("chart_frame")
+pub fn chart_frame(bars: [f64], specs: [f64], zone: [f64], view: [f64], mut out: [f64], mut text: [u8]) -> u32 {
+    if view.len < 12 { return 0 }
+    let all: Vec<charts.core.Bar> = Vec.with_capacity<charts.core.Bar>(bars.len / BAR)
+    for i in 0..bars.len / BAR {
+        let at = i * BAR
+        all.push(charts.core.Bar { open_ms: bars[at].to_i64(), open: bars[at + 1], high: bars[at + 2], low: bars[at + 3], close: bars[at + 4], volume: bars[at + 5] })
+    }
+    let wanted: Vec<charts.indicators.Spec> = []
+    for i in 0..specs.len / SPEC {
+        let at = i * SPEC
+        wanted.push(charts.indicators.Spec { kind: kind_at(specs[at]), a: specs[at + 1].to_u64(), b: specs[at + 2].to_u64(), c: specs[at + 3].to_u64(), width: specs[at + 4] })
+    }
+    let shifts: Vec<charts.chart.Shift> = []
+    for i in 0..zone.len / 2 { shifts.push(charts.chart.Shift { from_ms: zone[i * 2].to_i64(), offset_ms: zone[i * 2 + 1].to_i64() }) }
+    let look: charts.chart.Look = if view[2] == 1.0 { .HeikinAshi } else if view[2] == 2.0 { .Line } else { .Candles }
+    let p = picture(all, wanted, shifts, View {
+        cam: charts.chart.Camera { right: view[0], per_bar: std.num.clamp<f64>(view[1], 0.05, 80.0), look }
+        w: view[3], h: view[4], step_ms: view[5].to_i64(), log: view[6] != 0.0, percent: view[7] != 0.0, now_ms: view[8].to_i64()
+        cross: if view[9] != 0.0 { .Some((view[10], view[11])) } else { .None }
+    })
+    let pen = Pen {}
+    pen.put(mut out, 0.0, [p.cam.right, p.cam.per_bar, p.w, p.h, 0.0, 0.0], WHITE)
+    for t in p.tris { pen.put(mut out, 1.0, [t.0.0, t.0.1, t.1.0, t.1.1, t.2.0, t.2.1], t.3) }
+    for r in p.rects { pen.rect(mut out, 2.0, r) }
+    for k in p.strokes { pen.put(mut out, 3.0, [k.x0, k.y0, k.x1, k.y1, k.top, k.bottom], k.ink) }
+    for r in p.marks { pen.rect(mut out, 4.0, r) }
+    for x in p.words {
+        let from = pen.bytes
+        let n = pen.write(mut text, x.text)
+        if n > 0 { pen.put(mut out, 5.0, [x.x, x.y, if x.mid { 1.0 } else { 0.0 }, x.room, from.to_f64(), n.to_f64()], x.ink) }
+    }
+    pen.records.to_u32()
+}
+
+/// Writes every indicator there is, a line each: its name, a tab, and its usual settings. Returns
+/// how many bytes that took.
+@export("chart_indicators")
+pub fn chart_indicators(mut text: [u8]) -> u32 {
+    let pen = Pen {}
+    for k in charts.indicators.KINDS { let _ = pen.write(mut text, "${k.name()}\t${charts.indicators.usual(k).text()}\n") }
+    pen.bytes.to_u32()
+}
+
+/// Reads settings as people write them into the five numbers `chart_frame` takes, and returns
+/// whether they make sense.
+@export("chart_settings")
+pub fn chart_settings(kind: u32, typed: [u8], mut out: [f64]) -> u32 {
+    if out.len < SPEC || kind.to_u64() >= charts.indicators.KINDS.len { return 0 }
+    let text = try { std.text.from_utf8_slice(typed)? } catch { _ => return 0 }
+    let .Some(s) = charts.indicators.parse(charts.indicators.KINDS[kind.to_u64()], text) else { return 0 }
+    out[0] = kind.to_f64()
+    out[1] = s.a.to_f64()
+    out[2] = s.b.to_f64()
+    out[3] = s.c.to_f64()
+    out[4] = s.width
+    1
+}

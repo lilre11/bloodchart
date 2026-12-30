@@ -30,6 +30,24 @@ pub struct Found { pub file: str, pub source: Vec<u8> = [], pub why: str = "" }
 /// Every Lua file there is, in order of name, and how many more there are than `MOST_SCRIPTS`.
 pub struct Scan { pub files: Vec<Found> = [], pub skipped: u64 = 0 }
 
+/// Most pairs to compare one chart with.
+pub const MOST_OTHERS: u64 = 3
+
+/// Another pair drawn over a chart, on the chart's own timeframe.
+pub struct Other {
+    pub symbol: str
+    pub bars: Vec<charts.core.Bar> = []
+    /// Its candles were asked for and haven't come.
+    pub asked: bool = false
+    /// The chart's newest candle when its newest candles were asked for last.
+    pub upto_ms: i64 = 0
+    /// There are no older ones.
+    pub whole: bool = false
+    /// Why they didn't come, and when to ask again.
+    pub why: str = ""
+    pub again_ms: i64 = 0
+}
+
 pub struct Chart {
     /// The pair, or the name of an opened file.
     pub symbol: str
@@ -61,6 +79,8 @@ pub struct Chart {
     pub bare: bool = false
     /// What the user asked to see here, for the main loop to open.
     pub want: Option<(str, charts.core.Timeframe)> = .None
+    /// The pairs it is compared with.
+    pub others: Vec<Other> = []
     /// The indicators in use, worked out for `bars`.
     pub series: Vec<charts.indicators.Series> = []
     /// Their settings as typed, which may not make sense yet.
@@ -73,6 +93,12 @@ pub struct Chart {
     pub lua_count: u64 = 0
     pub lua_last_ms: i64 = 0
 }
+
+/// What a chart says while its prices are kept up to date.
+fn on_air(symbol: str) -> str { if charts.feed.is_stock(symbol) { "Yahoo, up to 15 minutes late" } else { "Live" } }
+
+/// Its pair and timeframe, or the name of its file.
+pub fn Chart.title(c: Chart) -> str { if c.file { c.symbol.clone() } else { "${c.symbol} ${c.tf.code()}" } }
 
 /// Width of the part with the candles.
 pub fn Chart.plot_w(c: Chart) -> f64 { std.num.max<f64>(c.w - AXIS_W.to_f64(), 1.0) }
@@ -105,7 +131,103 @@ pub fn Chart.plot_h(c: Chart) -> f64 { std.num.max<f64>(c.area_h() - c.pane_h() 
 
 pub fn Chart.scale(c: Chart, log: bool) -> Option<charts.chart.Scale> {
     if c.prices is .Some((top, bottom)) && !c.bars.is_empty() { return .Some(charts.chart.Scale { top, bottom, h: c.plot_h(), log: log && bottom > 0.0 }) }
-    charts.chart.fit(c.bars, c.cam, c.plot_w(), c.plot_h(), log)
+    c.fitted(log)
+}
+
+/// The scale that fits the candles that show, and what they are compared with.
+fn Chart.fitted(c: Chart, log: bool) -> Option<charts.chart.Scale> {
+    let sc = charts.chart.fit(c.bars, c.cam, c.plot_w(), c.plot_h(), log)?
+    for i in 0..c.others.len() { if c.compared(i) is .Some(b) { sc = sc.holding(b, c.cam, c.plot_w(), c.bars.len()) } }
+    .Some(sc)
+}
+
+/// Whether pair `i` is really another one. A file has none.
+pub fn Chart.other(c: Chart, i: u64) -> bool { !c.file && c.others[i].symbol != c.symbol }
+
+/// Pair `i` as it shows beside the candles, once it is loaded.
+pub fn Chart.compared(c: Chart, i: u64) -> Option<charts.chart.Beside> {
+    if !c.other(i) { return .None }
+    charts.chart.beside(c.bars, c.others[i].bars, c.cam, c.plot_w())
+}
+
+/// The price that percentages are counted from, if they show instead of prices: the close of the first
+/// candle that shows. Compared pairs only make sense with them.
+pub fn Chart.base(c: Chart, percent: bool) -> Option<f64> {
+    let on = percent
+    for i in 0..c.others.len() { if c.other(i) { on = true } }
+    let (lo, hi) = c.cam.span(c.plot_w(), c.bars.len())
+    if on && lo < hi && c.bars[lo].close > 0.0 { .Some(c.bars[lo].close) } else { .None }
+}
+
+/// Compares the chart with these pairs, keeping what is loaded.
+pub fn Chart.compare_with(mut c: Chart, names: [str]) {
+    let all: Vec<Other> = []
+    for name in names {
+        if all.len() == MOST_OTHERS || !charts.feed.usable(name) { continue }
+        let new = Other { symbol: name.clone() }
+        for x in c.others { if x.symbol == name { new = Other { symbol: name.clone(), bars: x.bars.clone(), asked: x.asked, upto_ms: x.upto_ms, whole: x.whole, why: x.why.clone(), again_ms: x.again_ms } } }
+        all.push(move new)
+    }
+    c.others = move all
+}
+
+pub fn Chart.other_names(c: Chart) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in c.others { out.push(x.symbol.clone()) }
+    out
+}
+
+/// What to load of the compared pairs: a name, and what the candles must come before, or `.None` for
+/// the newest ones. Those are asked for again with every new candle of the chart.
+fn Chart.others_wanted(mut c: Chart, now_ms: i64) -> Vec<(str, Option<i64>)> {
+    let out: Vec<(str, Option<i64>)> = []
+    let (lo, hi) = c.cam.span(c.plot_w(), c.bars.len())
+    if lo >= hi { return out }
+    let newest = c.bars[c.bars.len() - 1].open_ms
+    for i in 0..c.others.len() {
+        if !c.other(i) || c.others[i].asked || now_ms < c.others[i].again_ms { continue }
+        let before: Option<i64> = .None
+        if c.others[i].upto_ms == newest {
+            if c.others[i].whole || c.others[i].bars.is_empty() || c.others[i].bars[0].open_ms <= c.bars[lo].open_ms { continue }
+            before = .Some(c.others[i].bars[0].open_ms)
+        } else { c.others[i].upto_ms = newest }
+        c.others[i].asked = true
+        out.push((c.others[i].symbol.clone(), before))
+    }
+    out
+}
+
+/// Takes in candles of a compared pair, or why they didn't come.
+fn Chart.other_came(mut c: Chart, symbol: str, before: Option<i64>, bars: [charts.core.Bar], why: str, now_ms: i64) {
+    for i in 0..c.others.len() {
+        if c.others[i].symbol != symbol { continue }
+        c.others[i].asked = false
+        c.others[i].why = why.clone()
+        if !why.is_empty() {
+            c.others[i].again_ms = now_ms + 30_000
+            if before is .None { c.others[i].upto_ms = 0 }
+            return
+        }
+        if before is .Some(_) {
+            if bars.len == 0 { c.others[i].whole = true }
+            c.others[i].bars = charts.core.union(bars, c.others[i].bars)
+            return
+        }
+        let n = c.others[i].bars.len()
+        if n > 0 && bars.len > 0 && bars[0].open_ms <= c.others[i].bars[n - 1].open_ms { c.others[i].bars = charts.core.union(c.others[i].bars, bars) }
+        else {
+            c.others[i].bars = bars.to_vec()
+            c.others[i].whole = charts.feed.is_stock(symbol)
+        }
+    }
+}
+
+/// How long the newest candle has left. Empty for a file, and for a stock, whose candles come late and
+/// end with the exchange's day.
+pub fn Chart.left(c: Chart, now_ms: i64) -> str {
+    let n = c.bars.len()
+    if c.file || n == 0 || c.bars[n - 1].closed || charts.feed.is_stock(c.symbol) { return "" }
+    charts.chart.show_left(c.bars[n - 1].open_ms, c.step_ms, now_ms)
 }
 
 /// How the chart is being looked at, for its drawings.
@@ -132,6 +254,9 @@ fn Chart.open(mut c: Chart, symbol: str, tf: charts.core.Timeframe, tag: u64) {
     c.views = []
     c.prices = .None
     c.tag = tag
+    let names = c.other_names()
+    c.others = []
+    c.compare_with(names)
     c.rework()
 }
 
@@ -302,7 +427,8 @@ fn Chart.set_zone(mut c: Chart, known_ms: i64) {
 
 /// Whether to load older candles: the left edge is close to the first one.
 pub fn Chart.needs_older(c: Chart) -> bool {
-    !c.file && c.older == .Ready && c.bars.len() > 0 && c.cam.at(0.0, c.plot_w()) < 100.0
+    // All there is of a stock comes at once.
+    !c.file && !charts.feed.is_stock(c.symbol) && c.older == .Ready && c.bars.len() > 0 && c.cam.at(0.0, c.plot_w()) < 100.0
 }
 
 /// A price with no more decimals than the pair uses.
@@ -323,7 +449,7 @@ fn Chart.on_prices(c: Chart, x: f64, y: f64) -> bool { x >= c.plot_w() && y < c.
 fn Chart.squeeze(mut c: Chart, log: bool, factor: f64, y: f64) {
     let Some(sc) = c.scale(log) else { return }
     let by = factor
-    if charts.chart.fit(c.bars, c.cam, c.plot_w(), c.plot_h(), log) is .Some(own) {
+    if c.fitted(log) is .Some(own) {
         let now = if sc.log && own.log { (sc.top / sc.bottom).ln() / (own.top / own.bottom).ln() } else { (sc.top - sc.bottom) / (own.top - own.bottom) }
         by = std.num.clamp<f64>(now * factor, std.num.min<f64>(now, CLOSEST), std.num.max<f64>(now, FURTHEST)) / now
     }
