@@ -637,7 +637,7 @@ A web page that only shows charts, without an account or sync. GitHub Pages show
 | Tests | 275 of 275 pass |
 | The page online, in Chrome without a window | Prices move, and it opens again without a connection |
 
-Not tested: a real phone, Safari, adding it to a home screen, and hours of use. It has no icon yet, and Android only offers to install a page that has one.
+It also works on a real phone. Not tested one by one there: Safari, adding it to a home screen, and hours of use. It has no icon yet, and Android only offers to install a page that has one.
 
 ## Setup
 
