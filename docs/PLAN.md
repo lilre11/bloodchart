@@ -622,7 +622,7 @@ A web page that only shows charts, without an account or sync. GitHub Pages show
 - **Publishing:** `phone/publish.sh` builds the page on the PC and pushes only the built files to the `gh-pages` branch, because GitHub's own machines have no Blood. Blood's license notices go with it.
 - **At most** 4 indicators, 40 watched pairs and about 10,000 candles.
 - **While hidden** the page closes its connection. When it is back, it loads the candles it missed.
-- **Its content policy** only allows its own files, and connections to Binance's four addresses.
+- **Its content policy** only allows its own files and pictures, and connections to Binance's four addresses.
 
 | Check, in Chromium at phone size on the PC | Result |
 |---|---|
@@ -637,7 +637,7 @@ A web page that only shows charts, without an account or sync. GitHub Pages show
 | Tests | 275 of 275 pass |
 | The page online, in Chrome without a window | Prices move, and it opens again without a connection |
 
-It also works on a real phone. Not tested one by one there: Safari, adding it to a home screen, and hours of use. It has no icon yet, and Android only offers to install a page that has one.
+It also works on a real phone. Not tested one by one there: Safari, adding it to a home screen, and hours of use. The icon was made with Gemini: `docs/icon.png` is the original, and `phone/site/` has the smaller sizes. Chrome finds nothing that stops it from offering to install the page.
 
 ## Setup
 

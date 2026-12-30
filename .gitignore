@@ -4,6 +4,7 @@
 *.lib
 *.png
 !docs/*.png
+!phone/site/*.png
 *.db*
 /soak/
 /dist/
