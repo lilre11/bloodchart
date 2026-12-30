@@ -228,16 +228,16 @@ fn pt(p: (f64, f64)) -> ui.canvas.Pt { ui.canvas.Pt.new(p.0.to_f32(), p.1.to_f32
 fn low(s: State) -> bool { s.h < TOOLS_FROM }
 
 fn draw_tools(s: State, mut v: ui.View<Msg>) {
-    let bar = v.style(ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
     let box = ui.Box { w: .Fixed { pt: TOOLS.to_f32() }, h: .Fill, gap: 0.0, pad: ui.Insets.xy(3.0, 6.0), style: bar }
     if low(s) { v.scroll("tools", box) { mut v => draw_buttons(s, mut v) } }
     else { v.col("tools", box) { mut v => draw_buttons(s, mut v) } }
 }
 
 fn draw_buttons(s: State, mut v: ui.View<Msg>) {
-    let off = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let on = v.style(ui.Style { bg: .Some(DRAWN), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-    let line = v.style(ui.Style { bg: .Some(LINE) })
+    let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let on = s.themed(mut v, ui.Style { bg: .Some(DRAWN), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let line = s.themed(mut v, ui.Style { bg: .Some(LINE) })
     let wide = TOOLS.to_f32() - 8.0
     for row in 0..tool_rows() {
         for g in GROUPS {
@@ -254,14 +254,14 @@ fn draw_buttons(s: State, mut v: ui.View<Msg>) {
                 let lit = tool_on(s, key)
                 let ink = if lit { WHITE } else if !tool_ready(s, key) { HOVER } else if key == "drop" { charts.chart.DOWN } else { DIM }
                 v.stack(key, ui.Box { w: .Fixed { pt: ICON.to_f32() }, h: .Fixed { pt: ICON.to_f32() }, style: if lit { on } else { off } }) { mut v =>
-                    v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon(icon_of(s, key), lit, ink, mut g) }
+                    v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon(icon_of(s, key), lit, s.habits.theme.ink(ink), mut g) }
                     // More of its kind is behind the small arrow at its side.
                     if fly_of(key) is .Some(fly) {
                         v.row("arrow", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                             v.spacer("icon", .Fixed { pt: ICON.to_f32() - 9.0 }, .Fill)
                             v.stack("more", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fill }) { mut v =>
                                 v.canvas_static("tip", ui.Size { w: 9.0, h: ICON.to_f32() }) { mut g =>
-                                    let st = ui.canvas.StrokeStyle { width: 1.3, ink }
+                                    let st = ui.canvas.StrokeStyle { width: 1.3, ink: s.habits.theme.ink(ink) }
                                     g.line(ui.canvas.Pt.new(3.5, 19.0), ui.canvas.Pt.new(6.5, 22.0), st)
                                     g.line(ui.canvas.Pt.new(6.5, 22.0), ui.canvas.Pt.new(3.5, 25.0), st)
                                 }
@@ -289,13 +289,13 @@ fn draw_buttons(s: State, mut v: ui.View<Msg>) {
 /// The styles of what floats beside the bar.
 struct Flying { panel: ui.StyleId, item: ui.StyleId, on: ui.StyleId, title: ui.StyleId, text: ui.StyleId }
 
-fn flying(mut v: ui.View<Msg>) -> Flying {
+fn flying(s: State, mut v: ui.View<Msg>) -> Flying {
     Flying {
-        panel: v.style(ui.Style { bg: .Some(PANEL), radius: 6.0, border_w: 1.0, border: .Some(LINE) })
-        item: v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-        on: v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), bg: .Some(DRAWN), radius: 5.0, color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-        title: v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
-        text: v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        panel: s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 6.0, border_w: 1.0, border: .Some(LINE) })
+        item: s.themed(mut v, ui.Style { pad: ui.Insets.xy(9.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        on: s.themed(mut v, ui.Style { pad: ui.Insets.xy(9.0, 0.0), bg: .Some(DRAWN), radius: 5.0, color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        title: s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+        text: s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     }
 }
 
@@ -326,7 +326,7 @@ fn fly_tall(s: State) -> f64 {
             let (some, more) = (!s.habits.locked && !s.showing().is_empty(), s.indicators() > 0)
             if some && more { 3.0 * LINE_H } else { LINE_H }
         }
-        .Look => (4 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * LINE_H
+        .Look => (5 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * LINE_H
         .Magnet | .Sync => 3.0 * LINE_H
         _ => 4.0 * LINE_H
     }
@@ -337,7 +337,7 @@ fn comparable(s: State) -> bool { !s.chart.file && s.chart.others.len() < MOST_O
 
 /// A menu beside the bar, or what the button under the mouse is for.
 fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
-    let look = flying(mut v)
+    let look = flying(s, mut v)
     if s.fly != .Shut {
         // As high as it needs, next to its button if that leaves it in the window.
         let room = s.h - HEADER.to_f64() - 12.0
@@ -402,6 +402,7 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
             draw_item("heikin ashi", "Heikin Ashi (averages)", s.habits.look == .HeikinAshi, look, .Look(.HeikinAshi), mut v)
             draw_item("line", "Line", s.habits.look == .Line, look, .Look(.Line), mut v)
             draw_item("percent", "Percentages instead of prices", s.percent, look, .TogglePercent, mut v)
+            draw_item("blood", "Blood colours", s.habits.theme == .Blood, look, .ToggleTheme, mut v)
             for i in 0..s.chart.others.len() { draw_item("other $i", "Stop comparing with ${s.chart.others[i].symbol}", false, look, .DropOther(i), mut v) }
             if comparable(s) { draw_item("compare", "Compare with another pair", false, look, .OpenCompare, mut v) }
         }
@@ -418,8 +419,8 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
 
 /// The tools of one menu, each with a star to make it a favourite.
 fn draw_kinds(s: State, group: u64, look: Flying, mut v: ui.View<Msg>) {
-    let star = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
-    let starred = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(AMBER), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let star = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let starred = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(AMBER), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
     for x in 0..charts.chart.SECTIONS.len {
         if charts.chart.SECTIONS[x].0 != group { continue }
         v.row("section $x", ui.Box { w: .Fill, h: .Fixed { pt: TITLE_H.to_f32() }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("title", charts.chart.SECTIONS[x].1, look.title) }
@@ -435,9 +436,9 @@ fn draw_kinds(s: State, group: u64, look: Flying, mut v: ui.View<Msg>) {
 
 /// The icons, emojis and stickers to put on the chart.
 fn draw_icons(s: State, look: Flying, mut v: ui.View<Msg>) {
-    let tab = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let tab_on = v.style(ui.Style { bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-    let mark = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(17.0, ui.FACE_REGULAR) })
+    let tab = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let tab_on = s.themed(mut v, ui.Style { bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let mark = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(17.0, ui.FACE_REGULAR) })
     v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() + 6.0 }, gap: 3.0 }) { mut v =>
         for i in 0u64..3 { v.button_box(["icons", "emojis", "stickers"][i], ["Icons", "Emojis", "Stickers"][i], .Fill, .Fixed { pt: LINE_H.to_f32() }, if s.icon_tab == i { tab_on } else { tab }, .IconTab(i)) }
     }
@@ -446,7 +447,7 @@ fn draw_icons(s: State, look: Flying, mut v: ui.View<Msg>) {
             v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: PICK.to_f32() }, gap: 4.0 }) { mut v =>
                 for i in row * 2..row * 2 + 2 {
                     let (text, c) = (charts.chart.STICKERS[i].0, charts.chart.STICKERS[i].1)
-                    let badge = v.style(ui.Style { bg: .Some(ui.Color.srgb(c.0, c.1, c.2, 1.0)), hover_bg: .Some(ui.Color.srgb(c.0, c.1, c.2, 0.8)), radius: 7.0, border_w: 2.0, border: .Some(WHITE), text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+                    let badge = s.themed(mut v, ui.Style { bg: .Some(ui.Color.srgb(c.0, c.1, c.2, 1.0)), hover_bg: .Some(ui.Color.srgb(c.0, c.1, c.2, 0.8)), radius: 7.0, border_w: 2.0, border: .Some(WHITE), text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
                     v.button_box("sticker $text", text, .Fill, .Fixed { pt: PICK.to_f32() - 4.0 }, badge, .Mark { shape: .Sticker, text: text.clone() })
                 }
             }
@@ -464,9 +465,9 @@ fn draw_icons(s: State, look: Flying, mut v: ui.View<Msg>) {
 
 /// The bar of favourite tools, over the bottom of the charts.
 fn draw_stars(s: State, mut v: ui.View<Msg>) {
-    let look = flying(mut v)
-    let off = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
-    let on = v.style(ui.Style { bg: .Some(DRAWN), radius: 6.0 })
+    let look = flying(s, mut v)
+    let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
+    let on = s.themed(mut v, ui.Style { bg: .Some(DRAWN), radius: 6.0 })
     let wide = s.shelf.stars.len().to_f64() * ROW + 8.0
     let left = TOOLS + std.num.max<f64>((s.w - s.side() - TOOLS - AXIS_W.to_f64() - wide) / 2.0, 4.0)
     v.col("stars", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: (s.h - AXIS_H.to_f64() - 46.0).to_f32(), bottom: 0.0 } }) { mut v =>
@@ -500,8 +501,8 @@ fn draw_words(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
     let .Some(e) = s.eye() else { return }
     let c = s.chart
     let f = d.frame(c.bars, e)
-    let input = v.style(ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-    let panel = v.style(ui.Style { bg: .Some(PANEL), radius: 8.0, border_w: 1.0, border: .Some(LINE) })
+    let input = s.themed(mut v, ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let panel = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 8.0, border_w: 1.0, border: .Some(LINE) })
     let left = TOOLS + std.num.clamp<f64>(f.0, 4.0, std.num.max<f64>(c.plot_w() - 280.0, 4.0)) + if s.split() && s.on_right { c.w + 1.0 } else { 0.0 }
     let top = HEADER.to_f64() + std.num.clamp<f64>(f.1 + 24.0, 4.0, std.num.max<f64>(c.plot_h() - 44.0, 4.0)) + if s.split() { STRIP.to_f64() } else { 0.0 }
     v.col("words", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>

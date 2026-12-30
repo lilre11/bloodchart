@@ -73,7 +73,7 @@ test "a picture crosses over in numbers and text" {
     for _ in 0..RECORD * 4000 { out.push(0.0) }
     let text: Vec<u8> = []
     for _ in 0..4000u64 { text.push(0) }
-    let view = [303.0f64, 7.0, 0.0, 375.0, 560.0, 3600000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let view = [303.0f64, 7.0, 0.0, 375.0, 560.0, 3600000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     let n = chart_frame(flat, spec, [], view, mut out, mut text).to_u64()
     let p = picture(bars, [charts.indicators.Spec { kind: .Bollinger, a: 20, width: 2.5 }], [], upright(300))
     assert n == 1 + p.tris.len() + p.rects.len() + p.strokes.len() + p.marks.len() + p.words.len()
@@ -82,9 +82,28 @@ test "a picture crosses over in numbers and text" {
     assert out[at] == 5.0
     let from = out[at + 5].to_u64()
     assert (std.text.from_utf8_slice(text[from..from + out[at + 6].to_u64()]) ?? "") == p.words[p.words.len() - 1].text
+    // The first rectangle is a line of the grid, which is grey in the Blood theme.
+    let first = (1 + p.tris.len()) * RECORD
+    assert out[first] == 2.0 && out[first + 7] != out[first + 9]
+    view[12] = 1.0
+    assert chart_frame(flat, spec, [], view, mut out, mut text).to_u64() == n && out[first + 7] == out[first + 9]
     // Too little room leaves the rest out instead of failing.
     let few: Vec<f64> = []
     for _ in 0..RECORD * 5 { few.push(0.0) }
     assert chart_frame(flat, spec, [], view, mut few, mut text) == 5
     assert chart_indicators(mut text) > 80
+}
+
+test "the last price can be read on its tag in every theme" {
+    let bars = waves(400)
+    for theme in [charts.chart.Theme.Dark, .Blood] {
+        for rises in [true, false] {
+            let n = bars.len()
+            bars[n - 1].close = if rises { bars[n - 1].open + 0.2 } else { bars[n - 1].open - 0.2 }
+            let p = picture(bars, [], [], View { theme, ..upright(400) })
+            let price = charts.chart.show_price(bars[n - 1].close, charts.core.decimals(bars))
+            for x in p.words { if x.text == price && x.x > p.w { assert x.ink == theme.over(if rises { charts.chart.UP } else { charts.chart.DOWN }) } }
+            assert says(p, price)
+        }
+    }
 }

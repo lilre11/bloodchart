@@ -161,6 +161,8 @@ pub enum Msg {
     ToggleStocks
     /// Changes between prices and percentages beside the chart.
     TogglePercent
+    /// Changes between the dark theme and the one like Blood.
+    ToggleTheme
     /// Opens the search for a pair to compare with, and stops comparing with one.
     OpenCompare
     DropOther(u64)
@@ -1169,6 +1171,10 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         }
         .TogglePercent => {
             s.percent = !s.percent
+            s.resave = true
+        }
+        .ToggleTheme => {
+            s.habits.theme = if s.habits.theme == .Blood { .Dark } else { .Blood }
             s.resave = true
         }
         .Find(text) => {

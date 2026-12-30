@@ -34,13 +34,14 @@ pub struct View {
     pub now_ms: i64 = 0
     /// Where the crosshair is, if it shows.
     pub cross: Option<(f64, f64)> = .None
+    pub theme: charts.chart.Theme = .Dark
 }
 
 /// Words with their middle at the height `y`. `x` is their left edge, or their middle with `mid`.
 /// They are squeezed to `room` points if that isn't 0.
 pub struct Word { pub text: str, pub x: f64, pub y: f64, pub mid: bool = false, pub room: f64 = 0.0, pub ink: ui.Color }
 
-/// Everything to paint, in this order. All but `marks` and `words` stay inside the plot.
+/// Everything to paint, in this order, in the dark theme's colours, which the theme then swaps. All but `marks` and `words` stay inside the plot.
 pub struct Picture {
     /// The view, moved back where it had left the candles behind.
     pub cam: charts.chart.Camera
@@ -267,8 +268,9 @@ pub fn picture(bars: [charts.core.Bar], specs: [charts.indicators.Spec], zone: [
         }
     }
     if last_seen {
-        if (level_y - tag).abs() >= 18.0 { out.words.push(Word { text: shown_price(last.close, base, decimals), x: beside, y: tag, room, ink: WHITE }) }
-        if !left.is_empty() && (level_y - tag - 15.0).abs() >= 18.0 { out.words.push(Word { text: left, x: beside, y: tag + 15.0, room, ink: WHITE }) }
+        let ink = view.theme.over(if last.close >= last.open { charts.chart.UP } else { charts.chart.DOWN })
+        if (level_y - tag).abs() >= 18.0 { out.words.push(Word { text: shown_price(last.close, base, decimals), x: beside, y: tag, room, ink }) }
+        if !left.is_empty() && (level_y - tag - 15.0).abs() >= 18.0 { out.words.push(Word { text: left, x: beside, y: tag + 15.0, room, ink }) }
     }
     if level is .Some((y, text)) { out.words.push(Word { text: text.clone(), x: beside, y, room, ink: WHITE }) }
 

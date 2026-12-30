@@ -40,6 +40,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Compare with other pairs or stocks | **Chart** at the bottom left, then **Compare with another pair**. All lines start at 0% at the first candle on screen, and move with the chart. The same menu removes them. |
 | Stretch or squeeze the prices | Drag the prices at the right up or down, or scroll or pinch on them. Double-click them, or click **Auto** under them, to fit the candles again. |
 | Show Heikin Ashi candles or a line | **Chart** at the bottom left. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
+| Use colours like Blood's own | **Chart** at the bottom left, then **Blood colours**: white candles rise, red ones fall, on near-black. Click it again for the usual ones. The phone version has it under **Chart** too. |
 | Go back to the newest candle | Double-click the chart |
 | Add an indicator or change its settings | **Indicators** at the top |
 | See at which prices the most was traded | **Vol. profile** in the indicators. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
@@ -173,7 +174,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
-| Automated tests | 275 pass |
+| Automated tests | 278 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

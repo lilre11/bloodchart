@@ -499,3 +499,17 @@ test "a stock's days get labels, not the same hour again and again" {
     for t in near { if t.1.contains(":") { times += 1 } else { dates += 1 } }
     assert dates == 2 && times >= 2
 }
+
+test "a theme swaps the chart's own colours, and leaves chosen ones and drawings alone" {
+    for c in [UP, DOWN, GRID, CARD, FAINT, SIDE_INK, TEXT_INK] {
+        let now = Theme.Blood.ink(c)
+        assert !same(now, c) && now.a == c.a && Theme.Dark.ink(c) == c
+    }
+    assert Theme.Blood.ink(UP_SOFT) == ui.Color { a: UP_SOFT.a, ..Theme.Blood.ink(UP) }
+    for p in PENS { assert Theme.Blood.ink(p.1) == p.1 }
+    // What is on is red on buttons, but a drawing isn't.
+    assert Theme.Blood.ink(DRAWN) == DRAWN && !same(Theme.Blood.button(DRAWN), DRAWN)
+    // Words on the bright colour are dark, and stay so when they are painted.
+    assert Theme.Dark.over(UP) == PLAIN && Theme.Blood.over(DOWN) == PLAIN
+    assert Theme.Blood.ink(Theme.Blood.over(UP)) == GROUND
+}

@@ -67,12 +67,12 @@ fn State.stake(mut s: State, account: Option<str>, risk: Option<str>) {
 }
 
 fn draw_pens(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
-    let look = flying(mut v)
-    let off = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
-    let on = v.style(ui.Style { bg: .Some(HOVER), radius: 6.0, border_w: 1.0, border: .Some(WHITE) })
-    let rule = v.style(ui.Style { bg: .Some(LINE) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let input = v.style(ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let look = flying(s, mut v)
+    let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
+    let on = s.themed(mut v, ui.Style { bg: .Some(HOVER), radius: 6.0, border_w: 1.0, border: .Some(WHITE) })
+    let rule = s.themed(mut v, ui.Style { bg: .Some(LINE) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let input = s.themed(mut v, ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
     let (inked, lined) = (d.shape.inked(), d.shape.lined())
     let wide: f64 = if d.shape.trade() { 292.0 } else { 52.0 + 26.0 * charts.chart.PENS.len.to_f64() + if lined { 13.0 + 30.0 * charts.chart.WIDTHS.len.to_f64() } else { 0.0 } }
     let left = TOOLS + std.num.max<f64>((s.w - s.side() - TOOLS - AXIS_W.to_f64() - wide) / 2.0, 4.0)
@@ -101,6 +101,7 @@ fn draw_pens(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
                 v.on_click(.Style { ink: .Some(0), wide: .None })
                 v.describe_click_label("Usual colours")
                 for i in 0..charts.chart.PENS.len {
+                    // These colours are the same in every theme.
                     let dot = v.style(ui.Style { bg: .Some(charts.chart.PENS[i].1), radius: 7.0 })
                     v.row("ink ${i + 1}", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(0.0, 0.0), style: if d.ink == i + 1 { on } else { off } }) { mut v =>
                         v.col("dot", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: dot }) { mut _v => }

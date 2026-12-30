@@ -37,16 +37,30 @@ const CLEAR: ui.Color = ui.Color.srgb(0, 0, 0, 0.0)
 /// The search box, for keyboard focus.
 pub fn find_id() -> ui.Id { ui.key("root").child("find").child("panel").child("text") }
 
-fn say(mut v: ui.View<Msg>, text: str, x: f64, y: f64, w: f64, ink: ui.Color, align: ui.TextAlign) {
+fn dyed(t: charts.chart.Theme, c: Option<ui.Color>) -> Option<ui.Color> { if c is .Some(x) { .Some(t.button(x)) } else { .None } }
+
+/// Makes a style in the theme's colours.
+fn State.themed(s: State, mut v: ui.View<Msg>, look: ui.Style) -> ui.StyleId {
+    let t = s.habits.theme
+    if t == .Dark { return v.style(look) }
+    v.style(ui.Style { bg: dyed(t, look.bg), hover_bg: dyed(t, look.hover_bg), border: dyed(t, look.border), color: dyed(t, look.color), ..look })
+}
+
+/// Paints a rectangle of a chart in the theme's colours.
+fn State.rect(s: State, mut v: ui.View<Msg>, r: ui.PaintRect) {
+    let _ = v.paint_rect(ui.PaintRect { fill: s.habits.theme.ink(r.fill), border_color: s.habits.theme.ink(r.border_color), ..r })
+}
+
+fn say(s: State, mut v: ui.View<Msg>, text: str, x: f64, y: f64, w: f64, ink: ui.Color, align: ui.TextAlign) {
     let _ = v.paint_text(text, ui.PaintText {
         at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: 16.0 }
-        color: ink
+        color: s.habits.theme.ink(ink)
         font: ui.Font.aligned(12.0, ui.FACE_REGULAR, align)
     })
 }
 
-fn block(mut v: ui.View<Msg>, x: f64, y: f64, w: f64, h: f64, ink: ui.Color) {
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() }, fill: ink })
+fn block(s: State, mut v: ui.View<Msg>, x: f64, y: f64, w: f64, h: f64, ink: ui.Color) {
+    s.rect(mut v, ui.PaintRect { at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() }, fill: ink })
 }
 
 /// The top of a price tag for the line at `y`, kept inside the plot.
@@ -70,14 +84,14 @@ fn draw_head(s: State, mut v: ui.View<Msg>) {
     // A narrow window still has to show the status on the right.
     let narrow = s.side() == 0.0
     let size: f32 = if narrow { 11.5 } else { 12.5 }
-    let bar = v.style(ui.Style { bg: .Some(BG) })
-    let name = v.style(ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
-    let off = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(size, ui.FACE_REGULAR) })
-    let on = v.style(ui.Style { bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(size, ui.FACE_SEMIBOLD) })
-    let time_off = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(size, ui.FACE_REGULAR) })
-    let time_on = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(size, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let bad = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(BG) })
+    let name = s.themed(mut v, ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(size, ui.FACE_REGULAR) })
+    let on = s.themed(mut v, ui.Style { bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(size, ui.FACE_SEMIBOLD) })
+    let time_off = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(size, ui.FACE_REGULAR) })
+    let time_on = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(size, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: if narrow { 1.0 } else { 4.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
         v.button_box("symbol", s.chart.symbol, .Fixed { pt: if narrow { 104.0 } else { 128.0 } }, .Fixed { pt: 30.0 }, name, .OpenFind)
         if s.replay.on {
@@ -305,17 +319,17 @@ fn draw_drawn_words(s: State, w: f64, h: f64, drawn: [Drawn], mut v: ui.View<Msg
         for r in d.art.cards {
             if left == 0 || r.at.x.to_f64() > w || r.at.y.to_f64() > h || r.at.x + r.at.w < 0.0 || r.at.y + r.at.h < 0.0 { continue }
             left -= 1
-            let _ = v.paint_rect(r)
+            s.rect(mut v, r)
         }
         for x in d.art.words {
             if x.text.is_empty() || x.x > w || x.x + x.w < 0.0 || x.y > h || x.y + x.size * 1.4 < 0.0 { continue }
             let _ = v.paint_text(x.text, ui.PaintText {
                 at: ui.Rect { x: x.x.to_f32(), y: x.y.to_f32(), w: x.w.to_f32(), h: (x.size * 1.33).to_f32() }
-                color: x.ink
+                color: s.habits.theme.ink(x.ink)
                 font: ui.Font.aligned(x.size.to_f32(), if x.bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, x.align)
             })
         }
-        if d.frame is .Some(f) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: f.0.to_f32(), y: f.1.to_f32(), w: f.2.to_f32(), h: f.3.to_f32() }, fill: CLEAR, radius: 4.0, border_w: 1.0, border_color: DRAWN }) }
+        if d.frame is .Some(f) { s.rect(mut v, ui.PaintRect { at: ui.Rect { x: f.0.to_f32(), y: f.1.to_f32(), w: f.2.to_f32(), h: f.3.to_f32() }, fill: CLEAR, radius: 4.0, border_w: 1.0, border_color: DRAWN }) }
     }
 }
 
@@ -348,19 +362,19 @@ fn trail_strokes(s: State, h: f64) -> Vec<charts.chart.Stroke> {
 }
 
 /// Paints triangles over the prices. One canvas holds a limited number of them.
-fn shade(name: str, all: [((f64, f64), (f64, f64), (f64, f64), ui.Color)], w: f64, h: f64, full: f64, mut v: ui.View<Msg>) {
+fn shade(s: State, name: str, all: [((f64, f64), (f64, f64), (f64, f64), ui.Color)], w: f64, h: f64, full: f64, mut v: ui.View<Msg>) {
     for part in 0..(all.len + ui.canvas.CTX_TRIS - 1) / ui.canvas.CTX_TRIS {
         v.canvas_static("$name $part", ui.Size { w: w.to_f32(), h: full.to_f32() }) { mut g =>
             g.set_clip(ui.Rect { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() })
             let from = part * ui.canvas.CTX_TRIS
-            for t in all[from..std.num.min<u64>(from + ui.canvas.CTX_TRIS, all.len)] { g.tri_solid(pt(t.0), pt(t.1), pt(t.2), t.3, 0) }
+            for t in all[from..std.num.min<u64>(from + ui.canvas.CTX_TRIS, all.len)] { g.tri_solid(pt(t.0), pt(t.1), pt(t.2), s.habits.theme.ink(t.3), 0) }
         }
     }
 }
 
 fn draw_chart(s: State, c: Chart, mut v: ui.View<Msg>) {
     let (w, h, full) = (c.plot_w(), c.plot_h(), c.area_h())
-    let clip = v.style(ui.Style { clip_children: true })
+    let clip = s.themed(mut v, ui.Style { clip_children: true })
     let n = c.bars.len()
     let wide = (w + AXIS_W.to_f64()).to_f32()
     let scale = c.scale(s.log)
@@ -381,9 +395,9 @@ fn draw_chart(s: State, c: Chart, mut v: ui.View<Msg>) {
             } else { prices = charts.chart.price_ticks(sc, 46.0) }
             times = charts.chart.time_ticks(c.bars, c.cam, w, c.step_ms, c.zone, 84.0)
         }
-        block(mut v, w, 0.0, 1.0, full, LINE)
-        block(mut v, 0.0, full, w + AXIS_W.to_f64(), 1.0, LINE)
-        for i in 0..c.panes() { block(mut v, 0.0, h + c.pane_h() * i.to_f64(), w + AXIS_W.to_f64(), 1.0, LINE) }
+        block(s, mut v, w, 0.0, 1.0, full, LINE)
+        block(s, mut v, 0.0, full, w + AXIS_W.to_f64(), 1.0, LINE)
+        for i in 0..c.panes() { block(s, mut v, 0.0, h + c.pane_h() * i.to_f64(), w + AXIS_W.to_f64(), 1.0, LINE) }
         if scale is .Some(sc) {
             // Labels of steps finer than the prices' own decimals need more digits.
             let places = if percents.is_empty() { charts.chart.places(prices, c.decimals) } else { charts.chart.places(percents, 0) }
@@ -392,14 +406,14 @@ fn draw_chart(s: State, c: Chart, mut v: ui.View<Msg>) {
             let tag = tag_top(last_y, h, tag_tall(s, c))
             for i in 0..prices.len() {
                 let y = sc.y(prices[i])
-                if y > 8.0 && y < h - 8.0 && (y + 8.0 <= tag || y - 8.0 >= tag + tag_tall(s, c)) { say(mut v, if percents.is_empty() { charts.chart.show_price(prices[i], places) } else { charts.chart.show_percent(percents[i], places) }, w + 8.0, y - 8.0, AXIS_W.to_f64() - 10.0, DIM, .Left) }
+                if y > 8.0 && y < h - 8.0 && (y + 8.0 <= tag || y - 8.0 >= tag + tag_tall(s, c)) { say(s, mut v, if percents.is_empty() { charts.chart.show_price(prices[i], places) } else { charts.chart.show_percent(percents[i], places) }, w + 8.0, y - 8.0, AXIS_W.to_f64() - 10.0, DIM, .Left) }
             }
             for p in under {
                 let ticks = pane_ticks(c, p)
                 let digits = charts.chart.places(ticks, 0)
                 for t in ticks {
                     let y = p.pane.scale.y(t)
-                    if y > 8.0 && y < p.pane.scale.h - 8.0 { say(mut v, charts.chart.show_price(t, digits), w + 8.0, p.pane.top + y - 8.0, AXIS_W.to_f64() - 10.0, DIM, .Left) }
+                    if y > 8.0 && y < p.pane.scale.h - 8.0 { say(s, mut v, charts.chart.show_price(t, digits), w + 8.0, p.pane.top + y - 8.0, AXIS_W.to_f64() - 10.0, DIM, .Left) }
                 }
             }
             for p in lua {
@@ -407,21 +421,21 @@ fn draw_chart(s: State, c: Chart, mut v: ui.View<Msg>) {
                 let digits = charts.chart.places(ticks, 0)
                 for t in ticks {
                     let y = p.scale.y(t)
-                    if y > 8.0 && y < p.scale.h - 8.0 { say(mut v, charts.chart.show_price(t, digits), w + 8.0, p.top + y - 8.0, AXIS_W.to_f64() - 10.0, DIM, .Left) }
+                    if y > 8.0 && y < p.scale.h - 8.0 { say(s, mut v, charts.chart.show_price(t, digits), w + 8.0, p.top + y - 8.0, AXIS_W.to_f64() - 10.0, DIM, .Left) }
                 }
             }
             for t in times {
                 let x = c.cam.x(t.0.to_f64() + 0.5, w)
-                if x > 20.0 && x < w - 20.0 { say(mut v, t.1, x - 40.0, full + 6.0, 80.0, DIM, .Center) }
+                if x > 20.0 && x < w - 20.0 { say(s, mut v, t.1, x - 40.0, full + 6.0, 80.0, DIM, .Center) }
             }
         } else {
-            say(mut v, if c.note == "Connecting" { "Loading ${c.symbol} ${c.tf.code()}" } else { c.note }, 0.0, h / 2.0, w, DIM, .Center)
+            say(s, mut v, if c.note == "Connecting" { "Loading ${c.symbol} ${c.tf.code()}" } else { c.note }, 0.0, h / 2.0, w, DIM, .Center)
         }
         let drawn: Vec<Drawn> = if scale is .Some(sc) { drawn_art(s, c, sc) } else { [] }
         let strokes: Vec<charts.chart.Stroke> = if scale is .Some(sc) { chart_strokes(s, c, sc, under, drawn) } else { [] }
         if active(s, c) { for k in trail_strokes(s, full) { strokes.push(k) } }
         // Behind the candles.
-        if scale is .Some(sc) { shade("cloud", clouds(s, c, sc), w, h, full, mut v) }
+        if scale is .Some(sc) { shade(s, "cloud", clouds(s, c, sc), w, h, full, mut v) }
         v.col("plot", ui.Box { w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: full.to_f32() }, style: clip }) { mut v =>
             if scale is .Some(sc) {
                 let rects: Vec<ui.PaintRect> = []
@@ -449,17 +463,18 @@ fn draw_chart(s: State, c: Chart, mut v: ui.View<Msg>) {
                     }
                 }
                 for p in under { if c.series[p.i].spec.kind == .Macd { charts.chart.histogram(c.series[p.i].at, 2, c.cam, p.pane, w, many, most, mut rects) } }
-                for r in rects { let _ = v.paint_rect(r) }
+                for r in rects { s.rect(mut v, r) }
             }
         }
-        shade("shaded", drawing_tris(s, w, h, drawn), w, h, full, mut v)
+        shade(s, "shaded", drawing_tris(s, w, h, drawn), w, h, full, mut v)
         // One canvas holds a limited number of strokes.
         for part in 0..(strokes.len() + ui.canvas.CTX_STROKES - 1) / ui.canvas.CTX_STROKES {
             v.canvas_static("lines $part", ui.Size { w: w.to_f32(), h: full.to_f32() }) { mut g =>
                 let from = part * ui.canvas.CTX_STROKES
                 for k in strokes[from..std.num.min<u64>(from + ui.canvas.CTX_STROKES, strokes.len())] {
                     g.set_clip(ui.Rect { x: 0.0, y: k.top.to_f32(), w: w.to_f32(), h: (k.bottom - k.top).to_f32() })
-                    let st = if k.dashed { ui.canvas.StrokeStyle { width: k.width.to_f32(), ink: k.ink, dash_period: 6.0, dash_duty: 0.5, caps: ui.CAP_DASH } } else { ui.canvas.StrokeStyle { width: k.width.to_f32(), ink: k.ink } }
+                    let ink = s.habits.theme.ink(k.ink)
+                    let st = if k.dashed { ui.canvas.StrokeStyle { width: k.width.to_f32(), ink, dash_period: 6.0, dash_duty: 0.5, caps: ui.CAP_DASH } } else { ui.canvas.StrokeStyle { width: k.width.to_f32(), ink } }
                     if k.bend is .Some(bend) { g.quad_bezier(pt((k.x0, k.y0)), pt(bend), pt((k.x1, k.y1)), st) }
                     else { g.line(pt((k.x0, k.y0)), pt((k.x1, k.y1)), st) }
                 }
@@ -572,10 +587,10 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
     if last_seen {
         let x = 0.0
         while x < w {
-            block(mut v, x, last_y.round(), std.num.min<f64>(4.0, w - x), 1.0, ink)
+            block(s, mut v, x, last_y.round(), std.num.min<f64>(4.0, w - x), 1.0, ink)
             x += 8.0
         }
-        block(mut v, w + 1.0, tag_top(last_y, h, tag_tall(s, c)), axis - 1.0, tag_tall(s, c), ink)
+        block(s, mut v, w + 1.0, tag_top(last_y, h, tag_tall(s, c)), axis - 1.0, tag_tall(s, c), ink)
     }
     let shown = n - 1
     let cross: Option<(f64, f64, u64)> = .None
@@ -636,17 +651,17 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
             .Demonstration => .Some((at.0.to_f64(), 11.0, SPOT))
             _ => .None
         }
-        if spot is .Some((mid, r, ink)) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: (mid - r).to_f32(), y: (y - r).to_f32(), w: (r * 2.0).to_f32(), h: (r * 2.0).to_f32() }, fill: ink, radius: r.to_f32() }) }
-        if s.habits.cursor == .Eraser { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.0 - 7.0, y: at.1 - 7.0, w: 14.0, h: 14.0 }, fill: CLEAR, radius: 3.0, border_w: 1.5, border_color: WHITE }) }
+        if spot is .Some((mid, r, ink)) { s.rect(mut v, ui.PaintRect { at: ui.Rect { x: (mid - r).to_f32(), y: (y - r).to_f32(), w: (r * 2.0).to_f32(), h: (r * 2.0).to_f32() }, fill: ink, radius: r.to_f32() }) }
+        if s.habits.cursor == .Eraser { s.rect(mut v, ui.PaintRect { at: ui.Rect { x: at.0 - 7.0, y: at.1 - 7.0, w: 14.0, h: 14.0 }, fill: CLEAR, radius: 3.0, border_w: 1.5, border_color: WHITE }) }
         if s.habits.cursor != .Dot { cross = .None }
     }
     if cross is .Some((x, y, _)) {
-        if lined || c.at is .None { block(mut v, x.round(), 0.0, 1.0, full, CROSS) }
+        if lined || c.at is .None { block(s, mut v, x.round(), 0.0, 1.0, full, CROSS) }
         // The other chart's price may be out of view here.
-        if y >= 0.0 && y < full && ((lined && c.at is .Some(_)) || (c.at is .None && !value.is_empty())) { block(mut v, 0.0, y.round(), w, 1.0, CROSS) }
-        if !value.is_empty() { block(mut v, w + 1.0, pane_top + tag_top(y - pane_top, pane_h, TAG), axis - 1.0, 18.0, HOVER) }
+        if y >= 0.0 && y < full && ((lined && c.at is .Some(_)) || (c.at is .None && !value.is_empty())) { block(s, mut v, 0.0, y.round(), w, 1.0, CROSS) }
+        if !value.is_empty() { block(s, mut v, w + 1.0, pane_top + tag_top(y - pane_top, pane_h, TAG), axis - 1.0, 18.0, HOVER) }
         when_x = std.num.clamp<f64>(x - 75.0, 0.0, std.num.max<f64>(w - 150.0, 0.0))
-        block(mut v, when_x, full + 3.0, 150.0, 20.0, HOVER)
+        block(s, mut v, when_x, full + 3.0, 150.0, 20.0, HOVER)
     }
     if active(s, c) && c.at is .Some((px, py)) {
         let (x, y) = (px.to_f64(), py.to_f64())
@@ -654,32 +669,32 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
         if s.zoom_from is .Some(from) {
             let (x0, y0) = (std.num.clamp<f64>(c.cam.x(charts.chart.place(c.bars, c.step_ms, from.ms), w), 0.0, w), std.num.clamp<f64>(sc.y(from.price), 0.0, h))
             let (x1, y1) = (std.num.clamp<f64>(x, 0.0, w), std.num.clamp<f64>(y, 0.0, h))
-            block(mut v, std.num.min<f64>(x0, x1), std.num.min<f64>(y0, y1), (x1 - x0).abs(), (y1 - y0).abs(), charts.chart.SHADE)
+            block(s, mut v, std.num.min<f64>(x0, x1), std.num.min<f64>(y0, y1), (x1 - x0).abs(), (y1 - y0).abs(), charts.chart.SHADE)
         }
         // Where the next point goes.
         if s.aiming() && s.drag is .None && x < w && y >= 0.0 && y < h {
             let shape = s.tool ?? .Line
             let to = if s.placed.is_empty() { s.aim(shape, (x, y)) } else { s.steer(shape, s.placed[s.placed.len() - 1], (x, y)) }
-            if to is .Some(to) { block(mut v, c.cam.x(charts.chart.place(c.bars, c.step_ms, to.ms), w) - 3.0, sc.y(to.price) - 3.0, 6.0, 6.0, WHITE) }
+            if to is .Some(to) { block(s, mut v, c.cam.x(charts.chart.place(c.bars, c.step_ms, to.ms), w) - 3.0, sc.y(to.price) - 3.0, 6.0, 6.0, WHITE) }
         }
     }
-    if c.prices is .Some(_) && !s.snap { block(mut v, w + 8.0, full + 4.0, 44.0, 18.0, HOVER) }
+    if c.prices is .Some(_) && !s.snap { block(s, mut v, w + 8.0, full + 4.0, 44.0, 18.0, HOVER) }
     let measured: Option<Box> = if c.measure is .Some((a, b)) { measure_box(c, sc, a, b) } else { .None }
     if measured is .Some(m) {
         let ink = if m.up { charts.chart.RISE } else { charts.chart.FALL }
-        block(mut v, m.x0, m.y0, m.x1 - m.x0, m.y1 - m.y0, ink)
-        block(mut v, m.tag_x, m.tag_y, MEASURE_W, MEASURE_H, if m.up { charts.chart.UP } else { charts.chart.DOWN })
+        block(s, mut v, m.x0, m.y0, m.x1 - m.x0, m.y1 - m.y0, ink)
+        block(s, mut v, m.tag_x, m.tag_y, MEASURE_W, MEASURE_H, if m.up { charts.chart.UP } else { charts.chart.DOWN })
     }
     if s.replay.picking && active(s, c) {
         // What the replay will hide.
-        if cross is .Some((x, _, _)) { block(mut v, x + c.cam.per_bar / 2.0, 0.0, std.num.max<f64>(w - x - c.cam.per_bar / 2.0, 0.0), full, ui.Color.srgb(19, 23, 34, 0.7)) }
-        block(mut v, w / 2.0 - 170.0, h - 40.0, 340.0, 26.0, DRAWN)
+        if cross is .Some((x, _, _)) { block(s, mut v, x + c.cam.per_bar / 2.0, 0.0, std.num.max<f64>(w - x - c.cam.per_bar / 2.0, 0.0), full, ui.Color.srgb(19, 23, 34, 0.7)) }
+        block(s, mut v, w / 2.0 - 170.0, h - 40.0, 340.0, 26.0, s.habits.theme.button(DRAWN))
     }
     for a in s.alerts {
         let y = sc.y(a.price)
         if a.fired_ms != 0 || a.symbol != c.symbol || y < 0.0 || y > h { continue }
-        block(mut v, 0.0, y.round(), w, 1.0, AMBER_LINE)
-        block(mut v, w + 1.0, y.round() - 2.0, axis - 1.0, 5.0, AMBER_LINE)
+        block(s, mut v, 0.0, y.round(), w, 1.0, AMBER_LINE)
+        block(s, mut v, w + 1.0, y.round() - 2.0, axis - 1.0, 5.0, AMBER_LINE)
     }
     // Waiting paper orders, and what the coins held cost each, or those sold short got.
     let tags: Vec<(f64, str, ui.Color)> = []
@@ -694,41 +709,42 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
         if x.symbol == c.symbol { tags.push((sc.y(charts.paper.each(x.got, x.amount).to_f64()), "shorted", CROSS)) }
     }
     if s.habits.calm { tags = [] }
-    for t in tags { if t.0 >= 0.0 && t.0 <= h { block(mut v, 0.0, t.0.round(), w, 1.0, t.2) } }
+    for t in tags { if t.0 >= 0.0 && t.0 <= h { block(s, mut v, 0.0, t.0.round(), w, 1.0, t.2) } }
     // The handles of the picked drawing, and of the one under the mouse.
     let touched: Option<u64> = if active(s, c) { s.touched() } else { .None }
     for d in s.drawings {
         if (s.picked != .Some(d.id) && touched != .Some(d.id)) || !s.shows(d, c) || s.habits.hidden { continue }
         for e in d.ends(c.bars, c.eye(sc)) {
             if e.0 < 4.0 || e.0 > w - 4.0 || e.1 < 4.0 || e.1 > h - 4.0 { continue }
-            block(mut v, e.0 - 4.0, e.1 - 4.0, 8.0, 8.0, WHITE)
-            block(mut v, e.0 - 2.5, e.1 - 2.5, 5.0, 5.0, DRAWN)
+            block(s, mut v, e.0 - 4.0, e.1 - 4.0, 8.0, 8.0, WHITE)
+            block(s, mut v, e.0 - 2.5, e.1 - 2.5, 5.0, 5.0, DRAWN)
         }
     }
     // Text goes over every block, so it comes last.
-    if c.prices is .Some(_) && !s.snap { say(mut v, "Auto", w + 8.0, full + 5.0, 44.0, WHITE, .Center) }
+    if c.prices is .Some(_) && !s.snap { say(s, mut v, "Auto", w + 8.0, full + 5.0, 44.0, WHITE, .Center) }
     if last_seen {
         // The crosshair's own tag covers what is under it.
         let tag = tag_top(last_y, h, tag_tall(s, c))
         let over = if cross is .Some((_, y, _)) && !value.is_empty() { pane_top + tag_top(y - pane_top, pane_h, TAG) } else { -100.0 }
-        if (over - tag).abs() >= TAG { say(mut v, axis_price(s, c, last.close), w + 8.0, tag + 1.0, axis - 10.0, WHITE, .Left) }
-        if (over - tag - 15.0).abs() >= TAG { say(mut v, time_left(s, c), w + 8.0, tag + 16.0, axis - 10.0, WHITE, .Left) }
+        if (over - tag).abs() >= TAG { say(s, mut v, axis_price(s, c, last.close), w + 8.0, tag + 1.0, axis - 10.0, s.habits.theme.over(ink), .Left) }
+        if (over - tag - 15.0).abs() >= TAG { say(s, mut v, time_left(s, c), w + 8.0, tag + 16.0, axis - 10.0, s.habits.theme.over(ink), .Left) }
     }
     if cross is .Some((_, y, _)) {
-        say(mut v, value, w + 8.0, pane_top + tag_top(y - pane_top, pane_h, TAG) + 1.0, axis - 10.0, WHITE, .Left)
-        say(mut v, when, when_x, full + 5.0, 150.0, WHITE, .Center)
+        say(s, mut v, value, w + 8.0, pane_top + tag_top(y - pane_top, pane_h, TAG) + 1.0, axis - 10.0, WHITE, .Left)
+        say(s, mut v, when, when_x, full + 5.0, 150.0, WHITE, .Center)
     }
     if measured is .Some(m) {
-        say(mut v, m.first, m.tag_x + 4.0, m.tag_y + 4.0, MEASURE_W - 8.0, WHITE, .Center)
-        say(mut v, m.second, m.tag_x + 4.0, m.tag_y + 21.0, MEASURE_W - 8.0, WHITE, .Center)
-        say(mut v, m.third, m.tag_x + 4.0, m.tag_y + 38.0, MEASURE_W - 8.0, WHITE, .Center)
+        let ink = s.habits.theme.over(if m.up { charts.chart.UP } else { charts.chart.DOWN })
+        say(s, mut v, m.first, m.tag_x + 4.0, m.tag_y + 4.0, MEASURE_W - 8.0, ink, .Center)
+        say(s, mut v, m.second, m.tag_x + 4.0, m.tag_y + 21.0, MEASURE_W - 8.0, ink, .Center)
+        say(s, mut v, m.third, m.tag_x + 4.0, m.tag_y + 38.0, MEASURE_W - 8.0, ink, .Center)
     }
-    if s.replay.picking && active(s, c) { say(mut v, if s.replay.why.is_empty() { "Click the candle to replay from, or press Esc" } else { s.replay.why }, w / 2.0 - 170.0, h - 35.0, 340.0, WHITE, .Center) }
+    if s.replay.picking && active(s, c) { say(s, mut v, if s.replay.why.is_empty() { "Click the candle to replay from, or press Esc" } else { s.replay.why }, w / 2.0 - 170.0, h - 35.0, 340.0, WHITE, .Center) }
     for i in 0..tags.len() {
         // Where labels would cover each other, the first one shows.
         let covered = false
         for k in 0..i { if (tags[k].0 - tags[i].0).abs() < 13.0 { covered = true } }
-        if !covered && tags[i].0 >= 16.0 && tags[i].0 <= h { say(mut v, tags[i].1, w - 116.0, tags[i].0 - 16.0, 110.0, tags[i].2, .Right) }
+        if !covered && tags[i].0 >= 16.0 && tags[i].0 <= h { say(s, mut v, tags[i].1, w - 116.0, tags[i].0 - 16.0, 110.0, tags[i].2, .Right) }
     }
     let b = charts.chart.as_shown(c.bars, shown, c.cam.look)
     let kind = if c.cam.look == .HeikinAshi && w >= 480.0 { "Heikin Ashi   " } else { "" }
@@ -736,17 +752,17 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
     let change = if b.open > 0.0 { (b.close - b.open) / b.open * 100.0 } else { 0.0 }
     let sign = if change >= 0.0 { "+" } else { "" }
     let volume = if w < 480.0 { "" } else { "   Vol ${charts.chart.show_volume(b.volume)}" }
-    say(mut v, "${kind}O ${charts.chart.show_price(b.open, d)}   H ${charts.chart.show_price(b.high, d)}   L ${charts.chart.show_price(b.low, d)}   C ${charts.chart.show_price(b.close, d)}   $sign${charts.chart.show_price(change, 2)}%$volume",
+    say(s, mut v, "${kind}O ${charts.chart.show_price(b.open, d)}   H ${charts.chart.show_price(b.high, d)}   L ${charts.chart.show_price(b.low, d)}   C ${charts.chart.show_price(b.close, d)}   $sign${charts.chart.show_price(change, 2)}%$volume",
         12.0, 8.0, w - 24.0, if b.close >= b.open { charts.chart.UP } else { charts.chart.DOWN }, .Left)
     let y: f64 = 26.0
     for i in 0..c.others.len() {
         if !c.other(i) { continue }
-        say(mut v, other_legend(c, i, shown), 12.0, y, w - 24.0, OTHER_INKS[i], .Left)
+        say(s, mut v, other_legend(c, i, shown), 12.0, y, w - 24.0, OTHER_INKS[i], .Left)
         y += 17.0
     }
     for i in 0..c.series.len() {
         if c.bare || !c.series[i].spec.kind.over_price() { continue }
-        say(mut v, if c.series[i].spec.kind == .Profile { profile_legend(c, traded) } else { legend(c, i, shown) }, 12.0, y, w - 24.0, INKS[i], .Left)
+        say(s, mut v, if c.series[i].spec.kind == .Profile { profile_legend(c, traded) } else { legend(c, i, shown) }, 12.0, y, w - 24.0, INKS[i], .Left)
         y += 17.0
     }
     let lua_at = lua_candle(c, if cross is .Some((_, _, i)) { .Some(i) } else { .None })
@@ -754,13 +770,13 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
         let text = lua_legend(c, i, lua_at)
         if text.is_empty() || c.bare { continue }
         // In its own pane the legend sits at the pane's top, like the built-in ones.
-        if lua_top(c, i) is .Some(top) { say(mut v, text, 12.0, top + 5.0, w - 24.0, lua_ink(i), .Left) }
+        if lua_top(c, i) is .Some(top) { say(s, mut v, text, 12.0, top + 5.0, w - 24.0, lua_ink(i), .Left) }
         else {
-            say(mut v, text, 12.0, y, w - 24.0, lua_ink(i), .Left)
+            say(s, mut v, text, 12.0, y, w - 24.0, lua_ink(i), .Left)
             y += 17.0
         }
     }
-    for p in under { say(mut v, legend(c, p.i, shown), 12.0, p.pane.top + 5.0, w - 24.0, INKS[p.i], .Left) }
+    for p in under { say(s, mut v, legend(c, p.i, shown), 12.0, p.pane.top + 5.0, w - 24.0, INKS[p.i], .Left) }
 }
 
 /// A compared pair's name, and how far it is from where it started at candle `at`.
@@ -775,8 +791,8 @@ fn other_legend(c: Chart, i: u64, at: u64) -> str {
 
 /// The frame of a menu: a shade that closes it, and a panel in the middle.
 fn draw_menu(s: State, mut v: ui.View<Msg>) {
-    let shade = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.45)) })
-    let panel = v.style(ui.Style { bg: .Some(PANEL), radius: 10.0, border_w: 1.0, border: .Some(LINE) })
+    let shade = s.themed(mut v, ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.45)) })
+    let panel = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 10.0, border_w: 1.0, border: .Some(LINE) })
     v.col("menu", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 56.0), style: shade }) { mut v =>
         v.col("panel", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: 6.0, pad: ui.Insets.xy(14.0, 14.0), style: panel }) { mut v =>
             if s.menu == .Indicators { draw_indicators(s, mut v) } else { draw_layouts(s, mut v) }
@@ -799,17 +815,17 @@ fn settings_help(kind: charts.indicators.Kind) -> str {
 }
 
 fn draw_indicators(s: State, mut v: ui.View<Msg>) {
-    let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let bad = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let input = v.style(ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-    let button = v.style(ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let cross = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let title = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let input = s.themed(mut v, ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let button = s.themed(mut v, ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     v.text("title", "Indicators", title)
     if s.chart.series.is_empty() { v.text("none", "None yet. Pick one below.", dim) }
     for i in 0..s.chart.series.len() {
         let spec = s.chart.series[i].spec
-        let name = v.style(ui.Style { color: .Some(INKS[i]), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+        let name = s.themed(mut v, ui.Style { color: .Some(INKS[i]), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
         v.row("row $i", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center }) { mut v =>
             v.text_box("name", spec.kind.name(), .Fill, .Hug, name)
             if !charts.indicators.usual(spec.kind).text().is_empty() {
@@ -836,7 +852,7 @@ fn draw_indicators(s: State, mut v: ui.View<Msg>) {
     if !s.chart.scripts.is_empty() { v.spacer("before lua", .Fill, .Fixed { pt: 6.0 }) }
     for i in 0..s.chart.scripts.len() {
         let on = s.chart.lua_shown(i)
-        let look = v.style(ui.Style { bg: .Some(if on { HOVER } else { LINE }), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(lua_ink(i)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+        let look = s.themed(mut v, ui.Style { bg: .Some(if on { HOVER } else { LINE }), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(lua_ink(i)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
         v.button_box("lua $i", lua_label(s, i), .Fill, .Fixed { pt: 30.0 }, look, .ToggleLua(s.chart.scripts[i].file.clone()))
         if !s.chart.scripts[i].why.is_empty() { v.text("lua why $i", s.chart.scripts[i].why, bad) }
     }
@@ -847,14 +863,14 @@ fn draw_indicators(s: State, mut v: ui.View<Msg>) {
 fn lua_label(s: State, i: u64) -> str { "Lua: ${s.chart.scripts[i].name}${if s.chart.lua_shown(i) { "  (shown)" } else { "" }}" }
 
 fn draw_layouts(s: State, mut v: ui.View<Msg>) {
-    let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let bad = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let name = v.style(ui.Style { color: .Some(TEXT), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let row = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
-    let input = v.style(ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-    let button = v.style(ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let cross = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let title = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let name = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let row = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
+    let input = s.themed(mut v, ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let button = s.themed(mut v, ui.Style { bg: .Some(LINE), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     v.text("title", "Layouts", title)
     v.text("about", "A layout keeps the pair, timeframe, indicators and Lua lines.", dim)
     v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: std.num.min<f64>(s.layouts.len().to_f64() * 34.0, 340.0).to_f32() }, gap: 2.0 }) { mut v =>
@@ -878,12 +894,12 @@ fn draw_layouts(s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw_find(s: State, text: str, mut v: ui.View<Msg>) {
-    let shade = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.45)) })
-    let panel = v.style(ui.Style { bg: .Some(PANEL), radius: 10.0, border_w: 1.0, border: .Some(LINE) })
-    let input = v.style(ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
-    let row = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let picked = v.style(ui.Style { bg: .Some(HOVER), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let shade = s.themed(mut v, ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.45)) })
+    let panel = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 10.0, border_w: 1.0, border: .Some(LINE) })
+    let input = s.themed(mut v, ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let row = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let picked = s.themed(mut v, ui.Style { bg: .Some(HOVER), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let found = s.found()
     v.col("find", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 56.0), style: shade }) { mut v =>
         v.col("panel", ui.Box { w: .Fixed { pt: 340.0 }, h: .Hug, gap: 2.0, pad: ui.Insets.xy(10.0, 10.0), style: panel }) { mut v =>
@@ -962,19 +978,19 @@ fn curve_strokes(curve: [decimal.Decimal]) -> Vec<charts.chart.Stroke> {
 }
 
 /// How the closed trades went. Nothing until there is one.
-fn draw_results(a: charts.paper.Account, mut v: ui.View<Msg>) {
+fn draw_results(s: State, a: charts.paper.Account, mut v: ui.View<Msg>) {
     let r = a.results()
     if r.closed == 0 { return }
-    let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
-    let plain = v.style(ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let up = v.style(ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let down = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let title = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let plain = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let up = s.themed(mut v, ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     v.row("results title", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("text", "Results", title) }
     v.col("results", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
         let lines = curve_strokes(r.curve)
         v.canvas_static("curve", ui.Size { w: CURVE_W.to_f32(), h: CURVE_H.to_f32() }) { mut c =>
-            for k in lines { c.line(ui.canvas.Pt.new(k.x0.to_f32(), k.y0.to_f32()), ui.canvas.Pt.new(k.x1.to_f32(), k.y1.to_f32()), ui.canvas.StrokeStyle { width: k.width.to_f32(), ink: k.ink }) }
+            for k in lines { c.line(ui.canvas.Pt.new(k.x0.to_f32(), k.y0.to_f32()), ui.canvas.Pt.new(k.x1.to_f32(), k.y1.to_f32()), ui.canvas.StrokeStyle { width: k.width.to_f32(), ink: s.habits.theme.ink(k.ink) }) }
         }
         v.text("what", if a.trades.len() >= charts.paper.MOST_TRADES { "Closed trades among the newest ${charts.paper.MOST_TRADES}" } else { "Balance after each closed trade" }, dim)
         let share = charts.chart.show_price(r.won.to_f64() / r.closed.to_f64() * 100.0, 0)
@@ -998,22 +1014,22 @@ fn draw_results(a: charts.paper.Account, mut v: ui.View<Msg>) {
 /// The paper account: what it is worth, a new order, positions, waiting orders, results and past
 /// trades.
 fn draw_paper(s: State, mut v: ui.View<Msg>) {
-    let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let big = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) })
-    let row = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(PANEL), radius: 6.0 })
-    let name = v.style(ui.Style { color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
-    let bad = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
-    let price = v.style(ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let up = v.style(ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let down = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let off = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let on = v.style(ui.Style { bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-    let buy = v.style(ui.Style { bg: .Some(charts.chart.UP), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let sell = v.style(ui.Style { bg: .Some(charts.chart.DOWN), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let button = v.style(ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let cross = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let input = v.style(ui.Style { bg: .Some(PANEL), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let title = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let big = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) })
+    let row = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(PANEL), radius: 6.0 })
+    let name = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let price = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let up = s.themed(mut v, ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let on = s.themed(mut v, ui.Style { bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let buy = s.themed(mut v, ui.Style { bg: .Some(charts.chart.UP), radius: 6.0, text_align: .Some(.Center), color: .Some(s.habits.theme.over(charts.chart.UP)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let sell = s.themed(mut v, ui.Style { bg: .Some(charts.chart.DOWN), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let button = s.themed(mut v, ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let input = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let a = s.account()
     let held = positions(s, a)
     let worth = a.cash
@@ -1079,7 +1095,7 @@ fn draw_paper(s: State, mut v: ui.View<Msg>) {
         }
         v.on_click(.OpenPair(o.symbol.clone()))
     }
-    draw_results(a, mut v)
+    draw_results(s, a, mut v)
     if !a.trades.is_empty() {
         v.row("trades title", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             v.text_box("text", "Trades", .Fill, .Hug, title)
@@ -1109,22 +1125,22 @@ const SHOWN_TRADES: u64 = 30
 
 /// The watchlist and the alerts.
 fn draw_side(s: State, mut v: ui.View<Msg>) {
-    let side = v.style(ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
-    let title = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let row = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(PANEL), radius: 6.0 })
-    let here = v.style(ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0 })
+    let side = s.themed(mut v, ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
+    let title = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let row = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(PANEL), radius: 6.0 })
+    let here = s.themed(mut v, ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0 })
     // A button, because its label is cut to fit. Text would wrap, and some contracts have long names.
-    let pair = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
-    let bad = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
-    let price = v.style(ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let up = v.style(ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let down = v.style(ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let button = v.style(ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let cross = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let input = v.style(ui.Style { bg: .Some(PANEL), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let off = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-    let on = v.style(ui.Style { bg: .Some(PANEL), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let pair = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let price = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let up = s.themed(mut v, ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let button = s.themed(mut v, ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let input = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let on = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     v.scroll("side", ui.Box { w: .Fixed { pt: SIDE.to_f32() }, h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0, 8.0), style: side }) { mut v =>
         v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 4.0 }) { mut v =>
             v.button_box("watch", "Watchlist", .Fill, .Fixed { pt: 28.0 }, if s.tab == .Watch { on } else { off }, .Tab(.Watch))
@@ -1190,13 +1206,13 @@ fn show_short(p: f64) -> str {
 
 /// One line for each alert that went off, newest first, and the news of paper orders, until dismissed.
 fn draw_fired(s: State, mut v: ui.View<Msg>) {
-    let bar = v.style(ui.Style { bg: .Some(AMBER), radius: 8.0 })
-    let text = v.style(ui.Style { color: .Some(BG), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
-    let button = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.12)), hover_bg: .Some(ui.Color.srgb(0, 0, 0, 0.25)), radius: 6.0, text_align: .Some(.Center), color: .Some(BG), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-    let blue = v.style(ui.Style { bg: .Some(ui.Color.srgb(45, 92, 190, 1.0)), radius: 8.0 })
-    let white = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let button_white = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.15)), hover_bg: .Some(ui.Color.srgb(0, 0, 0, 0.3)), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-    let more = v.style(ui.Style { color: .Some(AMBER), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(AMBER), radius: 8.0 })
+    let text = s.themed(mut v, ui.Style { color: .Some(BG), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let button = s.themed(mut v, ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.12)), hover_bg: .Some(ui.Color.srgb(0, 0, 0, 0.25)), radius: 6.0, text_align: .Some(.Center), color: .Some(BG), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let blue = s.themed(mut v, ui.Style { bg: .Some(ui.Color.srgb(45, 92, 190, 1.0)), radius: 8.0 })
+    let white = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let button_white = s.themed(mut v, ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.15)), hover_bg: .Some(ui.Color.srgb(0, 0, 0, 0.3)), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let more = s.themed(mut v, ui.Style { color: .Some(AMBER), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
     let over: f32 = 0.0
     for x in s.chart.series { if x.spec.kind.over_price() { over += 17.0 } }
     for i in 0..s.chart.others.len() { if s.chart.other(i) { over += 17.0 } }
@@ -1253,9 +1269,9 @@ fn over_chart(e: ui.InputEvent, right: bool) -> ui.Reply<Msg> {
 /// One of two charts, with its name above it.
 fn draw_half(s: State, c: Chart, right: bool, mut v: ui.View<Msg>) {
     let on = right == s.on_right
-    let bar = v.style(ui.Style { bg: .Some(if on { HOVER } else { BG }), hover_bg: .Some(HOVER) })
-    let name = v.style(ui.Style { color: .Some(if on { WHITE } else { DIM }), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(if c.note.starts_with("Reconnecting") { charts.chart.DOWN } else { DIM }), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(if on { HOVER } else { BG }), hover_bg: .Some(HOVER) })
+    let name = s.themed(mut v, ui.Style { color: .Some(if on { WHITE } else { DIM }), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(if c.note.starts_with("Reconnecting") { charts.chart.DOWN } else { DIM }), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     v.col(if right { "right" } else { "left" }, ui.Box { w: .Fixed { pt: c.w.to_f32() }, h: .Fill }) { mut v =>
         v.row("strip", ui.Box { w: .Fill, h: .Fixed { pt: STRIP }, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
             v.text("name", c.title(), name)
@@ -1274,9 +1290,9 @@ pub fn picture_size(s: State) -> (f32, f32) {
 
 /// The charts without the buttons, for a picture.
 pub fn draw_picture(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
-    let base = v.style(ui.Style { bg: .Some(BG), color: .Some(TEXT) })
-    let name = v.style(ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let dim = v.style(ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let base = s.themed(mut v, ui.Style { bg: .Some(BG), color: .Some(TEXT) })
+    let name = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: STRIP }, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             if !s.split() { v.text("name", s.chart.title(), name) }
@@ -1284,7 +1300,7 @@ pub fn draw_picture(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
         }
         v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.split() {
-                let edge = v.style(ui.Style { bg: .Some(CROSS) })
+                let edge = s.themed(mut v, ui.Style { bg: .Some(CROSS) })
                 draw_half(s, if s.on_right { s.beside[0] } else { s.chart }, false, mut v)
                 v.col("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: edge }) { mut _v => }
                 draw_half(s, if s.on_right { s.chart } else { s.beside[0] }, true, mut v)
@@ -1294,14 +1310,14 @@ pub fn draw_picture(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
 }
 
 pub fn draw(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
-    let base = v.style(ui.Style { bg: .Some(BG), color: .Some(TEXT) })
+    let base = s.themed(mut v, ui.Style { bg: .Some(BG), color: .Some(TEXT) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
         v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             draw_head(s, mut v)
             v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 draw_tools(s, mut v)
                 if s.split() {
-                    let edge = v.style(ui.Style { bg: .Some(CROSS) })
+                    let edge = s.themed(mut v, ui.Style { bg: .Some(CROSS) })
                     draw_half(s, if s.on_right { s.beside[0] } else { s.chart }, false, mut v)
                     v.col("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: edge }) { mut _v => }
                     draw_half(s, if s.on_right { s.chart } else { s.beside[0] }, true, mut v)

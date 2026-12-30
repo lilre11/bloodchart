@@ -795,3 +795,17 @@ test "Supertrend, Stochastic and Ichimoku draw their own lines, cloud and legend
     s.chart.bare = true
     assert clouds(s, s.chart, sc).is_empty()
 }
+
+test "the Blood theme has no blue left in the window, and is remembered" {
+    let s = shown(0, 300)
+    let _ = s.on(.ToggleTheme)
+    for c in [BG, PANEL, LINE, HOVER, TEXT, DIM, CROSS] {
+        let now = s.habits.theme.button(c)
+        assert now.r == now.g && now.g == now.b && now.a == c.a
+    }
+    for x in s.saves() { if x.0 == "tools" { assert (read<Habits>(x.1) ?? Habits {}).theme == .Blood } }
+    // Settings from before there were themes.
+    assert (read<Habits>("{\"magnet\":false}") ?? Habits { theme: .Blood }).theme == .Dark
+    let _ = s.on(.ToggleTheme)
+    assert s.habits.theme == .Dark
+}

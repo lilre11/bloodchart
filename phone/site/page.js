@@ -13,7 +13,7 @@ const NAME = /^[A-Z0-9]+(\.P)?$/;
 const saved = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Private windows may keep nothing. */ } };
 
-const set = { symbol: 'BTCUSDT', tf: '1h', watch: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], specs: [], look: 0, log: false, percent: false };
+const set = { symbol: 'BTCUSDT', tf: '1h', watch: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], specs: [], look: 0, log: false, percent: false, blood: false };
 {
   const was = saved('charts') || {};
   if (NAME.test(was.symbol)) set.symbol = was.symbol;
@@ -23,6 +23,7 @@ const set = { symbol: 'BTCUSDT', tf: '1h', watch: ['BTCUSDT', 'ETHUSDT', 'SOLUSD
   if ([0, 1, 2].includes(was.look)) set.look = was.look;
   set.log = was.log === true;
   set.percent = was.percent === true;
+  set.blood = was.blood === true;
 }
 const store = () => keep('charts', { ...set, specs: set.specs.map(({ kind, text }) => ({ kind, text })) });
 
@@ -46,7 +47,7 @@ async function load() {
   if (!got.ok) throw new Error('chart.wasm is missing');
   wasm = (await WebAssembly.instantiate(await got.arrayBuffer())).instance.exports;
   wasm.__wasm_call_ctors();
-  slots = { out: alloc(ROOM * 8), text: alloc(TEXT_ROOM), specs: alloc(8 * 5 * (MOST_SPECS + 1)), zone: alloc(8 * 256), view: alloc(8 * 12) };
+  slots = { out: alloc(ROOM * 8), text: alloc(TEXT_ROOM), specs: alloc(8 * 5 * (MOST_SPECS + 1)), zone: alloc(8 * 256), view: alloc(8 * 13) };
   const n = wasm.chart_indicators(slots.text, TEXT_ROOM) >>> 0;
   kinds = readText(slots.text, n).trimEnd().split('\n').map((line) => { const [name, text] = line.split('\t'); return { name, text: text || '' }; });
   set.specs = set.specs.filter((s) => settings(s.kind, s.text));
@@ -245,6 +246,15 @@ const chart = $('chart'), pen = chart.getContext('2d', { alpha: false });
 let due = false, cross = null;
 const redraw = () => { if (!due) { due = true; requestAnimationFrame(draw); } };
 
+/** Shows the page in its theme's colours, which are in the style sheet. The chart's own code has its own. */
+let back;
+function dress() {
+  document.documentElement.classList.toggle('blood', set.blood);
+  back = getComputedStyle(document.documentElement).getPropertyValue('--back').trim();
+  document.querySelector('meta[name=theme-color]').content = back;
+}
+dress();
+
 const srgb = (v) => Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
 const inks = new Map();
 function ink(o, i) {
@@ -292,8 +302,8 @@ function layout(w, h) {
   numbers(slots.specs, specs.length).set(specs);
   const shifts = zone();
   numbers(slots.zone, shifts.length).set(shifts);
-  numbers(slots.view, 12).set([now.right, now.per, set.look, w, h, step(), +set.log, +set.percent, document.hidden ? 0 : Date.now(), +!!cross, cross?.[0] ?? 0, cross?.[1] ?? 0]);
-  const count = wasm.chart_frame(mem.bars, n * 6, slots.specs, specs.length, slots.zone, shifts.length, slots.view, 12, slots.out, ROOM, slots.text, TEXT_ROOM) >>> 0;
+  numbers(slots.view, 13).set([now.right, now.per, set.look, w, h, step(), +set.log, +set.percent, document.hidden ? 0 : Date.now(), +!!cross, cross?.[0] ?? 0, cross?.[1] ?? 0, +set.blood]);
+  const count = wasm.chart_frame(mem.bars, n * 6, slots.specs, specs.length, slots.zone, shifts.length, slots.view, 13, slots.out, ROOM, slots.text, TEXT_ROOM) >>> 0;
   return [numbers(slots.out, count * RECORD), new Uint8Array(wasm.memory.buffer, slots.text, TEXT_ROOM)];
 }
 
@@ -303,7 +313,7 @@ function draw() {
   const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
   if (chart.width !== pw || chart.height !== ph) { chart.width = pw; chart.height = ph; }
   pen.setTransform(dpr, 0, 0, dpr, 0, 0);
-  pen.fillStyle = '#131722';
+  pen.fillStyle = back;
   pen.fillRect(0, 0, W, H);
   head();
   if (!wasm || !now.bars.length || W < 100 || H < 80) return;
@@ -350,7 +360,7 @@ function draw() {
       pen.textAlign = o[i + 3] ? 'center' : 'left';
       const text = decoder.decode(texts.subarray(o[i + 5], o[i + 5] + o[i + 6]));
       // Legends lie over the candles, so they get a dark back to be readable.
-      if (!o[i + 3] && o[i + 1] < w) { pen.fillStyle = 'rgba(19,23,34,.75)'; pen.fillRect(o[i + 1] - 4, o[i + 2] - 8, Math.min(pen.measureText(text).width, o[i + 4]) + 8, 16); }
+      if (!o[i + 3] && o[i + 1] < w) { pen.fillStyle = back; pen.globalAlpha = .75; pen.fillRect(o[i + 1] - 4, o[i + 2] - 8, Math.min(pen.measureText(text).width, o[i + 4]) + 8, 16); pen.globalAlpha = 1; }
       pen.fillStyle = c;
       if (o[i + 4]) pen.fillText(text, o[i + 1], o[i + 2], o[i + 4]); else pen.fillText(text, o[i + 1], o[i + 2]);
     }
@@ -560,9 +570,10 @@ function looks() {
   for (const r of document.getElementsByName('look')) r.checked = +r.value === set.look;
   $('log').checked = set.log;
   $('percent').checked = set.percent;
+  $('blood').checked = set.blood;
 }
 for (const r of document.getElementsByName('look')) r.onchange = () => { set.look = +r.value; store(); redraw(); };
-for (const id of ['log', 'percent']) $(id).onchange = () => { set[id] = $(id).checked; store(); redraw(); };
+for (const id of ['log', 'percent', 'blood']) $(id).onchange = () => { set[id] = $(id).checked; store(); dress(); redraw(); };
 
 // ---- Menus and starting ----
 
