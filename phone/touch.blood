@@ -45,6 +45,8 @@ pub struct Touch {
     /// How fast the finger goes, in points a millisecond, and what goes on moving after it.
     speed: (f64, f64) = still()
     coast: Option<Mode> = .None
+    /// A mouse is over a chart, without being pressed.
+    over: bool = false
 }
 
 fn far(a: (f32, f32), b: (f32, f32)) -> f32 { ((a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)).sqrt() }
@@ -237,6 +239,22 @@ pub fn Phone.wheel(mut p: Phone, at: (f32, f32), dy: f32, now_ms: i64) {
         return
     }
     p.scroll(false, at, -dy)
+}
+
+/// A mouse that isn't pressed is at a place of the screen, or with `None` has left it. Over a chart it shows
+/// the crosshair and that candle's values, as on Windows.
+pub fn Phone.hover(mut p: Phone, at: Option<(f32, f32)>, now_ms: i64) {
+    if !(p.touch.mode is .Idle) { return }
+    p.s.now_ms = now_ms
+    if std.mem.replace(mut p.touch.over, false) {
+        p.chart_act(false, .Leave)
+        p.chart_act(true, .Leave)
+    }
+    let .Some(a) = at else { return }
+    if p.s.covered() || p.on_panel(a) { return }
+    let .Some(on) = p.s.chart_under(a.0.to_f64(), a.1.to_f64()) else { return }
+    p.touch.over = true
+    p.chart_act(on.0, .Move { x: on.1.to_f32(), y: on.2.to_f32(), shift: false, ctrl: false })
 }
 
 /// What time does to a finger that rests, and to what was thrown. Returns whether something still moves.

@@ -155,6 +155,28 @@ test "a mouse wheel zooms the time, or the prices when it is on them, and moves 
     assert texts(p) != was && p.s.covered() && p.s.chart.cam.per_bar == near
 }
 
+test "a mouse that isn't pressed shows the candle under it, and not over buttons or a sheet" {
+    let p = opened([])
+    p.hover(.Some((150.0, 400.0)), NOW)
+    assert p.s.chart.at is .Some(_) && p.frame(390.0, 760.0, NOW + 1).1
+    p.hover(.None, NOW + 10)
+    assert p.s.chart.at is .None && p.frame(390.0, 760.0, NOW + 11).1
+    // Elsewhere it has nothing to show, and nothing is painted for it.
+    p.hover(.Some((150.0, 750.0)), NOW + 20)
+    assert p.s.chart.at is .None && !p.frame(390.0, 760.0, NOW + 21).1
+    // While it is pressed, moving is the finger's.
+    p.finger_down((100.0, 400.0), .None, NOW + 100)
+    p.finger_move((200.0, 400.0), .None, NOW + 200)
+    let was = p.s.chart.cam.right
+    p.hover(.None, NOW + 210)
+    assert p.s.chart.at is .Some(_) && p.s.chart.cam.right == was
+    p.finger_up(false, NOW + 600)
+    let _ = p.frame(390.0, 760.0, NOW + 700)
+    assert hit(mut p, "More", NOW + 1000) && p.s.covered()
+    p.hover(.Some((150.0, 300.0)), NOW + 1100)
+    assert p.s.chart.at is .None
+}
+
 test "a line drawn with fingers gets an alert on a close" {
     let p = opened([])
     assert hit(mut p, "Draw", NOW) && hit(mut p, "Lines", NOW) && hit(mut p, "Trendline", NOW)
