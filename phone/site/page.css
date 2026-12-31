@@ -20,7 +20,13 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
 #note { position: absolute; left: 8px; bottom: 32px; max-width: calc(100% - 90px); padding: 4px 8px; border-radius: 6px; background: var(--panel); font-size: 13px; pointer-events: none }
 #note:empty { display: none }
 footer { display: flex; border-top: 1px solid var(--line) }
-footer button { flex: 1 }
+footer button { flex: 1; padding: 0 4px }
+#hint { position: absolute; left: 8px; right: 74px; bottom: 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 12px; border-radius: 8px; background: var(--panel); font-size: 13px }
+#hint[hidden] { display: none }
+#hint button { color: var(--pick) }
+#fired { position: absolute; left: 8px; right: 74px; top: 8px }
+#fired li { margin-bottom: 6px; border: 0; border-radius: 8px; background: #f5a623; color: #131722; font-weight: 600; font-size: 13px }
+#fired .go { font-weight: inherit } #fired button:active { background: rgb(0 0 0 / .15) }
 dialog { margin: auto auto 0; width: 100%; max-width: 560px; max-height: min(80dvh, 640px); border: 0; border-radius: 14px 14px 0 0; padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); background: var(--panel); color: var(--text); overflow-y: auto; overscroll-behavior: contain }
 #pairs { height: min(80dvh, 640px) }
 dialog::backdrop { background: rgb(0 0 0 / .5) }
@@ -34,8 +40,11 @@ li .go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; p
 li .go b { flex: 1 } li .go .move { min-width: 64px; text-align: right }
 li .star { font-size: 20px; color: var(--dim) } li .star[aria-pressed=true] { color: #f5a623 }
 #used li { padding: 6px 0 } #used span { flex: 1 } #used input { flex: 0 1 120px }
-#more { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px }
-#more button { background: var(--line) } #more button:disabled { opacity: .4 }
+#more, .many { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px }
+#more button, .many button { background: var(--line) } #more button:disabled { opacity: .4 }
+h2:empty { display: none }
+#waiting { padding-top: 12px }
+#alerts span { flex: 1; font-variant-numeric: tabular-nums }
 dialog p { padding: 8px 4px; font-size: 13px }
 fieldset { border: 0; padding: 0 }
 label { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 4px }

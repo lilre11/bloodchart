@@ -20,9 +20,12 @@
   <p><b id="price"></b> <span id="day"></span></p>
 </header>
 <nav id="frames" aria-label="Timeframe"></nav>
-<main><canvas id="chart" role="img" aria-label="Chart"></canvas><p id="note" role="status"></p></main>
+<main><canvas id="chart" role="img" aria-label="Chart"></canvas><p id="note" role="status"></p>
+  <ul id="fired" role="alert"></ul>
+  <div id="hint" hidden><span role="status"></span><button id="stop">Cancel</button></div></main>
 <footer>
   <button id="open-pairs" aria-haspopup="dialog">Pairs</button>
+  <button id="open-draws" aria-haspopup="dialog">Draw</button>
   <button id="open-tools" aria-haspopup="dialog">Indicators</button>
   <button id="open-looks" aria-haspopup="dialog">Chart</button>
 </footer>
@@ -38,6 +41,23 @@
   <ul id="used"></ul>
   <p id="full" class="dim"></p>
   <div id="more"></div>
+</dialog>
+
+<dialog id="draws" aria-label="Draw">
+  <div class="top"><h2>Draw</h2><button class="close">Close</button></div>
+  <div class="many" id="shapes"></div>
+  <p class="dim">Tap where each point goes. To aim, drag instead: the point goes where the lines cross when you let go. Then tap the drawing to be alerted when a candle closes past it.</p>
+  <h2 id="waiting"></h2>
+  <ul id="alerts"></ul>
+  <p class="dim">Alerts only go off while this page is open and on the screen. When you come back, it checks the candles you missed.</p>
+</dialog>
+
+<dialog id="drawing" aria-labelledby="what">
+  <div class="top"><h2 id="what"></h2><button class="close">Close</button></div>
+  <label><input type="checkbox" id="above"> <span></span></label>
+  <label><input type="checkbox" id="below"> <span></span></label>
+  <p class="dim" id="why"></p>
+  <div class="many"><button id="again">Place again</button><button id="delete" class="down">Delete</button></div>
 </dialog>
 
 <dialog id="looks" aria-label="Chart">

@@ -666,6 +666,22 @@ A right click on a line or rectangle offers an alert for a candle of the open ti
 
 Not tested on live prices: stocks, and futures contracts.
 
+**On the phone** there are three shapes, a line, a horizontal line and a rectangle, with the same alerts.
+
+- **Same code:** the shapes, their prices and what a finger touches come from `pkg/chart`. The page only keeps the points.
+- **Checking:** when a candle should have ended, the page asks Binance for the finished candles of that pair and timeframe. That also finds what was missed while it was closed, so there is one way instead of two.
+- **No messages while it is closed.** Phones stop pages that don't show, so that would need a server.
+- **Not shared** with the PC, like the rest of the phone's settings.
+
+| Check, in Chrome at phone size, with touches | Result |
+|---|---|
+| Four 15m alerts that waited 10 hours, against a separate calculation | Three went off at the same candle and price, and the fourth rightly kept waiting |
+| A rectangle drawn with a tap and a drag, with both alerts, on live 1m prices | The one above went off when the minute closed. The one below kept waiting. |
+| Two fingers while drawing, cancelling, placing again, deleting, and loading the page again | All worked |
+| Tests | 292 of 292 pass |
+
+Not tested: a real phone, and futures contracts.
+
 ## Setup
 
 See the [README](../README.md#build-it).

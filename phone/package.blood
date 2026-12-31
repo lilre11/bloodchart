@@ -2,7 +2,7 @@
 Package {
     name: "charts.phone"
     caps: []
-    ffi: Ffi { symbols: ["chart_frame", "chart_indicators", "chart_settings"] }
+    ffi: Ffi { symbols: ["chart_frame", "chart_indicators", "chart_settings", "chart_point", "chart_hit", "chart_edge"] }
     deps: [
         Dep { name: "charts.core", caps: [] }
         Dep { name: "charts.chart", caps: [], allow_ffi: true }

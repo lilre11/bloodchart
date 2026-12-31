@@ -18,6 +18,10 @@ const DOWN_LINE: ui.Color = ui.Color.srgb(239, 83, 80, 0.75)
 /// Indicator colours, in the order they were added.
 const INKS: [ui.Color; 4] = [ui.Color.srgb(66, 182, 245, 1.0), ui.Color.srgb(255, 128, 80, 1.0), ui.Color.srgb(190, 110, 220, 1.0), ui.Color.srgb(240, 220, 90, 1.0)]
 
+/// How near a finger must be to a line, and to a candle's price for a point to go there.
+const FINGER: f64 = 18.0
+const SNAP: f64 = 14.0
+
 /// Most indicators at once. A phone has no room for more.
 pub const MOST_SPECS: u64 = 4
 
@@ -111,24 +115,83 @@ fn shown_price(p: f64, base: Option<f64>, decimals: u64) -> str {
     if base is .Some(from) { charts.chart.show_percent(charts.chart.percent_of(p, from), 2) } else { charts.chart.show_price(p, decimals) }
 }
 
-/// Lays out a chart. Without candles, or without room, the picture is empty.
-pub fn picture(bars: [charts.core.Bar], specs: [charts.indicators.Spec], zone: [charts.chart.Shift], view: View) -> Picture {
-    let n = bars.len
+/// A drawing on the chart. One that is being made, or whose menu is open, shows its points.
+pub struct Drawn { pub what: charts.chart.Drawing, pub marked: bool = false }
+
+/// The view with its camera where it can be, the width of the plot, its height with the panes under it,
+/// and the height of one pane and of the price chart.
+@derive(Copy)
+struct Room { cam: charts.chart.Camera, w: f64, full: f64, tall: f64, h: f64 }
+
+fn room_of(n: u64, specs: [charts.indicators.Spec], view: View) -> Room {
     let w = std.num.max<f64>(view.w - AXIS_W, 1.0)
     let full = std.num.max<f64>(view.h - AXIS_H, 1.0)
     let cam = view.cam
     cam.keep_in_view(n, w)
+    let below: f64 = 0.0
+    for i in 0..std.num.min<u64>(specs.len, MOST_SPECS) { if !specs[i].kind.over_price() { below += 1.0 } }
+    // The price chart keeps at least 40% of the room.
+    let tall = std.num.min<f64>(110.0, full * 0.6 / std.num.max<f64>(below, 1.0)).floor()
+    Room { cam, w, full, tall, h: std.num.max<f64>(full - tall * below, 1.0) }
+}
+
+/// How the price chart is being looked at.
+fn eye_of(bars: [charts.core.Bar], specs: [charts.indicators.Spec], view: View) -> Option<charts.chart.Eye> {
+    let r = room_of(bars.len, specs, view)
+    .Some(charts.chart.Eye { step_ms: view.step_ms, cam: r.cam, sc: charts.chart.fit(bars, r.cam, r.w, r.h, view.log)?, w: r.w, decimals: charts.core.decimals(bars) })
+}
+
+/// The time and price at a place in the plot: at the middle of a candle, and at one of that candle's
+/// prices if one is near. Outside it, the nearest place inside.
+pub fn point(bars: [charts.core.Bar], specs: [charts.indicators.Spec], view: View, x: f64, y: f64) -> Option<charts.chart.Point> {
+    let e = eye_of(bars, specs, view)?
+    let (x, y) = (std.num.clamp<f64>(x, 0.0, e.w - 1.0), std.num.clamp<f64>(y, 0.0, e.sc.h))
+    let near: Option<f64> = .None
+    if e.cam.pick(x, e.w, bars.len) is .Some(i) {
+        let b = charts.chart.as_shown(bars, i, e.cam.look)
+        let prices: Vec<f64> = if e.cam.look == .Line { [b.close] } else { [b.high, b.low, b.open, b.close] }
+        near = charts.chart.snap(prices, y, e.sc, SNAP)
+    }
+    let unit = std.f64.pow(10.0, e.decimals.to_f64())
+    .Some(charts.chart.Point { ms: charts.chart.when(bars, e.step_ms, e.cam.at(x, e.w).floor() + 0.5), price: near ?? (e.sc.price(y) * unit).round() / unit })
+}
+
+/// Which drawing a finger touches: the one nearest to its middle, and the newest of several. Shaded
+/// parts are under every line.
+pub fn touched(bars: [charts.core.Bar], specs: [charts.indicators.Spec], drawn: [Drawn], view: View, x: f64, y: f64) -> Option<u64> {
+    let e = eye_of(bars, specs, view)?
+    if x < 0.0 || x >= e.w || y < 0.0 || y >= e.sc.h { return .None }
+    let best: Option<u64> = .None
+    let near = FINGER
+    for i in 0..drawn.len {
+        for k in drawn[i].what.art(bars, e).lines {
+            let far = k.away((x, y))
+            if far <= near {
+                near = far
+                best = .Some(i)
+            }
+        }
+    }
+    if best is .Some(_) { return best }
+    let i = drawn.len
+    while i > 0 {
+        i -= 1
+        if drawn[i].what.covers((x, y), bars, e) { return .Some(i) }
+    }
+    .None
+}
+
+/// Lays out a chart. Without candles, or without room, the picture is empty.
+pub fn picture(bars: [charts.core.Bar], specs: [charts.indicators.Spec], drawn: [Drawn], zone: [charts.chart.Shift], view: View) -> Picture {
+    let n = bars.len
+    let r = room_of(n, specs, view)
+    let (cam, w, full, tall, h) = (r.cam, r.w, r.full, r.tall, r.h)
     let out = Picture { cam, w, h: full }
     let series: Vec<charts.indicators.Series> = []
-    let below: u64 = 0
     for spec in specs {
         if series.len() == MOST_SPECS { break }
-        if !spec.kind.over_price() { below += 1 }
         series.push(charts.indicators.Series.new(spec, bars))
     }
-    // The price chart keeps at least 40% of the room.
-    let tall = std.num.min<f64>(110.0, full * 0.6 / std.num.max<f64>(below.to_f64(), 1.0)).floor()
-    let h = std.num.max<f64>(full - tall * below.to_f64(), 1.0)
     let .Some(sc) = charts.chart.fit(bars, cam, w, h, view.log) else { return out }
     let decimals = charts.core.decimals(bars)
 
@@ -176,6 +239,14 @@ pub fn picture(bars: [charts.core.Bar], specs: [charts.indicators.Spec], zone: [
         if s.spec.kind != .Ichimoku { continue }
         for t in charts.chart.cloud(n + s.spec.ahead(), { j => s.value(bars, j, 2) }, { j => s.value(bars, j, 3) }, cam, sc, w, charts.chart.MOST_CLOUD / clouded) { out.tris.push(t) }
     }
+    let eye = charts.chart.Eye { step_ms: view.step_ms, cam, sc, w, decimals }
+    for d in drawn {
+        for r in d.what.art(bars, eye).rects {
+            // Kept above the panes.
+            let (top, bottom) = (std.num.clamp<f64>(r.at.y.to_f64(), 0.0, h), std.num.clamp<f64>((r.at.y + r.at.h).to_f64(), 0.0, h))
+            if bottom > top { out.rects.push(ui.PaintRect { at: ui.Rect { x: r.at.x, y: top.to_f32(), w: r.at.w, h: (bottom - top).to_f32() }, fill: r.fill }) }
+        }
+    }
     let traded: Option<charts.chart.Profile> = .None
     let from = out.rects.len()
     for i in 0..series.len() {
@@ -202,6 +273,13 @@ pub fn picture(bars: [charts.core.Bar], specs: [charts.indicators.Spec], zone: [
         for k in 0..std.num.min<u64>(kind.lines(), 2) { traces.push(charts.chart.trace(series[p.i].at, k, cam, p.pane, w, line_ink(kind, p.i, k))) }
     }
     out.strokes = charts.chart.strokes(traces, charts.chart.MOST_STROKES)
+    for d in drawn {
+        for k in d.what.art(bars, eye).lines { out.strokes.push(charts.chart.Stroke { x0: k.a.0, y0: k.a.1, x1: k.b.0, y1: k.b.1, ink: k.ink, top: 0.0, bottom: h }) }
+        if !d.marked { continue }
+        let ends: Vec<(f64, f64)> = [eye.spot(bars, d.what.shape, d.what.a)]
+        if d.what.shape.clicks() > 1 { ends.push(eye.spot(bars, d.what.shape, d.what.b)) }
+        for p in ends { if p.0 >= 0.0 && p.0 <= w && p.1 >= 0.0 && p.1 <= h { mark(mut out, p.0 - 4.0, p.1 - 4.0, 8.0, 8.0, WHITE) } }
+    }
 
     // The last price and its tag, with the time its candle has left.
     mark(mut out, w, 0.0, 1.0, full, LINE)

@@ -104,8 +104,10 @@ The phone version is a web page that runs the same chart code. Open **<https://e
 
 - **It shows** live charts of the same Binance pairs, in the same timeframes, with a watchlist, up to 4 indicators, Heikin Ashi, lines, log scale and percentages.
 - **Touch:** drag to move, pinch to zoom, and hold a finger on the chart to read a candle. A tap puts that away, and a double tap goes to the newest candle.
-- **It doesn't have** Istanbul and US stocks, because Yahoo doesn't let web pages read its prices. Drawings, alerts, paper trading, replay, comparing and Lua are also only on Windows.
-- **Nothing is shared** between the phone and the PC. The phone keeps its settings and the last chart in its browser, and connects only to Binance and the server the page is on.
+- **Draw** has a line, a horizontal line and a rectangle. Tap where each point goes, or drag to aim and let go. Tap a drawing to be alerted when a candle closes above or below it, to place it again or to delete it.
+- **Alerts only go off while the page is open and on the screen.** When you come back, it checks the candles you missed.
+- **It doesn't have** Istanbul and US stocks, because Yahoo doesn't let web pages read its prices. The other drawing tools, alerts on a price, paper trading, replay, comparing and Lua are also only on Windows.
+- **Nothing is shared** between the phone and the PC. The phone keeps its settings, drawings, alerts and the last chart in its browser, and connects only to Binance and the server the page is on.
 
 ## Paper trading and replay
 
@@ -183,7 +185,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
-| Automated tests | 289 pass |
+| Automated tests | 292 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

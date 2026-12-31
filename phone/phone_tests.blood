@@ -22,7 +22,7 @@ fn says(p: Picture, part: str) -> bool {
 test "every indicator fits on a phone, and nothing leaves its place" {
     let bars = waves(400)
     for kind in charts.indicators.KINDS {
-        let p = picture(bars, [charts.indicators.usual(kind), charts.indicators.usual(.Rsi)], [], upright(400))
+        let p = picture(bars, [charts.indicators.usual(kind), charts.indicators.usual(.Rsi)], [], [], upright(400))
         assert says(p, if kind == .Bollinger { "BB" } else { kind.name() }) && says(p, "RSI 14")
         for x in p.words { assert x.y > 0.0 && x.y < 560.0 && x.x >= 0.0 && x.x < 375.0 }
         for r in p.rects { assert r.at.y >= -1.0 && r.at.y + r.at.h <= p.h.to_f32() + 1.0 }
@@ -30,22 +30,22 @@ test "every indicator fits on a phone, and nothing leaves its place" {
         for k in p.strokes { assert k.bottom <= p.h && k.top >= 0.0 }
     }
     let many = [charts.indicators.usual(.Rsi), charts.indicators.usual(.Macd), charts.indicators.usual(.Atr), charts.indicators.usual(.Stochastic), charts.indicators.usual(.Sma)]
-    assert !says(picture(bars, many, [], upright(400)), "SMA")
+    assert !says(picture(bars, many, [], [], upright(400)), "SMA")
 }
 
 test "the crosshair tells about its candle" {
     let bars = waves(400)
     let v = upright(400)
-    assert !says(picture(bars, [], [], v), "Vol")
+    assert !says(picture(bars, [], [], [], v), "Vol")
     // The middle of candle 380.
     let x = v.cam.x(380.5, 375.0 - AXIS_W)
     v.cross = .Some((x, 200.0))
-    let p = picture(bars, [], [], v)
+    let p = picture(bars, [], [], [], v)
     assert says(p, "C ${charts.chart.show_price(bars[380].close, charts.core.decimals(bars))}") && says(p, "Vol")
     assert says(p, charts.chart.show_time(bars[380].open_ms, "%a %d %b %Y  %H:%M"))
     // Beside the plot, or right of the last candle, there is none.
     v.cross = .Some((370.0, 200.0))
-    assert !says(picture(bars, [], [], v), "Vol")
+    assert !says(picture(bars, [], [], [], v), "Vol")
 }
 
 test "percentages, the time left and an empty chart" {
@@ -53,11 +53,11 @@ test "percentages, the time left and an empty chart" {
     let v = upright(400)
     v.percent = true
     v.now_ms = bars[399].open_ms + 60_000
-    let p = picture(bars, [], [], v)
+    let p = picture(bars, [], [], [], v)
     assert says(p, "59:00") && says(p, "%")
-    let none = picture([], [charts.indicators.usual(.Rsi)], [], v)
+    let none = picture([], [charts.indicators.usual(.Rsi)], [], [], v)
     assert none.words.is_empty() && none.rects.is_empty()
-    let one = picture(bars[0..1], [charts.indicators.usual(.Ichimoku)], [], View { cam: charts.chart.Camera { right: 900.0 }, w: 1.0, h: 1.0, step_ms: 3_600_000 })
+    let one = picture(bars[0..1], [charts.indicators.usual(.Ichimoku)], [], [], View { cam: charts.chart.Camera { right: 900.0 }, w: 1.0, h: 1.0, step_ms: 3_600_000 })
     assert one.cam.right < 100.0
 }
 
@@ -74,8 +74,8 @@ test "a picture crosses over in numbers and text" {
     let text: Vec<u8> = []
     for _ in 0..4000u64 { text.push(0) }
     let view = [303.0f64, 7.0, 0.0, 375.0, 560.0, 3600000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    let n = chart_frame(flat, spec, [], view, mut out, mut text).to_u64()
-    let p = picture(bars, [charts.indicators.Spec { kind: .Bollinger, a: 20, width: 2.5 }], [], upright(300))
+    let n = chart_frame(flat, spec, [], [], view, mut out, mut text).to_u64()
+    let p = picture(bars, [charts.indicators.Spec { kind: .Bollinger, a: 20, width: 2.5 }], [], [], upright(300))
     assert n == 1 + p.tris.len() + p.rects.len() + p.strokes.len() + p.marks.len() + p.words.len()
     assert out[0] == 0.0 && out[1] == 303.0 && out[3] == 375.0 - AXIS_W
     let at = (n - 1) * RECORD
@@ -86,11 +86,11 @@ test "a picture crosses over in numbers and text" {
     let first = (1 + p.tris.len()) * RECORD
     assert out[first] == 2.0 && out[first + 7] != out[first + 9]
     view[12] = 1.0
-    assert chart_frame(flat, spec, [], view, mut out, mut text).to_u64() == n && out[first + 7] == out[first + 9]
+    assert chart_frame(flat, spec, [], [], view, mut out, mut text).to_u64() == n && out[first + 7] == out[first + 9]
     // Too little room leaves the rest out instead of failing.
     let few: Vec<f64> = []
     for _ in 0..RECORD * 5 { few.push(0.0) }
-    assert chart_frame(flat, spec, [], view, mut few, mut text) == 5
+    assert chart_frame(flat, spec, [], [], view, mut few, mut text) == 5
     assert chart_indicators(mut text) > 80
 }
 
@@ -100,10 +100,65 @@ test "the last price can be read on its tag in every theme" {
         for rises in [true, false] {
             let n = bars.len()
             bars[n - 1].close = if rises { bars[n - 1].open + 0.2 } else { bars[n - 1].open - 0.2 }
-            let p = picture(bars, [], [], View { theme, ..upright(400) })
+            let p = picture(bars, [], [], [], View { theme, ..upright(400) })
             let price = charts.chart.show_price(bars[n - 1].close, charts.core.decimals(bars))
             for x in p.words { if x.text == price && x.x > p.w { assert x.ink == theme.over(if rises { charts.chart.UP } else { charts.chart.DOWN }) } }
             assert says(p, price)
         }
     }
+}
+
+fn drawing(shape: charts.chart.Shape, a: charts.chart.Point, b: charts.chart.Point) -> Drawn { Drawn { what: charts.chart.Drawing { id: 1, symbol: "", shape, a, b } } }
+
+/// The middle of candle `i` of `waves`, at a height of the plot.
+fn spot_on(e: charts.chart.Eye, i: i64, y: f64) -> charts.chart.Point { charts.chart.Point { ms: 1_764_547_200_000 + i * 3_600_000 + 1_800_000, price: e.sc.price(y) } }
+
+test "a point goes to the middle of its candle, and to its price if that is near" {
+    let bars = waves(400)
+    let v = upright(400)
+    let e = eye_of(bars, [], v) ?? fail std.Malformed { at: 0 }
+    let x = e.cam.x(380.2, e.w)
+    let p = point(bars, [], v, x, e.sc.y(bars[380].high) - 5.0) ?? fail std.Malformed { at: 0 }
+    assert p.ms == bars[380].open_ms + 1_800_000 && p.price == bars[380].high
+    let away = point(bars, [], v, x, e.sc.y(bars[380].high) - 60.0) ?? fail std.Malformed { at: 0 }
+    assert away.price > bars[380].high + 0.1
+    // Beside the plot it stays inside, and it can be later than the last candle.
+    let late = point(bars, [], v, 9000.0, -50.0) ?? fail std.Malformed { at: 0 }
+    assert late.ms > bars[399].open_ms && (e.sc.y(late.price) - 0.0).abs() < 1.0
+    assert point([], [], v, 10.0, 10.0) is .None
+}
+
+test "drawings show over the prices only, and a finger finds them" {
+    let bars = waves(400)
+    let v = upright(400)
+    let rsi = [charts.indicators.usual(.Rsi)]
+    let e = eye_of(bars, rsi, v) ?? fail std.Malformed { at: 0 }
+    // The rectangle goes on far below the prices.
+    let drawn = [drawing(.Zone, spot_on(e, 370, 100.0), spot_on(e, 385, 900.0)), drawing(.Line, spot_on(e, 365, 50.0), spot_on(e, 395, 50.0))]
+    let (before, p) = (picture(bars, rsi, [], [], v), picture(bars, rsi, drawn, [], v))
+    assert p.strokes.len() == before.strokes.len() + 5 && p.rects.len() == before.rects.len() + 1 && p.marks.len() == before.marks.len()
+    for r in p.rects { if r.fill == charts.chart.SHADE { assert (r.at.y + r.at.h).to_f64() <= e.sc.h + 0.01 } }
+    drawn[1].marked = true
+    assert picture(bars, rsi, drawn, [], v).marks.len() == before.marks.len() + 2
+    let x = e.cam.x(378.0, e.w)
+    assert touched(bars, rsi, drawn, v, x, 60.0) == .Some(1)
+    assert touched(bars, rsi, drawn, v, x, 200.0) == .Some(0)
+    assert touched(bars, rsi, drawn, v, x, 20.0) is .None && touched(bars, rsi, drawn, v, x, e.sc.h + 20.0) is .None
+}
+
+test "what the page asks about drawings crosses over" {
+    let bars = waves(300)
+    let flat: Vec<f64> = []
+    for b in bars { for x in [b.open_ms.to_f64(), b.open, b.high, b.low, b.close, b.volume] { flat.push(x) } }
+    let view = [303.0f64, 7.0, 0.0, 375.0, 560.0, 3600000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let got = [0.0f64, 0.0]
+    assert chart_point(flat, [], view, 200.0, 200.0, mut got) == 1
+    assert point(bars, [], upright(300), 200.0, 200.0) == .Some(charts.chart.Point { ms: got[0].to_i64(), price: got[1] })
+    let level = [1.0f64, got[0], got[1], got[0], got[1], 0.0]
+    let e = eye_of(bars, [], upright(300)) ?? fail std.Malformed { at: 0 }
+    assert chart_hit(flat, [], level, view, 20.0, e.sc.y(got[1])) == 1 && chart_hit(flat, [], [], view, 20.0, 200.0) == 0
+    assert chart_edge([0.0, 1000.0, 100.0, 2000.0, 200.0, 0.0], 1, 3000.0, 0) == 300.0
+    assert (chart_edge([0.0, 1000.0, 100.0, 2000.0, 200.0, 0.0], 1, 3000.0, 1) - 400.0).abs() < 0.0001
+    assert chart_edge([2.0, 1000.0, 100.0, 2000.0, 200.0, 0.0], 0, 3000.0, 0) == 100.0
+    assert chart_edge([0.0, 1000.0, 100.0, 1000.0, 200.0, 0.0], 1, 3000.0, 0).is_nan() && chart_edge([], 1, 0.0, 0).is_nan()
 }

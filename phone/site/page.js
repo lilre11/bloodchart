@@ -5,7 +5,7 @@
 const $ = (id) => document.getElementById(id);
 const MINUTE = 60e3, DAY = 864e5, MONTH = 2629746e3;
 const FRAMES = { '1m': MINUTE, '3m': 3 * MINUTE, '5m': 5 * MINUTE, '15m': 15 * MINUTE, '30m': 30 * MINUTE, '1h': 60 * MINUTE, '2h': 120 * MINUTE, '4h': 240 * MINUTE, '1d': DAY, '1w': 7 * DAY, '1M': MONTH };
-const PAGE = 1000, MOST_BARS = 10000, MOST_SPECS = 4, MOST_WATCHED = 40, KEPT = 300, AXIS_W = 66;
+const PAGE = 1000, MOST_BARS = 10000, MOST_SPECS = 4, MOST_WATCHED = 40, KEPT = 300, AXIS_W = 66, MOST_DRAWN = 20, MOST_ALERTS = 20;
 const NAME = /^[A-Z0-9]+(\.P)?$/;
 
 // ---- Settings, kept in the browser ----
@@ -13,7 +13,7 @@ const NAME = /^[A-Z0-9]+(\.P)?$/;
 const saved = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Private windows may keep nothing. */ } };
 
-const set = { symbol: 'BTCUSDT', tf: '1h', watch: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], specs: [], look: 0, log: false, percent: false, blood: false };
+const set = { symbol: 'BTCUSDT', tf: '1h', watch: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], specs: [], look: 0, log: false, percent: false, blood: false, drawings: [], alerts: [] };
 {
   const was = saved('charts') || {};
   if (NAME.test(was.symbol)) set.symbol = was.symbol;
@@ -24,6 +24,9 @@ const set = { symbol: 'BTCUSDT', tf: '1h', watch: ['BTCUSDT', 'ETHUSDT', 'SOLUSD
   set.log = was.log === true;
   set.percent = was.percent === true;
   set.blood = was.blood === true;
+  const point = (p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
+  if (Array.isArray(was.drawings)) set.drawings = was.drawings.filter((d) => Number.isInteger(d?.id) && NAME.test(d.symbol) && [0, 1, 2].includes(d.shape) && point(d.a) && point(d.b));
+  if (Array.isArray(was.alerts)) set.alerts = was.alerts.filter((a) => Number.isInteger(a?.id) && NAME.test(a.symbol) && Object.hasOwn(FRAMES, a.tf) && [a.from, a.fired, a.price].every(Number.isFinite) && typeof a.about === 'string' && (a.fired || set.drawings.some((d) => d.id === a.drawing)));
 }
 const store = () => keep('charts', { ...set, specs: set.specs.map(({ kind, text }) => ({ kind, text })) });
 
@@ -47,7 +50,7 @@ async function load() {
   if (!got.ok) throw new Error('chart.wasm is missing');
   wasm = (await WebAssembly.instantiate(await got.arrayBuffer())).instance.exports;
   wasm.__wasm_call_ctors();
-  slots = { out: alloc(ROOM * 8), text: alloc(TEXT_ROOM), specs: alloc(8 * 5 * (MOST_SPECS + 1)), zone: alloc(8 * 256), view: alloc(8 * 13) };
+  slots = { out: alloc(ROOM * 8), text: alloc(TEXT_ROOM), specs: alloc(8 * 5 * (MOST_SPECS + 1)), zone: alloc(8 * 256), view: alloc(8 * 13), drawings: alloc(8 * 6 * (MOST_DRAWN + 1)), point: alloc(16) };
   const n = wasm.chart_indicators(slots.text, TEXT_ROOM) >>> 0;
   kinds = readText(slots.text, n).trimEnd().split('\n').map((line) => { const [name, text] = line.split('\t'); return { name, text: text || '' }; });
   set.specs = set.specs.filter((s) => settings(s.kind, s.text));
@@ -93,8 +96,8 @@ async function ask(url) {
   if (!r.ok) throw new Error(`Binance answered ${r.status}`);
   return r.json();
 }
-async function candles(symbol, tf, limit, end) {
-  const rows = await ask(`${rest(symbol)}/klines?symbol=${wire(symbol)}&interval=${tf}&limit=${limit}${end ? `&endTime=${end}` : ''}`);
+async function candles(symbol, tf, limit, end, start) {
+  const rows = await ask(`${rest(symbol)}/klines?symbol=${wire(symbol)}&interval=${tf}&limit=${limit}${end ? `&endTime=${end}` : ''}${start ? `&startTime=${start}` : ''}`);
   return rows.map((k) => [k[0], +k[1], +k[2], +k[3], +k[4], +k[5]]);
 }
 
@@ -139,6 +142,7 @@ function open(symbol, tf) {
   store();
   cross = null;
   speed = 0;
+  stop();
   $('name').textContent = symbol;
   for (const b of $('frames').children) {
     b.setAttribute('aria-pressed', b.textContent === tf);
@@ -286,8 +290,8 @@ function zone() {
   return now.zone;
 }
 
-/** Asks the chart's code what to paint. Returns its records and texts. */
-function layout(w, h) {
+/** Writes the candles, indicators and view where the chart's code reads them. Returns how it finds them. */
+function prepare(w, h) {
   const { bars } = now, n = bars.length;
   if (n > mem.room) {
     if (mem.bars) wasm.blood_free(mem.bars, mem.room * 48);
@@ -300,10 +304,24 @@ function layout(w, h) {
   mem.written = n;
   const specs = set.specs.flatMap((s) => s.numbers ??= settings(s.kind, s.text));
   numbers(slots.specs, specs.length).set(specs);
-  const shifts = zone();
-  numbers(slots.zone, shifts.length).set(shifts);
   numbers(slots.view, 13).set([now.right, now.per, set.look, w, h, step(), +set.log, +set.percent, document.hidden ? 0 : Date.now(), +!!cross, cross?.[0] ?? 0, cross?.[1] ?? 0, +set.blood]);
-  const count = wasm.chart_frame(mem.bars, n * 6, slots.specs, specs.length, slots.zone, shifts.length, slots.view, 13, slots.out, ROOM, slots.text, TEXT_ROOM) >>> 0;
+  return [mem.bars, n * 6, slots.specs, specs.length];
+}
+
+/** Asks the chart's code what to paint. Returns its records and texts. */
+function layout(w, h) {
+  const shifts = zone();
+  const from = prepare(w, h), drawn = mine().map((d) => flat(d, d.id === picked));
+  // The one being placed isn't shown where it was, but up to the finger.
+  if (placing) {
+    const at = mine().findIndex((d) => d.id === placing.id);
+    if (at >= 0) drawn.splice(at, 1);
+    const to = cross && pointAt(...cross), a = placing.first ?? (placing.shape === 1 ? to : null);
+    if (a) drawn.push(flat({ shape: placing.shape, a, b: to ?? a }, true));
+  }
+  numbers(slots.zone, shifts.length).set(shifts);
+  numbers(slots.drawings, drawn.length * 6).set(drawn.flat());
+  const count = wasm.chart_frame(...from, slots.drawings, drawn.length * 6, slots.zone, shifts.length, slots.view, 13, slots.out, ROOM, slots.text, TEXT_ROOM) >>> 0;
   return [numbers(slots.out, count * RECORD), new Uint8Array(wasm.memory.buffer, slots.text, TEXT_ROOM)];
 }
 
@@ -369,6 +387,158 @@ function draw() {
   older();
 }
 
+// ---- Drawings ----
+
+const SHAPES = ['Line', 'Horizontal line', 'Rectangle'];
+/** The drawing whose menu is open, and what is being placed: its shape, its id if it is there already, and its first point. */
+let picked = 0, placing = null;
+const mine = () => set.drawings.filter((d) => d.symbol === now.symbol);
+const flat = (d, marked = false) => [d.shape, ...d.a, ...d.b, +marked];
+
+/** The time and price at a place of the chart, or null. */
+function pointAt(x, y) {
+  const from = prepare(chart.clientWidth, chart.clientHeight);
+  return wasm.chart_point(...from, slots.view, 13, x, y, slots.point, 2) ? [...numbers(slots.point, 2)] : null;
+}
+/** The drawing at a place of the chart, if any. */
+function drawingAt(x, y) {
+  const all = mine();
+  if (!wasm || !now.bars.length || !all.length) return undefined;
+  const from = prepare(chart.clientWidth, chart.clientHeight);
+  numbers(slots.drawings, all.length * 6).set(all.flatMap((d) => flat(d)));
+  return all[wasm.chart_hit(...from, slots.drawings, all.length * 6, slots.view, 13, x, y) - 1];
+}
+/** Where a drawing is at a time: its price, or a rectangle's top or bottom. */
+function edge(d, above, ms) {
+  numbers(slots.drawings, 6).set(flat(d));
+  return wasm.chart_edge(slots.drawings, 6, +above, ms, +set.log);
+}
+
+function hint(text) { $('hint').hidden = !text; $('hint').firstElementChild.textContent = text; }
+function place(shape, id = 0) {
+  placing = { shape, id, first: null };
+  cross = null;
+  hint(shape === 1 ? 'Tap a price, or drag to aim' : 'Tap the first point, or drag to aim');
+  redraw();
+}
+function stop() { placing = null; hint(''); redraw(); }
+
+/** Puts a point of what is being placed on the chart. */
+function put(x, y) {
+  if (!wasm || !now.bars.length || x >= chart.clientWidth - AXIS_W) return;
+  const p = pointAt(x, y), { shape, id, first } = placing;
+  if (!p) return;
+  if (shape !== 1 && !first) { placing.first = p; hint(shape ? 'Now the opposite corner' : 'Now the second point'); redraw(); return; }
+  if (first && first[0] === p[0]) { hint('Choose another candle for the second point'); return; }
+  const at = { a: first ?? p, b: p }, old = set.drawings.find((d) => d.id === id);
+  if (old) Object.assign(old, at);
+  else set.drawings.push({ id: newId(set.drawings), symbol: now.symbol, shape, ...at });
+  store();
+  stop();
+}
+// Not the highest one plus 1: an alert that went off may still name a deleted drawing.
+const newId = (all) => Math.max(Date.now(), ...all.map((x) => x.id + 1));
+
+function openDrawing(d) {
+  picked = d.id;
+  $('what').textContent = SHAPES[d.shape];
+  const monthly = now.tf === '1M';
+  for (const id of ['above', 'below']) {
+    const above = id === 'above', box = $(id), has = () => set.alerts.find((a) => !a.fired && a.drawing === d.id && a.above === above && a.tf === now.tf);
+    box.nextElementSibling.textContent = `Alert when ${now.tf} closes ${id} ${d.shape === 2 ? above ? 'its top' : 'its bottom' : 'it'}`;
+    box.checked = !!has();
+    box.disabled = monthly;
+    box.onchange = () => {
+      const old = has();
+      if (old) set.alerts = set.alerts.filter((a) => a !== old);
+      else if (set.alerts.filter((a) => !a.fired).length >= MOST_ALERTS) { box.checked = false; $('why').textContent = `That is the most alerts at once: ${MOST_ALERTS}`; return; }
+      else set.alerts.push({ id: newId(set.alerts), symbol: now.symbol, tf: now.tf, drawing: d.id, above, about: d.shape === 2 ? 'rectangle' : 'line', from: Math.max(opening(Date.now(), now.tf), now.bars.at(-1)?.[0] ?? 0), fired: 0, price: 0 });
+      store();
+    };
+  }
+  $('why').textContent = monthly ? 'There are no closing alerts on 1M candles.' : 'It goes off once, at the end of a candle. For another timeframe, choose that first. Lines and rectangles go on past their ends.';
+  $('again').onclick = () => { $('drawing').close(); place(d.shape, d.id); };
+  $('delete').onclick = () => {
+    set.drawings = set.drawings.filter((x) => x !== d);
+    set.alerts = set.alerts.filter((a) => a.fired || a.drawing !== d.id);
+    store();
+    $('drawing').close();
+  };
+  show('drawing');
+}
+$('drawing').addEventListener('close', () => { picked = 0; redraw(); });
+$('stop').onclick = stop;
+
+// ---- Alerts ----
+
+/** When the candle that `t` is in opens. Weeks start on Monday, and time on a Thursday. */
+const opening = (t, tf) => t - (t - (tf === '1w' ? 4 * DAY : 0)) % FRAMES[tf];
+const tries = new Map();
+let judging = false;
+
+/** Looks at the candles that finished since, for every alert that waits. */
+async function judge() {
+  if (judging || document.hidden || !wasm) return;
+  judging = true;
+  try {
+    const late = set.alerts.filter((a) => !a.fired && Date.now() >= a.from + FRAMES[a.tf] + 1000);
+    for (const key of new Set(late.map((a) => `${a.symbol} ${a.tf}`))) {
+      const [symbol, tf] = key.split(' '), was = tries.get(key);
+      if (was?.at > Date.now()) continue;
+      const ours = () => set.alerts.filter((a) => !a.fired && a.symbol === symbol && a.tf === tf);
+      try {
+        const rows = await candles(symbol, tf, PAGE, 0, Math.min(...ours().map((a) => a.from)));
+        // The newest one can still change, unless it should have ended a while ago.
+        const done = rows.filter((k, i) => i + 1 < rows.length || Date.now() > k[0] + FRAMES[tf] + 30e3);
+        for (const k of done) for (const a of ours()) if (k[0] >= a.from) settle(a, k);
+        if (done.length) store();
+        tries.set(key, { at: Date.now() + (done.length ? 0 : 3000), wait: 3000 });
+      } catch {
+        const wait = Math.min((was?.wait ?? 3000) * 2, 60e3);
+        tries.set(key, { at: Date.now() + wait, wait });
+      }
+    }
+  } finally { judging = false; }
+}
+
+/** Checks a finished candle against the drawing, where that is at the middle of the candle. */
+function settle(a, k) {
+  a.from = k[0] + FRAMES[a.tf];
+  const d = set.drawings.find((x) => x.id === a.drawing), level = d ? edge(d, a.above, k[0] + FRAMES[a.tf] / 2) : NaN;
+  if (!(a.above ? k[4] > level : k[4] < level)) return;
+  a.fired = a.from;
+  a.price = level;
+  navigator.vibrate?.([200, 100, 200]);
+  fired();
+}
+
+const cross_out = (label, onclick) => { const b = make('button', { textContent: '×', onclick }); b.setAttribute('aria-label', label); return b; };
+const drop = (a) => { set.alerts = set.alerts.filter((x) => x !== a); store(); };
+/** The alerts that went off, newest first, until they are put away. */
+function fired() {
+  const all = set.alerts.filter((a) => a.fired).sort((a, b) => b.fired - a.fired);
+  const rows = all.slice(0, 3).map((a, i) => {
+    const when = new Date(a.fired).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    const more = i === 2 && all.length > 3 ? ` (and ${all.length - 3} more)` : '';
+    const go = make('button', { className: 'go', textContent: `${a.symbol} ${a.tf} closed ${a.above ? 'above' : 'below'} the ${a.about}, ${brief(a.price)}, ${when}${more}`, onclick: () => { if (a.symbol !== now.symbol || a.tf !== now.tf) open(a.symbol, a.tf); } });
+    return make('li', {}, go, cross_out('Dismiss', () => { drop(a); fired(); }));
+  });
+  $('fired').replaceChildren(...rows);
+  redraw();
+}
+
+const brief = (p) => (Number.isFinite(p) ? shown(+p.toPrecision(8)) : '');
+function draws() {
+  const full = mine().length >= MOST_DRAWN;
+  $('shapes').replaceChildren(...SHAPES.map((name, shape) => make('button', { textContent: name, disabled: full, onclick: () => { $('draws').close(); place(shape); } })));
+  const all = set.alerts.filter((a) => !a.fired);
+  $('waiting').textContent = all.length ? 'Alerts' : '';
+  $('alerts').replaceChildren(...all.map((a) => {
+    const d = set.drawings.find((x) => x.id === a.drawing), level = d ? edge(d, a.above, opening(Date.now(), a.tf) + FRAMES[a.tf] / 2) : NaN;
+    return make('li', {}, make('span', { textContent: `${a.symbol} ${a.tf} closes ${a.above ? 'above' : 'below'} ${brief(level)}` }), cross_out('Remove', () => { drop(a); draws(); }));
+  }));
+}
+
 const shown = (p) => { const s = p.toFixed(p >= 1000 ? 2 : 8); return p >= 1000 ? s : s.replace(/0+$/, '').replace(/\.(\d?)$/, (_, d) => `.${d.padEnd(2, '0')}`); };
 function moved(at, last, before) {
   const p = before > 0 ? (last / before - 1) * 100 : NaN;
@@ -381,7 +551,8 @@ function head() {
   const text = last === undefined ? '' : shown(last);
   if ($('price').textContent !== text) $('price').textContent = text;
   moved($('day'), last ?? 0, last === undefined ? 0 : now.day);
-  document.title = text ? `${text} ${now.symbol}` : 'Blood Charts';
+  const rang = set.alerts.filter((a) => a.fired).length;
+  document.title = (rang ? `(${rang} alert${rang > 1 ? 's' : ''}) ` : '') + (text ? `${text} ${now.symbol}` : 'Blood Charts');
   chart.setAttribute('aria-label', `${now.symbol} ${now.tf} chart${text ? `, last price ${text}` : ''}`);
 }
 
@@ -389,7 +560,7 @@ function head() {
 
 const HOLD_MS = 350, SLOP = 8, LIFT = 48;
 const fingers = new Map();
-let hold, reading = false, moving = false, tapped = 0, speed = 0, coast = 0;
+let hold, reading = false, moving = false, pinched = false, tapped = 0, speed = 0, coast = 0;
 
 /** Zooms by `factor`, and brings what was at `x` to `to`. */
 function zoom(factor, x, to = x) {
@@ -419,7 +590,11 @@ chart.addEventListener('pointerdown', (e) => {
   clearTimeout(hold);
   moving = false;
   if (fingers.size === 1 && e.pointerType !== 'mouse') hold = setTimeout(() => { reading = true; navigator.vibrate?.(10); read(e); }, HOLD_MS);
-  if (fingers.size > 1) reading = false;
+  if (fingers.size > 1) {
+    pinched = true;
+    reading = false;
+    if (placing) { cross = null; redraw(); }
+  }
 });
 chart.addEventListener('pointermove', (e) => {
   const f = fingers.get(e.pointerId);
@@ -427,6 +602,8 @@ chart.addEventListener('pointermove', (e) => {
   if (reading) { read(e); return; }
   if (!moving && fingers.size === 1 && Math.hypot(e.offsetX - f.x0, e.offsetY - f.y0) < SLOP) return;
   clearTimeout(hold);
+  // While something is being placed, one finger aims and two move the chart.
+  if (placing && !pinched) { reading = true; read(e); return; }
   moving = true;
   if (fingers.size === 1) {
     const dx = e.offsetX - f.x, dt = Math.max(1, e.timeStamp - f.t);
@@ -448,7 +625,16 @@ function lift(e) {
   fingers.delete(e.pointerId);
   clearTimeout(hold);
   if (fingers.size) { for (const o of fingers.values()) Object.assign(o, { x0: o.x, y0: o.y }); return; }
-  if (reading) { reading = false; return; }
+  const pinch = pinched;
+  pinched = false;
+  if (reading) {
+    reading = false;
+    if (!placing) return;
+    const at = cross;
+    if (e.pointerType !== 'mouse') cross = null;
+    if (at && e.type !== 'pointercancel') put(...at); else redraw();
+    return;
+  }
   if (moving) {
     // A finger that stopped before it left doesn't throw the chart.
     if (e.type === 'pointercancel' || e.timeStamp - f.t > 60 || Math.abs(speed) < 0.1 || e.pointerType === 'mouse') speed = 0;
@@ -456,6 +642,9 @@ function lift(e) {
     return;
   }
   if (e.type === 'pointercancel') return;
+  if (placing) { if (!pinch) put(e.offsetX, e.offsetY); return; }
+  const on = cross && e.pointerType !== 'mouse' ? undefined : drawingAt(e.offsetX, e.offsetY);
+  if (on) { tapped = 0; openDrawing(on); return; }
   if (e.timeStamp - tapped < 300) { tapped = 0; newest(); } else tapped = e.timeStamp;
   if (cross && e.pointerType !== 'mouse') { cross = null; redraw(); }
 }
@@ -583,6 +772,7 @@ for (const d of document.querySelectorAll('dialog')) {
   d.addEventListener('click', (e) => { if (e.target === d && e.clientY < d.getBoundingClientRect().top) d.close(); });
 }
 $('pair').onclick = $('open-pairs').onclick = openPairs;
+$('open-draws').onclick = () => { draws(); show('draws'); };
 $('open-tools').onclick = () => { tools(); show('tools'); };
 $('open-looks').onclick = () => { looks(); show('looks'); };
 
@@ -593,10 +783,11 @@ document.addEventListener('visibilitychange', () => {
     // Nothing runs while nobody looks. The newest candles are kept for the next start.
     hangUp();
     if (now.bars.length) keep('last', { symbol: now.symbol, tf: now.tf, bars: now.bars.slice(-KEPT) });
-  } else if (now.symbol) { retry = 1000; refresh(); connect(); watch(); }
+  } else if (now.symbol) { retry = 1000; refresh(); connect(); watch(); judge(); }
 });
 addEventListener('online', () => { if (now.symbol) { retry = 1000; refresh(); connect(); } });
 setInterval(() => {
+  judge();
   if (document.hidden || !now.bars.length) return;
   // A connection can die without a word. Even a quiet pair says something within two minutes.
   if (socket && Date.now() - heard > 120e3) connect();
@@ -604,5 +795,5 @@ setInterval(() => {
 }, 1000);
 new ResizeObserver(redraw).observe(chart);
 
-load().then(() => open(set.symbol, set.tf), (e) => { console.error(e); say("The chart can't start. Reload the page, or update your browser."); });
+load().then(() => { open(set.symbol, set.tf); fired(); judge(); }, (e) => { console.error(e); say("The chart can't start. Reload the page, or update your browser."); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

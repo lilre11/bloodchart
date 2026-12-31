@@ -6,6 +6,11 @@ const RECORD: u64 = 11
 /// Numbers a candle, an indicator and a clock change take on the way in.
 const BAR: u64 = 6
 const SPEC: u64 = 5
+/// And a drawing: 0 for a line, 1 for a horizontal one or 2 for a rectangle, the time and price of its
+/// two points, and whether those show.
+const DRAWING: u64 = 6
+/// Numbers a view takes.
+const VIEW: u64 = 13
 
 /// Records and text on their way out, as far as there is room, in the theme's colours.
 struct Pen { records: u64 = 0, bytes: u64 = 0, theme: charts.chart.Theme = .Dark }
@@ -38,37 +43,85 @@ fn Pen.write(mut p: Pen, mut text: [u8], what: str) -> u64 {
 
 fn kind_at(i: f64) -> charts.indicators.Kind { charts.indicators.KINDS[std.num.clamp<f64>(i, 0.0, (charts.indicators.KINDS.len - 1).to_f64()).to_u64()] }
 
-/// Lays out a chart, and returns how many records are in `out`. The first one is the view:
-/// the bar at its right edge, a bar's width, and the plot's size.
-///
-/// `bars`: open time, open, high, low, close and volume of each. `specs`: kind, three lengths and
-/// width of each. `zone`: time and offset of each clock change. `view`: right edge, bar width, look,
-/// width, height, candle length, log, percent, time, whether there is a crosshair, with its place, and the
-/// theme.
-@export("chart_frame")
-pub fn chart_frame(bars: [f64], specs: [f64], zone: [f64], view: [f64], mut out: [f64], mut text: [u8]) -> u32 {
-    if view.len < 13 { return 0 }
+fn read_bars(bars: [f64]) -> Vec<charts.core.Bar> {
     let all: Vec<charts.core.Bar> = Vec.with_capacity<charts.core.Bar>(bars.len / BAR)
     for i in 0..bars.len / BAR {
         let at = i * BAR
         all.push(charts.core.Bar { open_ms: bars[at].to_i64(), open: bars[at + 1], high: bars[at + 2], low: bars[at + 3], close: bars[at + 4], volume: bars[at + 5] })
     }
+    all
+}
+
+fn read_specs(specs: [f64]) -> Vec<charts.indicators.Spec> {
     let wanted: Vec<charts.indicators.Spec> = []
     for i in 0..specs.len / SPEC {
         let at = i * SPEC
         wanted.push(charts.indicators.Spec { kind: kind_at(specs[at]), a: specs[at + 1].to_u64(), b: specs[at + 2].to_u64(), c: specs[at + 3].to_u64(), width: specs[at + 4] })
     }
-    let shifts: Vec<charts.chart.Shift> = []
-    for i in 0..zone.len / 2 { shifts.push(charts.chart.Shift { from_ms: zone[i * 2].to_i64(), offset_ms: zone[i * 2 + 1].to_i64() }) }
+    wanted
+}
+
+fn read_drawings(from: [f64]) -> Vec<Drawn> {
+    let out: Vec<Drawn> = []
+    for i in 0..from.len / DRAWING {
+        let at = i * DRAWING
+        let shape: charts.chart.Shape = if from[at] == 2.0 { .Zone } else if from[at] == 1.0 { .Level } else { .Line }
+        let a = charts.chart.Point { ms: from[at + 1].to_i64(), price: from[at + 2] }
+        let b = charts.chart.Point { ms: from[at + 3].to_i64(), price: from[at + 4] }
+        out.push(Drawn { what: charts.chart.Drawing { id: i + 1, symbol: "", shape, a, b }, marked: from[at + 5] != 0.0 })
+    }
+    out
+}
+
+fn read_view(view: [f64]) -> View {
     let look: charts.chart.Look = if view[2] == 1.0 { .HeikinAshi } else if view[2] == 2.0 { .Line } else { .Candles }
-    let theme: charts.chart.Theme = if view[12] == 1.0 { .Blood } else { .Dark }
-    let p = picture(all, wanted, shifts, View {
+    View {
         cam: charts.chart.Camera { right: view[0], per_bar: std.num.clamp<f64>(view[1], 0.05, 80.0), look }
         w: view[3], h: view[4], step_ms: view[5].to_i64(), log: view[6] != 0.0, percent: view[7] != 0.0, now_ms: view[8].to_i64()
         cross: if view[9] != 0.0 { .Some((view[10], view[11])) } else { .None }
-        theme
-    })
-    let pen = Pen { theme }
+        theme: if view[12] == 1.0 { .Blood } else { .Dark }
+    }
+}
+
+/// Finds the time and price at a place of the chart. Returns whether there is one.
+@export("chart_point")
+pub fn chart_point(bars: [f64], specs: [f64], view: [f64], x: f64, y: f64, mut out: [f64]) -> u32 {
+    if view.len < VIEW || out.len < 2 { return 0 }
+    let .Some(p) = point(read_bars(bars), read_specs(specs), read_view(view), x, y) else { return 0 }
+    out[0] = p.ms.to_f64()
+    out[1] = p.price
+    1
+}
+
+/// Which drawing is at a place of the chart, counted from 1, or 0.
+@export("chart_hit")
+pub fn chart_hit(bars: [f64], specs: [f64], drawings: [f64], view: [f64], x: f64, y: f64) -> u32 {
+    if view.len < VIEW { return 0 }
+    if touched(read_bars(bars), read_specs(specs), read_drawings(drawings), read_view(view), x, y) is .Some(i) { i.to_u32() + 1 } else { 0 }
+}
+
+/// The price of a drawing at a time, or of a rectangle's top or bottom. Not a number if it has none.
+@export("chart_edge")
+pub fn chart_edge(drawing: [f64], above: u32, ms: f64, log: u32) -> f64 {
+    if drawing.len < DRAWING { return std.f64.NAN }
+    read_drawings(drawing)[0].what.edge(above != 0, ms.to_i64(), log != 0) ?? std.f64.NAN
+}
+
+/// Lays out a chart, and returns how many records are in `out`. The first one is the view:
+/// the bar at its right edge, a bar's width, and the plot's size.
+///
+/// `bars`: open time, open, high, low, close and volume of each. `specs`: kind, three lengths and
+/// width of each. `drawings`: `DRAWING` numbers of each. `zone`: time and offset of each clock change. `view`: right edge, bar width, look,
+/// width, height, candle length, log, percent, time, whether there is a crosshair, with its place, and the
+/// theme.
+@export("chart_frame")
+pub fn chart_frame(bars: [f64], specs: [f64], drawings: [f64], zone: [f64], view: [f64], mut out: [f64], mut text: [u8]) -> u32 {
+    if view.len < VIEW { return 0 }
+    let shifts: Vec<charts.chart.Shift> = []
+    for i in 0..zone.len / 2 { shifts.push(charts.chart.Shift { from_ms: zone[i * 2].to_i64(), offset_ms: zone[i * 2 + 1].to_i64() }) }
+    let seen = read_view(view)
+    let p = picture(read_bars(bars), read_specs(specs), read_drawings(drawings), shifts, seen)
+    let pen = Pen { theme: seen.theme }
     pen.put(mut out, 0.0, [p.cam.right, p.cam.per_bar, p.w, p.h, 0.0, 0.0], WHITE)
     for t in p.tris { pen.put(mut out, 1.0, [t.0.0, t.0.1, t.1.0, t.1.1, t.2.0, t.2.1], t.3) }
     for r in p.rects { pen.rect(mut out, 2.0, r) }
