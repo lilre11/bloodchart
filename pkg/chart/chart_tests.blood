@@ -513,3 +513,19 @@ test "a theme swaps the chart's own colours, and leaves chosen ones and drawings
     assert Theme.Dark.over(UP) == PLAIN && Theme.Blood.over(DOWN) == PLAIN
     assert Theme.Blood.ink(Theme.Blood.over(UP)) == GROUND
 }
+
+test "the edge of a line goes on past its ends, and a rectangle has two" {
+    let d = Drawing { id: 1, symbol: "BTCUSDT", shape: .Line, a: Point { ms: 1000, price: 100.0 }, b: Point { ms: 2000, price: 200.0 } }
+    assert near(d.edge(true, 1500, false) ?? 0.0, 150.0) && near(d.edge(false, 3000, false) ?? 0.0, 300.0)
+    // On a log scale the same line passes other prices.
+    assert near(d.edge(true, 3000, true) ?? 0.0, 400.0)
+    d.shape = .Zone
+    assert d.edge(true, 9000, false) == .Some(200.0) && d.edge(false, 9000, false) == .Some(100.0)
+    d.shape = .Level
+    assert d.edge(true, 9000, false) == .Some(100.0)
+    d.shape = .Circle
+    assert d.edge(true, 1500, false) is .None
+    d.shape = .Line
+    d.b.ms = 1000
+    assert d.edge(true, 1000, false) is .None
+}

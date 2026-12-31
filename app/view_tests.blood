@@ -809,3 +809,23 @@ test "the Blood theme has no blue left in the window, and is remembered" {
     let _ = s.on(.ToggleTheme)
     assert s.habits.theme == .Dark
 }
+
+test "the menu of a drawing's alerts opens at the mouse and works" {
+    let s = drawn_on_15m(.Zone)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    press(mut s, false, .AlertAt { x: 250.0, y: 150.0 })
+    let _ = w.step_with(s, mut sh, text, paint)
+    let items = ui.key("root").child("fly").child("items")
+    let at = w.rect_of(items) ?? fail std.Malformed { at: 0 }
+    assert at.x == over(250.0) && at.y == HEADER + 150.0
+    click(mut s, mut w, mut sh, text, items.child("above"))
+    assert s.alerts.len() == 1 && s.alerts[0].above && s.alerts[0].tf == "15m" && s.fly == .Shut
+    // In the corner it stays inside the window.
+    s.fly = .Alert { drawing: s.drawings[0].id, x: 1100.0, y: 590.0, price: 100.0 }
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    let low = w.rect_of(items) ?? fail std.Malformed { at: 0 }
+    assert low.x + low.w <= 1174.0 && low.y + low.h <= 600.0
+}

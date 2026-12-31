@@ -328,6 +328,7 @@ fn fly_tall(s: State) -> f64 {
         }
         .Look => (5 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * LINE_H
         .Magnet | .Sync => 3.0 * LINE_H
+        .Alert { drawing, .. } => if s.no_close(drawing).is_empty() { 3.0 * LINE_H } else { 2.0 * LINE_H }
         _ => 4.0 * LINE_H
     }
 }
@@ -345,7 +346,13 @@ fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
         let low_end = s.h - tall - 8.0
         // The chart's own button is at the bottom of the bar.
         let top = if s.fly == .Look { low_end } else { std.num.min<f64>(HEADER.to_f64() + row_top(row_of(owner(s.fly))), low_end) }
-        v.col("fly", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: TOOLS.to_f32() + 6.0, right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>
+        let left = TOOLS + 6.0
+        if s.fly is .Alert { x, y, .. } {
+            // At the mouse.
+            left = std.num.min<f64>(TOOLS + x.to_f64() + if s.split() && s.on_right { s.chart.w + 1.0 } else { 0.0 }, std.num.max<f64>(s.w - FLY_W - 8.0, 0.0))
+            top = std.num.min<f64>(HEADER.to_f64() + y.to_f64() + if s.split() { STRIP.to_f64() } else { 0.0 }, low_end)
+        }
+        v.col("fly", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>
             v.scroll("items", ui.Box { w: .Fixed { pt: FLY_W.to_f32() }, h: .Fixed { pt: tall.to_f32() }, gap: 0.0, pad: ui.Insets.xy(5.0, 5.0), style: look.panel }) { mut v => draw_items(s, look, mut v) }
         }
         return
@@ -413,6 +420,16 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
             if n > 0 && m > 0 && !s.habits.locked { draw_item("both", "Remove both", false, look, .DropIndicators { drawings: true }, mut v) }
         }
         .Group(i) => if i == ICONS_MENU { draw_icons(s, look, mut v) } else { draw_kinds(s, i, look, mut v) }
+        .Alert { drawing, price, .. } => {
+            let why = s.no_close(drawing)
+            if why.is_empty() {
+                for above in [true, false] {
+                    let side = if above { "above" } else { "below" }
+                    draw_item(side, "Alert when ${s.chart.tf.code()} closes $side", s.close_alert(drawing, above) is .Some(_), look, .AlertClose { drawing, above }, mut v)
+                }
+            } else { v.row("why", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("text", why, look.title) } }
+            draw_item("touch", "Alert when the price reaches ${show_short(price)}", false, look, .AlertPrice(price), mut v)
+        }
         .Shut => {}
     }
 }

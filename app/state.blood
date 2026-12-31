@@ -37,8 +37,8 @@ pub enum Act {
     Move { x: f32, y: f32, shift: bool = false, ctrl: bool = false }
     Drop
     Leave
-    /// An alert at a height in the plot.
-    AlertAt(f32)
+    /// An alert at a height in the plot, or a choice of alerts on the drawing there.
+    AlertAt { x: f32, y: f32 }
 }
 
 pub enum Msg {
@@ -134,6 +134,10 @@ pub enum Msg {
     /// Deletes an alert, waiting or gone off.
     DropAlert(u64)
     OpenAlert(u64)
+    /// Adds an alert at a price.
+    AlertPrice(f64)
+    /// Adds an alert for a candle that closes above or below a drawing, or takes it away again.
+    AlertClose { drawing: u64, above: bool }
     Tab(Tab)
     TicketKind(charts.paper.Kind)
     TicketSize(str)
@@ -217,7 +221,11 @@ pub struct Drag { pub grip: charts.chart.Grip, pub was: charts.chart.Drawing, pu
 
 /// What is open beside the toolbar.
 @derive(Copy, Eq, Show)
-pub enum Fly { Shut, Magnet, Bin, Cursors, Hide, Sync, Look, Group(u64) }
+pub enum Fly {
+    Shut, Magnet, Bin, Cursors, Hide, Sync, Look, Group(u64)
+    /// The alerts to choose from for a drawing, at a place in the active chart and its price.
+    Alert { drawing: u64, x: f32, y: f32, price: f64 }
+}
 
 /// What can be hidden.
 @derive(Copy, Eq, Show)
@@ -813,7 +821,7 @@ fn State.over(mut s: State, right: bool, act: Act) {
                 s.beside[0].at = .None
                 return
             }
-            .Grab { .. } | .AlertAt(_) => s.turn()
+            .Grab { .. } | .AlertAt { .. } => s.turn()
             .Drop => {}
         }
     }
@@ -928,12 +936,16 @@ fn State.act(mut s: State, act: Act) {
             }
         }
         .Leave => s.chart.at = .None
-        .AlertAt(y) => {
+        .AlertAt { x, y } => {
+            let p = (x.to_f64(), y.to_f64())
+            s.fly = .Shut
             // The right button ends a path, and gives up anything else that is being made.
             if s.tool is .Some(shape) && shape.open() && s.placed.len() > 1 { s.end_path() }
             else if s.busy() { s.put_down() }
-            else if s.scale() is .Some(sc) && y.to_f64() < s.chart.plot_h() {
-                s.add_alert(s.chart.rounded(sc.price(y.to_f64())))
+            else if s.scale() is .Some(sc) && p.1 < s.chart.plot_h() {
+                let price = s.chart.rounded(sc.price(p.1))
+                if s.alertable(p) is .Some(id) { s.fly = .Alert { drawing: id, x, y, price } }
+                else { s.add_alert(price) }
             }
         }
     }
@@ -1231,6 +1243,14 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.relist = true
             s.resave = true
         }
+        .AlertPrice(price) => {
+            s.fly = .Shut
+            s.add_alert(price)
+        }
+        .AlertClose { drawing, above } => {
+            s.fly = .Shut
+            s.toggle_close_alert(drawing, above)
+        }
         .OpenAlert(id) => {
             let i = s.alert_index(id) ?? return false
             s.go(s.alerts[i].symbol.clone())
@@ -1359,6 +1379,22 @@ fn State.alert_index(s: State, id: u64) -> Option<u64> {
 
 fn State.add_alert(mut s: State, price: f64) {
     let n = s.chart.bars.len()
+    if price <= 0.0 { s.alert_why = "Write a price above 0" }
+    else if s.next_alert() is .Some(id) {
+        s.push_alert(charts.alerts.Alert { id, symbol: s.chart.symbol.clone(), price, above: price >= s.chart.bars[n - 1].close })
+        s.alert_text = ""
+    }
+}
+
+fn State.push_alert(mut s: State, move a: charts.alerts.Alert) {
+    s.alerts.push(move a)
+    s.alert_why = ""
+    s.relist = true
+    s.resave = true
+}
+
+/// An id for a new alert on the open pair, or `None` after saying why there can't be one.
+fn State.next_alert(mut s: State) -> Option<u64> {
     let waiting: u64 = 0
     let id: u64 = 1
     for a in s.alerts {
@@ -1367,16 +1403,81 @@ fn State.add_alert(mut s: State, price: f64) {
     }
     if s.chart.file { s.alert_why = "Alerts need a live pair" }
     else if s.replay.on { s.alert_why = "Alerts need live prices. Leave the replay first." }
-    else if n == 0 { s.alert_why = "Wait for the chart to load" }
-    else if price <= 0.0 { s.alert_why = "Write a price above 0" }
+    else if s.chart.bars.is_empty() { s.alert_why = "Wait for the chart to load" }
     else if waiting >= MOST_ALERTS { s.alert_why = "That's the most alerts at once: $MOST_ALERTS" }
-    else {
-        s.alerts.push(charts.alerts.Alert { id, symbol: s.chart.symbol.clone(), price, above: price >= s.chart.bars[n - 1].close })
-        s.alert_text = ""
-        s.alert_why = ""
-        s.relist = true
-        s.resave = true
+    else { return .Some(id) }
+    .None
+}
+
+fn State.drawing(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.drawings.len() { if s.drawings[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The drawing at a place in the plot, if candles can close above or below it.
+fn State.alertable(s: State, p: (f64, f64)) -> Option<u64> {
+    if s.chart.file || s.replay.on || s.chart.bars.is_empty() || p.0 >= s.chart.plot_w() { return .None }
+    let d = s.drawings[s.seen_at(p)?.0]
+    let _ = d.edge(true, 0, false)?
+    .Some(d.id)
+}
+
+/// Why no alert can wait for the open chart's candles to close past a drawing, or empty. Stocks have
+/// nights without candles: lines cross those in one step, and longer candles don't start on the hour.
+pub fn State.no_close(s: State, drawing: u64) -> str {
+    let i = s.drawing(drawing) ?? return "The drawing is gone"
+    if s.chart.tf == .Mo1 { return "No closing alerts on 1M candles" }
+    if !charts.feed.is_stock(s.chart.symbol) { return "" }
+    if s.drawings[i].shape.slopes() { return "No closing alerts on a stock's sloping lines" }
+    if s.chart.tf.ms() > charts.core.Timeframe.M30.ms() { return "For stocks, closing alerts need 30m or less" }
+    ""
+}
+
+/// The waiting alert for the open chart's candles to close above or below a drawing.
+pub fn State.close_alert(s: State, drawing: u64, above: bool) -> Option<u64> {
+    for a in s.alerts { if a.fired_ms == 0 && a.drawing == drawing && a.above == above && a.tf == s.chart.tf.code() { return .Some(a.id) } }
+    .None
+}
+
+fn State.toggle_close_alert(mut s: State, drawing: u64, above: bool) {
+    if s.close_alert(drawing, above) is .Some(id) {
+        let _ = s.react(.DropAlert(id))
+        return
     }
+    let i = s.drawing(drawing) ?? return
+    if !s.no_close(drawing).is_empty() { return }
+    let .Some(id) = s.next_alert() else { return }
+    // From this minute on. A stock's prices are late, so its newest candle can be over by the clock.
+    let from = s.chart.bars[s.chart.bars.len() - 1].open_ms
+    if !charts.feed.is_stock(s.chart.symbol) { from = std.num.max<i64>(from, s.now_ms - s.now_ms % 60_000) }
+    s.push_alert(charts.alerts.Alert {
+        id, symbol: s.chart.symbol.clone(), price: 0.0, above, from_ms: from
+        tf: s.chart.tf.code(), drawing, about: if s.drawings[i].shape == .Zone { "rectangle" } else { "line" }
+    })
+}
+
+/// Where an alert's drawing is at the middle of the candle that opens at `open_ms`, which is where the
+/// chart shows that candle. `None` while the drawing is deleted.
+fn State.level_of(s: State, a: charts.alerts.Alert, open_ms: i64) -> Option<f64> {
+    let tf = charts.core.timeframe(a.tf)?
+    let d = s.drawings[s.drawing(a.drawing)?]
+    if d.symbol != a.symbol { return .None }
+    d.edge(a.above, open_ms + tf.ms() / 2, s.log)
+}
+
+/// Where an alert's drawing is now.
+pub fn State.level_now(s: State, a: charts.alerts.Alert) -> Option<f64> {
+    s.level_of(a, charts.alerts.opening(s.now_ms, charts.core.timeframe(a.tf)?.ms()))
+}
+
+/// Forgets alerts on drawings that were deleted. Until the app closes they are kept, because undo can
+/// bring the drawing back. After that its id can be used again.
+pub fn State.prune_alerts(mut s: State) {
+    if s.unread.contains("drawings") { return }
+    let left: Vec<charts.alerts.Alert> = []
+    for a in s.alerts { if a.tf.is_empty() || a.fired_ms != 0 || s.drawing(a.drawing) is .Some(_) { left.push(a.clone()) } }
+    if left.len() != s.alerts.len() { s.resave = true }
+    s.alerts = move left
 }
 
 /// Places the order in the ticket, or says why it can't.
@@ -1532,7 +1633,14 @@ pub fn State.minute(mut s: State, symbol: str, bar: charts.core.Bar) {
     for i in 0..s.alerts.len() {
         if s.alerts[i].symbol != symbol || s.alerts[i].fired_ms != 0 { continue }
         let from = s.alerts[i].from_ms
-        let fired = s.alerts[i].check(bar)
+        let fired = false
+        if s.alerts[i].tf.is_empty() { fired = s.alerts[i].check(bar) }
+        else {
+            for x in s.alerts[i].finished(bar) {
+                let level = s.level_of(s.alerts[i], x.0) ?? continue
+                if s.alerts[i].settle(x, level) { fired = true }
+            }
+        }
         if fired || s.alerts[i].from_ms != from { s.resave = true }
     }
     for o in s.paper.orders { if o.symbol == symbol && bar.closed && bar.open_ms >= o.from_ms { s.resave = true } }

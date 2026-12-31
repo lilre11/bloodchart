@@ -535,7 +535,12 @@ fn State.lift(mut s: State) {
 /// Which of the open pair's drawings is at a place in the plot, and what of it. The newest is on top,
 /// but its shaded part is under every line and handle.
 fn State.under(s: State, p: (f64, f64)) -> Option<(u64, charts.chart.Grip)> {
-    if s.habits.locked || s.habits.hidden { return .None }
+    if s.habits.locked { .None } else { s.seen_at(p) }
+}
+
+/// The same, also while drawings are locked.
+fn State.seen_at(s: State, p: (f64, f64)) -> Option<(u64, charts.chart.Grip)> {
+    if s.habits.hidden { return .None }
     let e = s.eye()?
     let shade: Option<u64> = .None
     let i = s.drawings.len()

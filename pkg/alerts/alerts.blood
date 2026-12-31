@@ -1,19 +1,32 @@
 namespace charts.alerts
 
 const MINUTE: i64 = 60_000
+/// Weeks start on Monday, and time on a Thursday.
+const MONDAY: i64 = 4 * 86_400_000
+/// The longest time without a trade after which the last price still counts as a candle's close.
+const QUIET_MS: i64 = 4 * 86_400_000
 
-/// Goes off once, when the price reaches `price` from the side it was on.
+/// Goes off once, when the price reaches `price` from the side it was on. With a `tf` it is about a
+/// drawing instead, and goes off when a candle of that timeframe closes above or below it.
 @derive(Eq, Show, std.Json)
 pub struct Alert {
     pub id: u64
     pub symbol: str
+    /// For a drawing, where that was when it went off.
     pub price: f64
-    /// True waits for a rise to `price`, false for a fall.
+    /// True waits for a rise to `price` or a close above the drawing, false for the opposite.
     pub above: bool
     /// The first minute not fully checked yet; 0 until the first candle arrives.
     pub from_ms: i64 = 0
-    /// The minute it went off, or 0.
+    /// The minute it went off, or the end of the candle that set it off, or 0.
     pub fired_ms: i64 = 0
+    /// The timeframe whose candles must close past the drawing, that drawing, and what to call it.
+    pub tf: str = ""
+    pub drawing: u64 = 0
+    pub about: str = ""
+    /// The newest closed minute of a candle that isn't finished, and its last price.
+    pub held_ms: i64 = 0
+    pub held: f64 = 0.0
 }
 
 /// The highest and lowest price that count in one 1-minute candle, or `None` for one already checked.
@@ -38,6 +51,48 @@ pub fn Alert.check(mut a: Alert, minute: charts.core.Bar) -> bool {
         return true
     }
     false
+}
+
+/// When the candle that `ms` is in opens. Not for months.
+pub fn opening(ms: i64, step_ms: i64) -> i64 {
+    let shift = if step_ms == charts.core.Timeframe.W1.ms() { MONDAY } else { 0 }
+    ms - (ms - shift) % step_ms
+}
+
+/// Takes in one 1-minute candle for an alert with a timeframe. Returns the candles of that timeframe
+/// that are finished now, oldest first: when each opened, and its closing price.
+///
+/// A candle is finished by its last minute, or by a later minute if nothing was traded in that one.
+pub fn Alert.finished(mut a: Alert, minute: charts.core.Bar) -> Vec<(i64, f64)> {
+    let out: Vec<(i64, f64)> = []
+    let .Some(tf) = charts.core.timeframe(a.tf) else { return out }
+    if a.fired_ms != 0 || tf == .Mo1 || minute.open_ms < a.from_ms { return out }
+    let step = tf.ms()
+    let open = opening(minute.open_ms, step)
+    if a.held_ms != 0 && opening(a.held_ms, step) < open {
+        if minute.open_ms - a.held_ms <= QUIET_MS { out.push((opening(a.held_ms, step), a.held)) }
+        a.held_ms = 0
+    }
+    if !minute.closed { return out }
+    a.from_ms = minute.open_ms + MINUTE
+    if a.from_ms == open + step {
+        out.push((open, minute.close))
+        a.held_ms = 0
+    } else {
+        a.held_ms = minute.open_ms
+        a.held = minute.close
+    }
+    out
+}
+
+/// Checks a finished candle against `level`, where the drawing is at that candle. Returns whether the
+/// alert goes off now.
+pub fn Alert.settle(mut a: Alert, candle: (i64, f64), level: f64) -> bool {
+    let .Some(tf) = charts.core.timeframe(a.tf) else { return false }
+    if a.fired_ms != 0 || !(if a.above { candle.1 > level } else { candle.1 < level }) { return false }
+    a.price = level
+    a.fired_ms = candle.0 + tf.ms()
+    true
 }
 
 /// Alerts as text for storage, and back. Text that can't be read gives `None`.

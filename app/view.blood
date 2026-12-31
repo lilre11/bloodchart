@@ -1187,12 +1187,14 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
             waiting = true
             v.row("alert ${a.id}", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: row }) { mut v =>
                 v.button_box("name", a.symbol, .Fill, .Fixed { pt: 18.0 }, pair, .OpenAlert(a.id))
-                v.text_box("price", "${if a.above { "↑" } else { "↓" }} ${show_short(a.price)}", .Fixed { pt: 90.0 }, .Hug, price)
+                let arrow = if a.above { "↑" } else { "↓" }
+                let at = if a.tf.is_empty() { "$arrow ${show_short(a.price)}" } else if s.level_now(a) is .Some(level) { "${a.tf} $arrow ${show_short(level)}" } else { "${a.about} deleted" }
+                v.text_box("price", at, .Fixed { pt: if a.tf.is_empty() { 90.0 } else { 118.0 } }, .Hug, price)
                 v.button_box("remove", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, cross, .DropAlert(a.id))
             }
             v.on_click(.OpenAlert(a.id))
         }
-        if !waiting { v.text_box("hint", "Type a price and press Enter, or right-click the chart.", .Fill, .Hug, dim) }
+        if !waiting { v.text_box("hint", "Type a price and press Enter, or right-click the chart or a drawing.", .Fill, .Hug, dim) }
     }
 }
 
@@ -1226,7 +1228,8 @@ fn draw_fired(s: State, mut v: ui.View<Msg>) {
             shown += 1
             let when = charts.chart.show_time(a.fired_ms + offset_ms(a.fired_ms), "%a %d %b %H:%M")
             v.row("alert ${a.id}", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
-                v.text_box("text", "${a.symbol} ${if a.above { "rose" } else { "fell" }} to ${show_short(a.price)}, $when", .Fill, .Hug, text)
+                let what = if a.tf.is_empty() { "${if a.above { "rose" } else { "fell" }} to ${show_short(a.price)}" } else { "${a.tf} closed ${if a.above { "above" } else { "below" }} the ${a.about}, ${show_short(a.price)}" }
+                v.text_box("text", "${a.symbol} $what, $when", .Fill, .Hug, text)
                 v.button_box("open", "Open", .Fixed { pt: 52.0 }, .Fixed { pt: 26.0 }, button, .OpenAlert(a.id))
                 v.button_box("dismiss", "Dismiss", .Fixed { pt: 64.0 }, .Fixed { pt: 26.0 }, button, .DropAlert(a.id))
             }
@@ -1256,7 +1259,7 @@ fn over_chart(e: ui.InputEvent, right: bool) -> ui.Reply<Msg> {
     match e.kind {
         .Wheel { dy, .. } => .Send(Msg.On { right, act: .Zoom { dy, x: e.x, y: e.y } })
         .Down { button, clicks } => {
-            if button == .Right { .Send(Msg.On { right, act: .AlertAt(e.y) }) }
+            if button == .Right { .Send(Msg.On { right, act: .AlertAt { x: e.x, y: e.y } }) }
             else { .Send(Msg.On { right, act: .Grab { x: e.x, y: e.y, clicks, shift: e.mods.shift, ctrl: e.mods.cmd } }) }
         }
         .Move => .Send(Msg.On { right, act: .Move { x: e.x, y: e.y, shift: e.mods.shift, ctrl: e.mods.cmd } })

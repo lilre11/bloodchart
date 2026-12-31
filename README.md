@@ -24,7 +24,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 - **Drawings:** 91 tools: lines, channels and pitchforks, Fibonacci and Gann, chart patterns and Elliott waves, planned trades, forecasts and volume profiles, shapes and brushes, notes, icons, emojis and stickers. With undo, favourites and a magnet that snaps to candle prices. They belong to their pair and show on every timeframe.
 - **A ruler** that measures a move: in price and percent, in candles, in time and in volume.
 - **Layouts:** save a pair, timeframe and set of indicators under a name.
-- **Watchlist and price alerts.** Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks.
+- **Watchlist and alerts**, on a price, or on a candle that closes above or below a line or rectangle you drew. Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks.
 - **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees, short selling, and results such as your win rate and biggest drop.
 - **[Bar replay](#paper-trading-and-replay)** with a practice account.
 - **[CSV files](#open-a-csv-file)** with your own candles.
@@ -63,10 +63,19 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Show two charts | **Split** at the bottom left. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. **Split** again closes the other one. The crosshair shows the same moment on both, and **Link** makes both show the same pair. |
 | Save the chart as a picture | **Picture** at the bottom left, or Ctrl+Alt+S. It saves what the charts show, without the buttons, in `Pictures\Blood Charts`. |
 | Set an alert | Right-click the chart at a price, or type a price under **Alerts** and press Enter |
+| Be alerted when a candle closes past a drawing | Choose the timeframe, such as 15m. Right-click a line or rectangle, then **Alert when 15m closes above** or **below**. Choose it again to take it away. |
 | Replay the past | **Replay** at the bottom left, then click a candle. → shows the next candle, and Space plays and pauses. |
 | Close a menu or put a tool down | Esc |
 
 An alert that goes off shows in the window, and in its title in the taskbar. There are no Windows notifications or sounds.
+
+**Alerts on a drawing** wait for a candle's close, so a wick doesn't set them off. They go off once.
+
+- They keep their timeframe when you open another one, and follow the drawing when you move it.
+- They work on trendlines, rays, extended, info and angle lines, horizontal lines and rays, cross lines and rectangles. For a rectangle, above means its top and below its bottom.
+- Lines and rectangles count on past their ends. The list under **Alerts** shows where a line is now.
+- If the price is already past the drawing, the next close sets the alert off.
+- There are none on 1M candles. For stocks they need 30m or less and a level line or a rectangle, and the last candle of a day only counts once the next day begins.
 
 ## Stocks, ETFs, gold and currencies
 
@@ -174,7 +183,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
-| Automated tests | 278 pass |
+| Automated tests | 289 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

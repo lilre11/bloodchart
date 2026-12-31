@@ -317,9 +317,9 @@ test "shapes with two points can be dragged as well" {
     drag(mut s, (100.0, 100.0), (102.0, 101.0))
     assert s.placed.len() == 1 && s.drawings.len() == 1
     // The right button gives it up, and adds no alert.
-    press(mut s, false, .AlertAt(100.0))
+    press(mut s, false, .AlertAt { x: 500.0, y: 100.0 })
     assert s.tool is .None && s.placed.is_empty() && s.alerts.is_empty()
-    press(mut s, false, .AlertAt(100.0))
+    press(mut s, false, .AlertAt { x: 500.0, y: 100.0 })
     assert s.alerts.len() == 1
 }
 
@@ -484,7 +484,7 @@ test "a path goes on until it is ended, and an area until it closes" {
     assert s.drawings.len() == 1 && s.drawings[0].points().len() == 3 && s.tool is .None
     let _ = s.on(.Tool(.Path))
     tap(mut s, 100.0, 200.0)
-    press(mut s, false, .AlertAt(100.0))
+    press(mut s, false, .AlertAt { x: 500.0, y: 100.0 })
     // One point is nothing, so the right button gives it up.
     assert s.drawings.len() == 1 && s.tool is .None && s.alerts.is_empty()
     let _ = s.on(.Tool(.Polyline))
@@ -641,4 +641,110 @@ test "what is written for a planned trade is undone in one go and kept for the n
     // A drawing saved before any of this still reads.
     let old = "[{\"id\":1,\"symbol\":\"X\",\"shape\":\"Line\",\"a\":{\"ms\":1,\"price\":2.0},\"b\":{\"ms\":3,\"price\":4.0}}]"
     assert (read<Vec<charts.chart.Drawing>>(old) ?? []).len() == 1
+}
+
+/// A chart on 15m with one drawing: the line or box from 200 to 300 across and 100 to 200 down.
+fn drawn_on_15m(shape: charts.chart.Shape) -> State {
+    let s = blank()
+    s.chart.tf = .M15
+    s.chart.step_ms = 900_000
+    let bars: Vec<charts.core.Bar> = []
+    for i in 0i64..300 { bars.push(charts.core.Bar { open_ms: i * 900_000, open: 100.0, high: 110.0, low: 90.0, close: 100.0, volume: 1.0, closed: i < 299 }) }
+    s.take(bars)
+    s.now_ms = 299 * 900_000 + 30_000
+    let _ = s.on(.Tool(shape))
+    drag(mut s, (200.0, 100.0), (300.0, 200.0))
+    s
+}
+
+/// Minutes of candle `i`, all at one price but the last, which closes at `close`.
+fn quarter(mut s: State, i: i64, close: f64) {
+    for m in 0i64..15 {
+        let last = if m == 14 { close } else { 100.0 }
+        s.minute("BTCUSDT", charts.core.Bar { open_ms: i * 900_000 + m * 60_000, open: 100.0, high: 500.0, low: 1.0, close: last, volume: 1.0 })
+    }
+}
+
+test "a right click on a rectangle offers alerts for closes past its edges" {
+    let s = drawn_on_15m(.Zone)
+    let (top, bottom) = (std.num.max<f64>(s.drawings[0].a.price, s.drawings[0].b.price), std.num.min<f64>(s.drawings[0].a.price, s.drawings[0].b.price))
+    let id = s.drawings[0].id
+    press(mut s, false, .AlertAt { x: 250.0, y: 150.0 })
+    assert s.fly is .Alert { drawing, .. } && drawing == id
+    assert s.alerts.is_empty()
+    let _ = s.on(.AlertClose { drawing: id, above: true })
+    let _ = s.on(.AlertClose { drawing: id, above: false })
+    assert s.fly == .Shut && s.alerts.len() == 2 && s.alerts[0].tf == "15m" && s.alerts[0].about == "rectangle" && s.relist
+    // Wicks far past both edges don't count, only the close.
+    quarter(mut s, 299, (top + bottom) / 2.0)
+    assert s.fired() == 0
+    quarter(mut s, 300, top + 0.5)
+    assert s.fired() == 1 && s.alerts[0].fired_ms == 301 * 900_000 && s.alerts[0].price == top
+    // It follows the rectangle when that is moved.
+    s.drawings[0].a.price -= 20.0
+    s.drawings[0].b.price -= 20.0
+    quarter(mut s, 301, bottom - 0.5)
+    assert s.fired() == 1
+    quarter(mut s, 302, bottom - 20.5)
+    assert s.fired() == 2 && (s.alerts[1].price - bottom + 20.0).abs() < 0.0001
+}
+
+test "an alert on a sloping line uses its price at that candle, on any open chart" {
+    let s = drawn_on_15m(.Line)
+    let d = s.drawings[0].clone()
+    press(mut s, false, .AlertAt { x: 250.0, y: 150.0 })
+    let _ = s.on(.AlertClose { drawing: d.id, above: false })
+    assert s.alerts.len() == 1 && s.alerts[0].about == "line"
+    let at = d.edge(false, 299 * 900_000 + 450_000, false) ?? fail std.Malformed { at: 0 }
+    assert at < std.num.min<f64>(d.a.price, d.b.price)
+    s.open("ETHUSDT", .H1)
+    quarter(mut s, 299, at + 0.01)
+    assert s.fired() == 0
+    let next = d.edge(false, 300 * 900_000 + 450_000, false) ?? fail std.Malformed { at: 0 }
+    quarter(mut s, 300, next - 0.01)
+    assert s.fired() == 1 && s.alerts[0].price == next
+}
+
+test "a closing alert is taken away by choosing it again, and waits while its drawing is deleted" {
+    let s = drawn_on_15m(.Zone)
+    let id = s.drawings[0].id
+    for _ in 0u64..2 { let _ = s.on(.AlertClose { drawing: id, above: true }) }
+    assert s.alerts.is_empty()
+    let _ = s.on(.AlertClose { drawing: id, above: true })
+    s.picked = .Some(id)
+    let _ = s.on(.DropDrawing)
+    quarter(mut s, 299, 1000.0)
+    assert s.fired() == 0 && s.level_now(s.alerts[0]) is .None
+    let _ = s.on(.Undo)
+    s.prune_alerts()
+    quarter(mut s, 300, 1000.0)
+    assert s.fired() == 1
+    // One that went off stays until it is dismissed. One that waits for nothing goes at the next start.
+    let _ = s.on(.AlertClose { drawing: id, above: true })
+    s.drawings = []
+    s.prune_alerts()
+    assert s.alerts.len() == 1 && s.alerts[0].fired_ms != 0
+}
+
+test "closing alerts are only offered where they can work" {
+    let s = drawn_on_15m(.Line)
+    let id = s.drawings[0].id
+    assert s.no_close(id) == ""
+    // Locked drawings can have them too.
+    s.habits.locked = true
+    press(mut s, false, .AlertAt { x: 250.0, y: 150.0 })
+    assert s.fly is .Alert { .. }
+    let _ = s.on(.AlertPrice(105.0))
+    assert s.fly == .Shut && s.alerts.len() == 1 && s.alerts[0].tf == "" && s.alerts[0].price == 105.0
+    s.chart.symbol = "AAPL.US"
+    assert s.no_close(id) != ""
+    s.drawings[0].shape = .Zone
+    assert s.no_close(id) == ""
+    s.chart.tf = .H1
+    assert s.no_close(id) != ""
+    s.chart.symbol = "BTCUSDT"
+    s.chart.tf = .Mo1
+    assert s.no_close(id) != ""
+    let _ = s.on(.AlertClose { drawing: id, above: true })
+    assert s.alerts.len() == 1
 }

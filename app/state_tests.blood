@@ -191,7 +191,7 @@ test "on a log scale a dragged drawing follows the mouse and keeps its look" {
     let d = s.drawings[0].clone()
     assert (sc.y(d.a.price) - 160.0).abs() < 0.01 && (sc.y(d.b.price) - 260.0).abs() < 0.01
     // An alert goes where the mouse is, too.
-    let _ = s.on(.On { right: false, act: .AlertAt(120.0) })
+    let _ = s.on(.On { right: false, act: .AlertAt { x: 500.0, y: 120.0 } })
     assert (sc.y(s.alerts[0].price) - 120.0).abs() < 0.01
 }
 

@@ -187,6 +187,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     else { s.cannot_read("indicators") }
     if read<Vec<charts.chart.Drawing>>(drawings) is .Some(list) { s.drawings = list }
     else { s.cannot_read("drawings") }
+    s.prune_alerts()
     if read<Vec<Layout>>(layouts) is .Some(list) { s.layouts = list }
     else { s.cannot_read("layouts") }
     if !paper.is_empty() {

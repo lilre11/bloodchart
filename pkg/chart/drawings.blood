@@ -212,6 +212,29 @@ pub fn Drawing.tidy(mut d: Drawing, grip: Grip) {
     d.more[0].ms = d.a.ms
 }
 
+/// Whether it is a line through two points, which can slope.
+pub fn Shape.slopes(s: Shape) -> bool {
+    match s {
+        .Line | .Ray | .Info | .Extended | .Angle => true
+        _ => false
+    }
+}
+
+/// The price of its line at a time, or of a rectangle's top or, without `above`, its bottom. Both go on
+/// past their ends. With `log` a line is straight on a log scale. `None` for an upright line and for
+/// shapes that have no such price.
+pub fn Drawing.edge(d: Drawing, above: bool, ms: i64, log: bool) -> Option<f64> {
+    match d.shape {
+        .Level | .LevelRay | .Cross => .Some(d.a.price)
+        .Zone => .Some(if above { std.num.max<f64>(d.a.price, d.b.price) } else { std.num.min<f64>(d.a.price, d.b.price) })
+        _ => {
+            if !d.shape.slopes() || d.a.ms == d.b.ms { return .None }
+            let t = (ms - d.a.ms).to_f64() / (d.b.ms - d.a.ms).to_f64()
+            .Some(if log && d.a.price > 0.0 && d.b.price > 0.0 { d.a.price * ((d.b.price / d.a.price).ln() * t).exp() } else { d.a.price + (d.b.price - d.a.price) * t })
+        }
+    }
+}
+
 /// What a planned trade would gain for each unit it risks, or `None` when it risks nothing.
 pub fn Drawing.reward(d: Drawing) -> Option<f64> {
     if !d.shape.trade() || d.more.is_empty() || d.a.price == d.more[0].price { return .None }

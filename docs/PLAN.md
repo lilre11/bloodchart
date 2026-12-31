@@ -64,7 +64,7 @@ One workspace. Everything that can be pure is pure, so it can be tested without 
 | `core` | Bars, symbols, timeframes, column storage, resampling | none |
 | `indicators` | SMA, EMA, RSI, MACD, Bollinger Bands, ATR, VWAP, Supertrend, Stochastic, Ichimoku | none |
 | `chart` | Zoom and pan, price and time axes, crosshair, hit testing, geometry | none |
-| `alerts` | Price-crossing rules | none |
+| `alerts` | Price-crossing and candle-closing rules | none |
 | `paper` | Simulated orders, positions, profit and loss | none |
 | `feed` | Binance history and live prices | network, files, clock |
 | `store` | Candles, watchlists, drawings, settings | database |
@@ -646,6 +646,25 @@ A second set of colours, like the logo and website of the language: crimson on n
 - **One table** in `pkg/chart/theme.blood`. Everything is still laid out in the dark theme's colours, and the last step before painting swaps them. New code uses the same constants as before, and `State.themed`, `State.rect`, `say` and `block` do the rest. The phone's page has its own few in `page.css`.
 - **Rising is bone white and falling is red.** They differ 3.8 to 1 in brightness, against 1.2 to 1 for the usual green and red, so they can be told apart without seeing colours. Words on the white are dark.
 - **Drawings stay blue**, and chosen colours stay as chosen, because on this theme red says that a price fell. Only buttons that are on are crimson.
+
+## Alerts on drawings (31 December 2026)
+
+A right click on a line or rectangle offers an alert for a candle of the open timeframe that closes above or below it.
+
+- **From minutes:** `Alert.finished` puts the 1-minute candles that alerts already get into candles of the alert's own timeframe. So it doesn't matter which chart is open, and candles that closed while the app was closed are caught up on.
+- **Where the drawing is** comes from `Drawing.edge` at the middle of the candle, as the chart shows it, and on the log scale if that is on. It is worked out when the candle closes, so a moved drawing counts as it is then.
+- **Missing minutes:** if nothing was traded in a candle's last minute, a later minute finishes it with the last price known, unless that is over four days old.
+- **Deleted drawings** keep their waiting alerts until the app closes, because undo can bring them back. The next start forgets them, because ids are used again.
+- **Stocks** have nights without candles, which a sloping line crosses in one step on the chart but not by the clock. Their candles over 30m don't start on the hour. Both are left out, and so are months.
+- **Storage:** new fields in the `alerts` setting, all with a usual value, so older ones still load.
+
+| Check | Result |
+|---|---|
+| Four 15m alerts that waited 10 hours while the app was closed, on a sloping line and a rectangle, above and below, against a separate calculation from Binance's 15m candles | The same candle and price for all four |
+| The real window, hidden, on live prices: both alerts made with the right mouse button on a rectangle at 1m | The one above went off when the minute closed. The one below kept waiting. |
+| Tests | 289 of 289 pass |
+
+Not tested on live prices: stocks, and futures contracts.
 
 ## Setup
 

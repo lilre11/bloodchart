@@ -48,3 +48,51 @@ test "alerts survive storage exactly" {
     assert read("nonsense") is .None
     assert read("[]") == .Some([])
 }
+
+fn closing(tf: str) -> Alert { Alert { id: 3, symbol: "BTCUSDT", price: 0.0, above: true, tf: tf.clone(), drawing: 7, about: "line" } }
+
+test "a candle is finished by its last minute, once it is closed" {
+    let a = closing("15m")
+    for m in 20i64..29 { assert a.finished(minute(m, 90.0, 120.0, 95.0, true)).is_empty() }
+    assert a.finished(minute(29, 90.0, 120.0, 101.0, false)).is_empty()
+    assert a.finished(minute(29, 90.0, 120.0, 99.0, true)) == [(15 * MINUTE, 99.0)]
+    // Told again after a break, it doesn't count twice.
+    assert a.finished(minute(29, 90.0, 120.0, 99.0, true)).is_empty()
+    assert a.from_ms == 30 * MINUTE && a.held_ms == 0
+}
+
+test "a candle whose last minutes had no trades is finished by the next one" {
+    let a = closing("5m")
+    assert a.finished(minute(7, 90.0, 100.0, 98.0, true)).is_empty()
+    assert a.finished(minute(12, 90.0, 100.0, 97.0, false)) == [(5 * MINUTE, 98.0)]
+    assert a.finished(minute(14, 90.0, 100.0, 96.0, true)) == [(10 * MINUTE, 96.0)]
+    // After a very long gap nobody knows how the old candle ended.
+    let _ = a.finished(minute(16, 90.0, 100.0, 95.0, true))
+    assert a.finished(minute(16 + 5 * 1440, 90.0, 100.0, 95.0, true)).is_empty()
+}
+
+test "one minute can finish two candles, and weeks start on Monday" {
+    let a = closing("3m")
+    let _ = a.finished(minute(3, 1.0, 1.0, 1.0, true))
+    assert a.finished(minute(8, 2.0, 2.0, 2.0, true)) == [(3 * MINUTE, 1.0), (6 * MINUTE, 2.0)]
+    let one = closing("1m")
+    assert one.finished(minute(3, 1.0, 1.0, 1.0, true)) == [(3 * MINUTE, 1.0)]
+    let day: i64 = 86_400_000
+    // Thursday the 31st of December 2026 belongs to the week of Monday the 28th.
+    assert opening(20_818 * day + 5, 7 * day) == 20_815 * day
+}
+
+test "only a close past the level sets it off, and it keeps that level" {
+    let a = closing("15m")
+    assert !a.settle((0, 100.0), 100.0) && !a.settle((0, 99.0), 100.0)
+    assert a.settle((15 * MINUTE, 100.5), 100.25)
+    assert a.price == 100.25 && a.fired_ms == 30 * MINUTE
+    assert !a.settle((30 * MINUTE, 200.0), 100.0) && a.finished(minute(44, 1.0, 1.0, 1.0, true)).is_empty()
+    let b = Alert { above: false, ..closing("15m") }
+    assert !b.settle((0, 100.0), 100.0) && b.settle((0, 99.9), 100.0)
+}
+
+test "alerts saved before there were closing ones can still be read" {
+    let old = "[{\"id\":1,\"symbol\":\"BTCUSDT\",\"price\":100.0,\"above\":true,\"from_ms\":0,\"fired_ms\":0}]"
+    assert read(old) == .Some([rise()])
+}
