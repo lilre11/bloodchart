@@ -589,7 +589,7 @@ Only TickerGlass's results were compared. None of its code is in here, as it has
 
 ## Stocks, comparing, percent and the countdown (30 December 2026)
 
-The rest of 1.1. It isn't published yet.
+The rest of 1.1, which was published on 31 December 2026.
 
 - **Istanbul and US stocks** come from Yahoo's chart address, which has no published terms for this use. So they are off until turned on in the search, and the chart says "Yahoo, up to 15 minutes late". Names end in `.IS` or `.US`, so they can't be mistaken for Binance's pairs.
 - **Asking:** a chart asks every 15 s, and the watchlist every 30 s for 20 stocks at once. Both wait longer while nothing changes. When Yahoo says it is asked too often, each waits 15 minutes, unless a stock is opened or the watchlist changes.
