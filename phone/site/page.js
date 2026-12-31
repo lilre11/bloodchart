@@ -272,11 +272,22 @@ for (const [name, what] of [['touchstart', DOWN], ['touchmove', MOVE], ['touchen
     touch(what, e.touches);
   }, { passive: false });
 }
-// A mouse is one finger, and its wheel two.
+// A mouse is one finger.
 let pressed = false;
 screen.addEventListener('mousedown', (e) => { if (e.button === 0) { pressed = true; touch(DOWN, [e]); } });
 addEventListener('mousemove', (e) => { if (pressed) touch(MOVE, [e]); });
 addEventListener('mouseup', (e) => { if (pressed && e.button === 0) { pressed = false; touch(UP, []); } });
+// Its wheel zooms the chart or moves a list, also over the box to write in. With Ctrl it stays the browser's.
+for (const place of [screen, box]) {
+  place.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || !wasm) return;
+    e.preventDefault();
+    const r = screen.getBoundingClientRect();
+    // Some browsers count in lines or pages.
+    wasm.wheel(at, e.clientX - r.left, e.clientY - r.top, e.deltaY * [1, 33, r.height][e.deltaMode], Date.now());
+    wake();
+  }, { passive: false });
+}
 
 let shown = false;
 /** Lays the phone's own text box over the one the program draws, so that the keyboard comes up. */

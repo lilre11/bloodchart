@@ -169,7 +169,7 @@ pub fn Phone.finger_move(mut p: Phone, a: (f32, f32), b: Option<(f32, f32)>, now
     p.touch.last_ms = now_ms
     p.touch.at = a
     match p.touch.mode {
-        .Scroll { sheet } => p.scroll(sheet, dy)
+        .Scroll { sheet } => p.scroll(sheet, p.touch.from, dy)
         .Grab { right } | .Aim { right } | .Read { right } => {
             let at = p.on_chart(right, a)
             p.chart_act(right, .Move { x: at.0, y: at.1, shift: false, ctrl: false })
@@ -223,6 +223,22 @@ pub fn Phone.finger_up(mut p: Phone, lost: bool, now_ms: i64) {
     }
 }
 
+/// A mouse wheel turned by `dy`, more than 0 when towards the user: zooms the chart under the mouse as on
+/// Windows, or moves the list there.
+pub fn Phone.wheel(mut p: Phone, at: (f32, f32), dy: f32, now_ms: i64) {
+    p.s.now_ms = now_ms
+    p.touch.coast = .None
+    if p.s.covered() {
+        if at.1 >= p.sheet_place().1 { p.scroll(true, at, -dy) }
+        return
+    }
+    if !p.on_panel(at) && p.s.chart_under(at.0.to_f64(), at.1.to_f64()) is .Some(on) {
+        p.chart_act(on.0, .Zoom { dy, x: on.1.to_f32(), y: on.2.to_f32() })
+        return
+    }
+    p.scroll(false, at, -dy)
+}
+
 /// What time does to a finger that rests, and to what was thrown. Returns whether something still moves.
 fn Phone.go_on(mut p: Phone, took_ms: i64) -> bool {
     if p.touch.mode is .Grab { right } && !p.touch.moved && p.s.now_ms - p.touch.since_ms >= HOLD_MS && !p.s.painting && !p.s.erasing {
@@ -236,7 +252,7 @@ fn Phone.go_on(mut p: Phone, took_ms: i64) -> bool {
     let took = std.num.clamp<i64>(took_ms, 1, 50).to_f64()
     let (x, y) = p.touch.speed
     match mode {
-        .Scroll { sheet } => p.scroll(sheet, (y * took).to_f32())
+        .Scroll { sheet } => p.scroll(sheet, p.touch.from, (y * took).to_f32())
         .Grab { right } => p.chart_act(right, .Slide { dx: (x * took).to_f32(), dy: 0.0 })
         _ => {}
     }

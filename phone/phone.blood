@@ -95,9 +95,9 @@ fn Phone.press_off(mut p: Phone, sheet: bool) {
     p.send(sheet, .Move { x: -50.0, y: -50.0 })
 }
 
-/// Moves the list under the finger.
-fn Phone.scroll(mut p: Phone, sheet: bool, dy: f32) {
-    let (x, y) = if sheet { p.in_sheet(p.touch.from) } else { p.touch.from }
+/// Moves the list at a place of the screen along with a finger that goes down by `dy`.
+fn Phone.scroll(mut p: Phone, sheet: bool, at: (f32, f32), dy: f32) {
+    let (x, y) = if sheet { p.in_sheet(at) } else { at }
     let zoom = if sheet { p.room.zoom.to_f32() } else { 1.0 }
     p.send(sheet, .Wheel { x, y, dy: -dy / zoom, precise: true })
 }

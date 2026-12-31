@@ -64,6 +64,15 @@ pub fn touch(at: u32, what: u32, n: u32, x: f32, y: f32, x2: f32, y2: f32, now: 
     }
 }
 
+/// The mouse wheel turned by `dy` points at a place of the screen.
+@export("wheel")
+pub fn wheel(at: u32, x: f32, y: f32, dy: f32, now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| all[0].wheel((x, y), dy, now.to_i64()))
+    }
+}
+
 /// Copies out what to paint, `RECORD` numbers each, and returns how many numbers there are: the screen,
 /// or with `what` 1 the last picture.
 @export("paint")

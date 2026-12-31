@@ -133,6 +133,28 @@ test "a finger moves the chart, two zoom it, and two taps go back" {
     assert p.s.chart.cam.right > there
 }
 
+test "a mouse wheel zooms the time, or the prices when it is on them, and moves a list" {
+    let p = opened([])
+    let wide = p.s.chart.cam.per_bar
+    p.wheel((150.0, 400.0), 100.0, NOW)
+    assert p.s.chart.cam.per_bar < wide
+    p.wheel((150.0, 400.0), -200.0, NOW)
+    let near = p.s.chart.cam.per_bar
+    assert near > wide
+    p.wheel((380.0, 400.0), 100.0, NOW)
+    assert p.s.chart.cam.per_bar == near
+    let _ = p.frame(390.0, 760.0, NOW + 1)
+    assert hit(mut p, "More", NOW + 10) && p.s.covered()
+    let was = texts(p)
+    // Beside the sheet it does nothing.
+    p.wheel((150.0, 5.0), 100.0, NOW + 100)
+    let _ = p.frame(390.0, 760.0, NOW + 110)
+    assert texts(p) == was
+    p.wheel((150.0, 600.0), 100.0, NOW + 200)
+    let _ = p.frame(390.0, 760.0, NOW + 210)
+    assert texts(p) != was && p.s.covered() && p.s.chart.cam.per_bar == near
+}
+
 test "a line drawn with fingers gets an alert on a close" {
     let p = opened([])
     assert hit(mut p, "Draw", NOW) && hit(mut p, "Lines", NOW) && hit(mut p, "Trendline", NOW)
