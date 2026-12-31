@@ -40,7 +40,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Compare with other pairs or stocks | **Chart** at the bottom left, then **Compare with another pair**. All lines start at 0% at the first candle on screen, and move with the chart. The same menu removes them. |
 | Stretch or squeeze the prices | Drag the prices at the right up or down, or scroll or pinch on them. Double-click them, or click **Auto** under them, to fit the candles again. |
 | Show Heikin Ashi candles or a line | **Chart** at the bottom left. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
-| Use Blood's candle colours | **Chart** at the bottom left, then **White and red candles** (**Blood colours** in version 1.1.0): white ones rise, red ones fall. Click it again for the usual ones. On a phone it is under **More**. |
+| Use Blood's candle colours | **Chart** at the bottom left, then **White and red candles**: white ones rise, red ones fall. Click it again for the usual ones. On a phone it is under **More**. |
 | Go back to the newest candle | Double-click the chart |
 | Add an indicator or change its settings | **Indicators** at the top |
 | See at which prices the most was traded | **Vol. profile** in the indicators, or **Profile** on a phone. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
