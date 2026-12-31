@@ -709,7 +709,9 @@ The phone runs the same program as the Windows app, not a copy of parts of it.
 | The Windows app in a hidden window: chart, search, another pair | As before |
 | Tests | 296 of 296 pass, and 2 of the relay's |
 
-Not tested: a real phone, Safari, hours of use, and the relay on Cloudflare itself.
+Online since 31 December 2026 at <https://bloodcharts.github.io/>. There, live prices, AAPL.US through the relay on Cloudflare, and opening without a connection were checked in Chrome without a window.
+
+Not tested: a real phone, Safari, and hours of use.
 
 ## Setup
 
