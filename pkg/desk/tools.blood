@@ -67,12 +67,19 @@ pub enum Cursor {
 @derive(Copy, Eq, Show, std.Json)
 pub enum Sync { Everywhere, Layout, Chart }
 
+/// Where the bar of favourites was moved to: how much of the room left of it and above it is there, from 0
+/// to 1, so that it stays in a window of another size.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Place { pub x: f64, pub y: f64 }
+
 /// The tools at hand, saved: the keys of the favourites, whether their bar shows, the tool last used
 /// from each menu, and the layout that is open.
 @derive(Eq, Show, std.Json)
 pub struct Shelf {
     pub stars: Vec<str> = []
     pub shown: bool = true
+    /// Where their bar is, or `.None` for its usual place.
+    pub place: Option<Place> = .None
     pub last: Vec<str> = []
     pub layout: str = ""
     /// What new drawings start with.

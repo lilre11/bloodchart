@@ -49,7 +49,7 @@ Every icon says what it is for when the mouse is on it. In a window narrower tha
 | Draw | The buttons on the left hold the tool last used of their kind. The small arrow at their side, which shows under the mouse, opens the others. Then click the chart once for every point the tool needs, or drag if it needs two. Drag for the brushes. A path goes on until a double click, Enter or the right mouse button, which gives up any other tool. Alt+T is a trendline, Alt+H a level, Alt+J a horizontal ray, Alt+V a vertical line, Alt+C a cross line, Alt+F Fibonacci levels and Alt+Shift+R a rectangle. Shift keeps a line straight and a rectangle square. |
 | Change a drawing's colour or line width | Click the drawing and choose on the bar under the chart. New drawings from the same tool start the same. **Auto** brings the usual colours back. |
 | See how much to buy or sell | Click a planned trade (the long or short tool) and write your account and the percentage to risk. The chart then shows the size that loses that much at the stop, without fees. |
-| Keep favourite tools at hand | The star beside a tool in its menu puts it on a bar at the bottom of the chart. The star button on the left hides the bar. |
+| Keep favourite tools at hand | The star beside a tool in its menu puts it on a bar over the chart. Drag the bar by the dots at its left end to put it anywhere on the charts, except on a phone. The star button on the left hides it. |
 | Change the cursor | The arrow at the first button: cross, dot, arrow, a red spot for presenting, a trail of sparks, or an eraser that removes the drawings it touches |
 | Write a table, a post or an idea | In a table, `;` ends a row and `,` a cell. A post takes a link to a post on X, an idea a link or your own words. |
 | Undo a change to a drawing | Ctrl+Z, and Ctrl+Y to do it again |
@@ -197,7 +197,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
 | Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
-| Automated tests | 393 pass, and 48 for the alarm server |
+| Automated tests | 395 pass, and 48 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

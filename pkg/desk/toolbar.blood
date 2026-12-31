@@ -300,7 +300,7 @@ fn pt(p: (f64, f64)) -> ui.canvas.Pt { ui.canvas.Pt.new(p.0.to_f32(), p.1.to_f32
 fn low(s: State) -> bool { s.h < HEADER.to_f64() + row_top(s, (railed(s).len() - 1) / s.across()) + ROW + 6.0 }
 
 fn draw_tools(s: State, mut v: ui.View<Msg>) {
-    let bar = s.themed(mut v, ui.Style { bg: .Some(CHROME), border: .Some(LINE), border_w: 1.0 })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
     let box = ui.Box { w: .Fixed { pt: s.rail().to_f32() }, h: .Fill, gap: 0.0, pad: ui.Insets.xy(if s.across() == 1 { 5.0 } else { 3.0 }, 6.0), style: bar }
     if low(s) { v.scroll("tools", box) { mut v => draw_buttons(s, mut v) } }
     else { v.col("tools", box) { mut v => draw_buttons(s, mut v) } }
@@ -601,11 +601,68 @@ fn draw_icons(s: State, look: Flying, mut v: ui.View<Msg>) {
     }
 }
 
-/// The bar of favourite tools, over the bottom of the charts.
+/// Height of the bar of favourites, and width of the dots at its left end that it is moved by.
+const STARS_H: f64 = 36.0
+const GRIP: f64 = 14.0
+
+/// How wide the bar of favourites is.
+fn stars_wide(s: State) -> f64 { s.shelf.stars.len().to_f64() * ROW + 8.0 + GRIP }
+
+/// Where the bar's top left corner can be: the nearest place to the window's corner, and how far it can go
+/// from there without leaving the charts.
+fn stars_room(s: State) -> ((f64, f64), (f64, f64)) {
+    let from = (s.rail() + 4.0, HEADER.to_f64() + 4.0)
+    let to = (s.w - s.side() - AXIS_W.to_f64() - stars_wide(s) - 4.0, s.h - AXIS_H.to_f64() - STARS_H - 4.0)
+    (from, (std.num.max<f64>(to.0 - from.0, 0.0), std.num.max<f64>(to.1 - from.1, 0.0)))
+}
+
+/// Where the bar's top left corner is: where it was moved to, or else in the middle over the bottom.
+fn stars_at(s: State) -> (f64, f64) {
+    let (from, room) = stars_room(s)
+    if s.shelf.place is .Some(p) { return (from.0 + room.0 * std.num.clamp<f64>(p.x, 0.0, 1.0), from.1 + room.1 * std.num.clamp<f64>(p.y, 0.0, 1.0)) }
+    (from.0 + room.0 / 2.0, from.1 + std.num.max<f64>(room.1 - 6.0, 0.0))
+}
+
+/// Moves the bar of favourites to this corner, or as near as it can go.
+fn State.move_stars(mut s: State, x: f64, y: f64) {
+    let (from, room) = stars_room(s)
+    s.shelf.place = .Some(Place { x: portion(x - from.0, room.0), y: portion(y - from.1, room.1) })
+}
+
+/// How much of `whole` this is, from 0 to 1.
+fn portion(part: f64, whole: f64) -> f64 { if whole > 0.0 { std.num.clamp<f64>(part / whole, 0.0, 1.0) } else { 0.0 } }
+
+/// How far up from the bottom of the charts the bar of favourites takes the room of what else floats
+/// there: nothing if it doesn't show, or was moved out of the way.
+fn stars_lift(s: State) -> f64 {
+    if !s.shelf.shown || s.shelf.stars.is_empty() { return 0.0 }
+    let up = s.h - AXIS_H.to_f64() - stars_at(s).1
+    if up < 2.0 * (STARS_H + 6.0) + 4.0 { up - 4.0 } else { 0.0 }
+}
+
+/// The bar of favourite tools, over the charts.
 fn draw_stars(s: State, mut v: ui.View<Msg>) {
-    let wide = s.shelf.stars.len().to_f64() * ROW + 8.0
-    let left = s.rail() + std.num.max<f64>((s.w - s.side() - s.rail() - AXIS_W.to_f64() - wide) / 2.0, 4.0)
-    v.col("stars", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: (s.h - AXIS_H.to_f64() - 46.0).to_f32(), bottom: 0.0 } }) { mut v => draw_star_bar(s, 36.0, wide.to_f32(), mut v) }
+    let at = stars_at(s)
+    v.col("stars", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.0.to_f32(), right: 0.0, top: at.1.to_f32(), bottom: 0.0 } }) { mut v => draw_star_bar(s, STARS_H.to_f32(), stars_wide(s).to_f32(), mut v) }
+}
+
+/// The dots that the bar of favourites is moved by.
+fn draw_grip(s: State, mut v: ui.View<Msg>) {
+    let look = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(LINE), radius: 4.0 })
+    v.stack("grip", ui.Box { w: .Fixed { pt: GRIP.to_f32() - 2.0 }, h: .Fixed { pt: ICON.to_f32() }, style: look }) { mut v =>
+        v.canvas_static("dots", ui.Size { w: GRIP.to_f32() - 2.0, h: ICON.to_f32() }) { mut g =>
+            for x in [4.0f32, 8.0] { for y in [9.0f32, 14.0, 19.0] { g.arc(ui.canvas.Pt.new(x, y), 0.6, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.2, ink: DIM }) } }
+        }
+    }
+    v.on_drag { e =>
+        match e.kind {
+            .Start => .None
+            // The grip is at the left end of the bar, in the middle of its height.
+            .Move => .Some(Msg.MoveStars { x: e.rect.x + e.dx - 5.0, y: e.rect.y + e.dy - (STARS_H - ICON).to_f32() / 2.0 })
+            .End | .Cancel => .Some(Msg.LeaveStars)
+        }
+    }
+    v.describe_click_label("Move the bar of favourites")
 }
 
 /// The favourites themselves, in a bar of this height that is at most `most` wide.
@@ -619,8 +676,9 @@ fn draw_star_bar(s: State, tall: f32, most: f32, mut v: ui.View<Msg>) {
     let from: u64 = 0
     while from < s.shelf.stars.len() {
         let end = std.num.min<u64>(from + fit, s.shelf.stars.len())
-        let wide = (end - from).to_f32() * (each + 2.0) + 8.0
+        let wide = (end - from).to_f32() * (each + 2.0) + 8.0 + if s.small { 0.0 } else { GRIP.to_f32() }
         v.row(if from == 0 { "bar" } else { "bar $from" }, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: tall }, gap: 2.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: look.panel }) { mut v =>
+            if !s.small { draw_grip(s, mut v) }
             for n in from..end {
                 let key = s.shelf.stars[n]
                 let i = charts.chart.tool(key) ?? continue
@@ -638,8 +696,7 @@ fn draw_star_bar(s: State, tall: f32, most: f32, mut v: ui.View<Msg>) {
 
 /// How high the bars at the bottom of the charts reach, from the bottom of the window.
 fn over_bars(s: State) -> f64 {
-    let up = AXIS_H.to_f64() + 4.0
-    if s.shelf.shown && !s.shelf.stars.is_empty() { up += 42.0 }
+    let up = AXIS_H.to_f64() + 4.0 + stars_lift(s)
     if s.styled() is .Some(d) { up += if two_rows(s, d) { 80.0 } else { 42.0 } }
     up
 }

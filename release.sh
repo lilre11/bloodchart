@@ -8,7 +8,10 @@ cd "$(dirname "$(readlink -f "$0")")"
 export BLOOD_CPU=generic
 # Puts Microsoft's C++ runtime into the program. Windows doesn't come with it, so without this people
 # would have to install it first.
-export LINK="libvcruntime.lib"
+# The icon too, for the file, the window and the taskbar. A normal build has none.
+mkdir -p dist
+"$LLVM_DIR/bin/llvm-rc" -fo "$(cygpath -w "$PWD/dist/icon.res")" app/icon.rc
+export LINK="libvcruntime.lib \"$(cygpath -w "$PWD/dist/icon.res")\""
 # A window program: a double-click opens no console beside it. Its messages don't show in a terminal
 # either, so use a normal build for that.
 export _LINK_="/subsystem:windows /entry:mainCRTStartup"
@@ -16,7 +19,6 @@ export _LINK_="/subsystem:windows /entry:mainCRTStartup"
 export BLOOD_DAEMON=0 BLOOD_CACHE_DIR="$(cygpath -w "$HOME/.cache/bloodcharts-release")"
 
 app=bloodcharts-windows-x86_64.exe
-mkdir -p dist
 blood pkg fetch
 blood test
 # A fifth smaller, and as fast.

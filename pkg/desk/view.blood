@@ -1,9 +1,8 @@
 namespace charts.desk
 
+/// The ground of everything: near-black, darker than that of Blood's own widgets.
+const BG: ui.Color = ui.Color.srgb(10, 10, 10, 1.0)
 // The colours of `ui.Theme.dark()`, which Blood's own widgets have, for what those don't cover.
-const BG: ui.Color = ui.Color.srgb(17, 17, 19, 1.0)
-/// The ground of the header, the rail and the panel, so that the charts stand apart.
-const CHROME: ui.Color = ui.Color.srgb(20, 20, 23, 1.0)
 const PANEL: ui.Color = ui.Color.srgb(24, 24, 27, 1.0)
 const LINE: ui.Color = ui.Color.srgb(39, 39, 42, 1.0)
 const TEXT: ui.Color = ui.Color.srgb(244, 244, 245, 1.0)
@@ -62,6 +61,34 @@ fn choice_button(key: str, text: str, on: bool, w: ui.Sizing, move msg: Msg, mut
     v.button_box(key, text, w, .Fixed { pt: 30.0 }, look, move msg)
 }
 
+/// The button that opens the indicators: with a small chart before the word and an arrow after it, if the
+/// window has room.
+fn indicators_button(on: bool, roomy: bool, mut v: ui.View<Msg>) {
+    if !roomy {
+        choice_button("indicators", "Indicators", on, .Hug, .Menu(.Indicators), mut v)
+        return
+    }
+    let look = v.style(ui.Style { bg: .Some(if on { LINE } else { CLEAR }), hover_bg: .Some(if on { LINE } else { PANEL }), radius: 6.0 })
+    let ink = if on { TEXT } else { DIM }
+    let word = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    v.row("indicators", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
+        v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut g =>
+            let st = ui.canvas.StrokeStyle { width: 1.3, ink }
+            // Three bars, and a line over them.
+            for l in [[2.0f32, 16.0, 2.0, 12.5], [2.0, 12.5, 6.0, 12.5], [6.0, 16.0, 6.0, 9.5], [6.0, 9.5, 11.0, 9.5], [11.0, 16.0, 11.0, 7.0], [11.0, 7.0, 16.0, 7.0], [16.0, 7.0, 16.0, 16.0], [2.0, 16.0, 16.0, 16.0],
+                [2.0, 8.5, 6.0, 4.5], [6.0, 4.5, 9.0, 6.0], [9.0, 6.0, 14.0, 1.5]] { g.line(ui.canvas.Pt.new(l[0], l[1]), ui.canvas.Pt.new(l[2], l[3]), st) }
+        }
+        v.text("name", "Indicators", word)
+        v.canvas_static("arrow", ui.Size { w: 8.0, h: 8.0 }) { mut g =>
+            let st = ui.canvas.StrokeStyle { width: 1.3, ink }
+            g.line(ui.canvas.Pt.new(1.0, 3.0), ui.canvas.Pt.new(4.0, 6.0), st)
+            g.line(ui.canvas.Pt.new(4.0, 6.0), ui.canvas.Pt.new(7.0, 3.0), st)
+        }
+    }
+    v.on_click(.Menu(.Indicators))
+    v.describe_click_label("Indicators")
+}
+
 /// The cross that takes a line off a list. It shows while the mouse is on the line called `line`, but a
 /// finger has no such place, so on a phone it always does.
 fn draw_cross(s: State, line: ui.Id, move msg: Msg, mut v: ui.View<Msg>) {
@@ -117,7 +144,7 @@ const HEAD_PAD: f64 = 10.0
 fn draw_head(s: State, mut v: ui.View<Msg>) {
     // A narrow window still has to show the status on the right.
     let narrow = s.w < SIDE_FROM
-    let bar = s.themed(mut v, ui.Style { bg: .Some(CHROME) })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(BG) })
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let wrong = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: if narrow { 3.0 } else { 6.0 }, align: .Center, pad: ui.Insets.xy(HEAD_PAD.to_f32(), 0.0), style: bar }) { mut v =>
@@ -130,12 +157,14 @@ fn draw_head(s: State, mut v: ui.View<Msg>) {
         } else if !s.chart.file {
             draw_strip(if s.w < 860.0 || (s.wide() && s.w < 1100.0) { 28.0 } else { 35.0 }, s.chart.tf, mut v)
         }
-        for x in [(Menu.Indicators, "indicators", "Indicators"), (Menu.Layouts, "layouts", "Layouts")] { choice_button(x.1, x.2, s.menu == x.0, .Hug, .Menu(x.0), mut v) }
+        indicators_button(s.menu == .Indicators, !narrow, mut v)
+        choice_button("layouts", "Layouts", s.menu == .Layouts, .Hug, .Menu(.Layouts), mut v)
         // What it says ends beside the chart's own buttons, and never pushes them out.
         let (said, bad) = head_note(s)
         if said == "Live" || said.starts_with("Reconnecting") {
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-            draw_note(said, dim, mut v)
+            // That all is well goes without saying.
+            if said != "Live" { draw_note(said, dim, mut v) }
         } else { v.text_box("said", said, .Fill, .Hug, if bad { wrong } else { dim }) }
         if s.wide() { draw_views(s, mut v) }
     }

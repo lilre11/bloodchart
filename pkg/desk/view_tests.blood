@@ -920,10 +920,75 @@ test "Supertrend, Stochastic and Ichimoku draw their own lines, cloud and legend
     assert clouds(s, s.chart, sc).is_empty()
 }
 
-test "the window has the colours of Blood's own widgets" {
+test "the window has the colours of Blood's own widgets, on a darker ground" {
     let t = ui.Theme.dark()
-    for x in [(BG, t.bg), (PANEL, t.surface), (LINE, t.border), (TEXT, t.text), (DIM, t.muted), (ACCENT, t.accent)] {
+    assert BG.r < t.bg.r && BG.r == BG.g && BG.g == BG.b
+    for x in [(PANEL, t.surface), (LINE, t.border), (TEXT, t.text), (DIM, t.muted), (ACCENT, t.accent)] {
         for d in [x.0.r - x.1.r, x.0.g - x.1.g, x.0.b - x.1.b, x.0.a - x.1.a] { assert d.abs() < 0.001 }
+    }
+}
+
+test "the bar of favourites can be dragged anywhere on the charts, stays there and makes room below" {
+    let s = State { w: 1200.0, h: 720.0, ..shown(0, 300) }
+    s.shelf.stars = ["line", "fib"]
+    s.arrange()
+    let w = ui.Scene.open<Msg>(4096, 1200.0, 720.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let bar = ui.key("root").child("stars").child("bar")
+    let first = w.rect_of(bar) ?? fail std.Malformed { at: 0 }
+    // Usually in the middle over the bottom, where other bars go above it.
+    assert first.y + first.h <= 720.0 - AXIS_H && first.y > 600.0 && stars_lift(s) == 42.0
+    let seen = s.chart.cam.right
+    // By 200 to the right and 300 up, then far past every edge.
+    for by in [(200.0f32, -300.0f32), (-3000.0, -3000.0), (3000.0, 3000.0), (-300.0, -200.0)] {
+        let was = w.rect_of(bar) ?? fail std.Malformed { at: 1 }
+        let grip = w.rect_of(bar.child("grip")) ?? fail std.Malformed { at: 2 }
+        let (x, y) = (grip.x + 5.0, grip.y + 9.0)
+        w.input_with(mut s, ui.Input.Move { x, y }, paint, react)
+        w.input_with(mut s, ui.Input.Down { x, y }, paint, react)
+        s.resave = false
+        for part in [0.5f32, 1.0] {
+            w.input_with(mut s, ui.Input.Move { x: x + by.0 * part, y: y + by.1 * part }, paint, react)
+            let _ = w.step_with(s, mut sh, text, paint)
+        }
+        assert !s.resave
+        w.input_with(mut s, ui.Input.Up { x: x + by.0, y: y + by.1 }, paint, react)
+        let _ = w.step_with(s, mut sh, text, paint)
+        assert s.resave
+        let now = w.rect_of(bar) ?? fail std.Malformed { at: 3 }
+        if by.0.abs() < 1000.0 { assert (now.x - was.x - by.0).abs() < 1.0 && (now.y - was.y - by.1).abs() < 1.0 }
+        assert now.x >= s.rail().to_f32() && now.y >= HEADER && now.x + now.w <= (s.w - s.side()).to_f32() - AXIS_W && now.y + now.h <= 720.0 - AXIS_H
+    }
+    // The chart under it didn't move, and nothing has to go above it any more.
+    assert s.chart.cam.right == seen && s.drawings.is_empty() && stars_lift(s) == 0.0
+    // Its tools still work there, and it comes back at the same place.
+    click(mut s, mut w, mut sh, text, bar.child("fib"))
+    assert s.tool == .Some(.Fib)
+    for x in s.saves() { if x.0 == "shelf" { assert read<Shelf>(x.1) == .Some(s.shelf.clone()) } }
+    // It stays on the charts in a smaller window, and a shelf from before has it at its usual place.
+    s.shelf.place = .Some(Place { x: 1.0, y: 1.0 })
+    s.w = 760.0
+    s.h = 420.0
+    s.arrange()
+    let at = stars_at(s)
+    assert at.0 + stars_wide(s) <= s.w - s.side() - AXIS_W.to_f64() && at.1 + STARS_H <= s.h - AXIS_H.to_f64()
+    assert (read<Shelf>("{\"stars\":[\"line\"]}") ?? Shelf { place: .Some(Place { x: 0.0, y: 0.0 }) }).place is .None
+}
+
+test "the header only says how the prices are doing when something is wrong" {
+    let s = State { w: 1200.0, h: 720.0, ..shown(0, 300) }
+    s.arrange()
+    let w = ui.Scene.open<Msg>(4096, 1200.0, 720.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let note = ui.key("root").child("main").child("head").child("note")
+    for x in [("Live", false), ("Reconnecting in 5 s", true)] {
+        s.chart.note = x.0.clone()
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, text, paint)
+        assert (w.rect_of(note) is .Some(_)) == x.1
     }
 }
 

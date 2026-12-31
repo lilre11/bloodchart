@@ -243,7 +243,7 @@ const SHOWN_TRADES: u64 = 30
 
 /// The watchlist and the alerts.
 fn draw_side(s: State, mut v: ui.View<Msg>) {
-    let side = s.themed(mut v, ui.Style { bg: .Some(CHROME), border: .Some(LINE), border_w: 1.0 })
+    let side = s.themed(mut v, ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
     let row = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(PANEL), radius: 6.0 })
     let here = s.themed(mut v, ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0 })
     // A button, because its label is cut to fit. Text would wrap, and some contracts have long names.

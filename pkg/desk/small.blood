@@ -178,7 +178,7 @@ fn draw_more(s: State, mut v: ui.View<Msg>) {
 
 /// The pair, the timeframe or the replay, and how the prices are doing.
 fn draw_small_head(s: State, mut v: ui.View<Msg>) {
-    let bar = s.themed(mut v, ui.Style { bg: .Some(CHROME) })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(BG) })
     let note = small_note(s)
     let word = s.themed(mut v, ui.Style { color: .Some(if note.1 { charts.chart.DOWN } else { DIM }), font: ui.Font.aligned(11.5, ui.FACE_REGULAR, .Right) })
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: bar }) { mut v =>
@@ -258,7 +258,7 @@ fn draw_low(s: State, mut v: ui.View<Msg>) {
 
 /// The buttons under the charts.
 fn draw_bar(s: State, mut v: ui.View<Msg>) {
-    let bar = s.themed(mut v, ui.Style { bg: .Some(CHROME), border: .Some(LINE), border_w: 1.0 })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
     let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), pressed_bg: .Some(HOVER), radius: 8.0 })
     let on = s.themed(mut v, ui.Style { bg: .Some(LINE), pressed_bg: .Some(HOVER), radius: 8.0 })
     let each = (s.w - 8.0) / 5.0

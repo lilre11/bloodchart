@@ -134,6 +134,9 @@ pub enum Msg {
     /// Puts a tool on the bar of favourites, or takes it off.
     Star(str)
     ToggleStars
+    /// Moves the bar of favourites to this corner of the window, and saves where it was left.
+    MoveStars { x: f32, y: f32 }
+    LeaveStars
     /// Ends a drawing that takes any number of points.
     Done
     /// Shows the icons, emojis or stickers to choose from.
@@ -1140,6 +1143,8 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.shelf.shown = !s.shelf.shown
             s.resave = true
         }
+        .MoveStars { x, y } => s.move_stars(x.to_f64(), y.to_f64())
+        .LeaveStars => s.resave = true
         .Done => s.end_path()
         .IconTab(tab) => s.icon_tab = tab
         .Hide(part) => s.hide(part)

@@ -1,6 +1,6 @@
 /// The colours a chart can come in. Everything is laid out in the dark theme's colours, and the last
-/// step before painting swaps them, so nothing else has to know which theme shows. Buttons, panels and
-/// the ground are in the colours of Blood's own widgets in every theme.
+/// step before painting swaps them, so nothing else has to know which theme shows. The ground is
+/// near-black, and buttons and panels are in the colours of Blood's own widgets, in every theme.
 namespace charts.chart
 
 /// `Blood` has white candles for rising prices and red ones for falling prices.
@@ -11,7 +11,7 @@ pub enum Theme { Dark, Blood }
 /// brightness. How see-through one is stays the same.
 const BLOOD: [(ui.Color, ui.Color); 2] = [(UP, ui.Color.srgb(242, 242, 242, 1.0)), (DOWN, ui.Color.srgb(232, 50, 76, 1.0))]
 /// The ground of a chart.
-const GROUND: ui.Color = ui.Color.srgb(17, 17, 19, 1.0)
+const GROUND: ui.Color = ui.Color.srgb(10, 10, 10, 1.0)
 
 fn swapped(c: ui.Color, by: [(ui.Color, ui.Color)]) -> ui.Color {
     for x in by { if same(c, x.0) { return ui.Color { a: c.a, ..x.1 } } }
