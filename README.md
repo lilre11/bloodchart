@@ -2,7 +2,7 @@
 
 A native Windows app for live charts of crypto, stocks, ETFs, commodities and a few currencies, written in [Blood](https://github.com/anomalyco/blood). It shows Binance's public prices and, if you turn them on, Istanbul and US stocks from Yahoo. It needs no account or key, and has no code that can place a real order.
 
-![BTCUSDT 4h with a trendline, a planned trade, a volume profile, EMA and RSI](docs/screenshot.png)
+![BTCUSDT 4h with a trendline, EMA and RSI](docs/screenshot.png)
 
 **Early and experimental.** Blood is pre-alpha, and its Windows support is experimental. Don't rely on this app for trading decisions; nothing here is financial advice.
 
