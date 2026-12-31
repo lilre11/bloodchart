@@ -344,8 +344,10 @@ async function get({ id, url, keep }) {
   if (was) {
     const text = await was.text();
     if (keep === 2 && Date.now() - +was.headers.get('kept') < DAY) return answer(id, 200, text);
+    if (keep === 3) return answer(id, 200, text);
     if (keep === 1) answer(id, 1, text);
   }
+  if (keep === 3) return answer(id, 0, '');
   const [first, second] = OTHER[0];
   const has = url.startsWith(first), swap = (u) => u.replace(first, second);
   let got;

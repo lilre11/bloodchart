@@ -6,3 +6,7 @@ test "an address is remembered for ten minutes, for its own host only" {
     assert recall(known, "api.binance.com", 1000 + REMEMBER_NS) is .None
     assert recall(known, "fapi.binance.com", 2000) is .None
 }
+
+test "only Yahoo's refusal is followed by a long rest" {
+    assert pause_ms(REFUSED, 2000) == REST_MS && pause_ms("no answer from Yahoo", 2000) == 2000
+}

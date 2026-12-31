@@ -25,6 +25,7 @@ const MOST_HELD: u64 = 2000
 pub struct Ask { pub what: str, pub id: u64 = 0, pub url: str = "", pub keep: u64 = 0, pub name: str = "", pub text: str = "", pub list: Vec<str> = [] }
 
 /// What an answer is for.
+@derive(Eq)
 enum Job {
     /// The newest candles of chart 0 or 1.
     Newest { feed: u64, tag: u64 }
@@ -33,6 +34,8 @@ enum Job {
     /// The last few again.
     Check { feed: u64, tag: u64 }
     Stock { feed: u64, tag: u64, whole: bool }
+    /// The copy of a stock's candles that the page kept, while Yahoo can't be asked.
+    KeptStock { feed: u64, tag: u64 }
     Older { tag: u64 }
     Other { tag: u64, symbol: str, before_ms: Option<i64> }
     Pairs
@@ -73,7 +76,7 @@ struct Side {
     list: charts.market.Watch = charts.market.Watch { symbols: [], minutes: [] }
     /// The page has its connection.
     up: bool = false
-    /// Pairs whose missed minutes are being loaded, and the live ones that wait for them.
+    /// Pairs whose missed minutes aren't all here yet, and the live ones that wait for them.
     missing: Vec<str> = []
     held: Vec<(str, charts.core.Bar)> = []
     again_ms: i64 = 0
@@ -102,7 +105,7 @@ pub struct Net {
 fn index(contracts: bool) -> u64 { if contracts { 1 } else { 0 } }
 
 /// Asks for a page. `keep` 1 shows a kept copy until the answer is there, 2 is content with one of
-/// the last day.
+/// the last day, and 3 only wants the kept copy.
 fn Net.get(mut n: Net, move job: Job, url: str, keep: u64) {
     n.ids += 1
     n.waiting.push(Waiting { id: n.ids, job })
@@ -136,6 +139,7 @@ fn Phone.load(mut p: Phone, feed: u64) {
     if charts.market.is_stock(f.symbol) {
         if p.s.now_ms < p.net.yahoo_ms {
             p.failed(feed, 429, "Yahoo")
+            if f.last is .None { p.net.get(.KeptStock { feed, tag: f.tag }, charts.market.stock_at(f.symbol, f.tf, true), 3) }
             return
         }
         p.net.get(.Stock { feed, tag: f.tag, whole: f.last is .None }, charts.market.stock_at(f.symbol, f.tf, f.last is .None), if f.last is .None { 1 } else { 0 })
@@ -222,10 +226,7 @@ fn Phone.tune(mut p: Phone) {
 /// Takes over the lists of pairs to watch.
 fn Phone.watch(mut p: Phone) {
     let all = p.s.watch_list()
-    for contracts in [false, true] {
-        p.net.sides[index(contracts)].list = all.part(contracts)
-        p.refresh(contracts)
-    }
+    for contracts in [false, true] { p.refresh(contracts) }
     p.net.stocks = all.stocks()
     p.net.round = []
     p.net.stocks_wait = QUOTES_MS
@@ -236,17 +237,31 @@ fn Phone.watch(mut p: Phone) {
     }
 }
 
-/// Loads what a stream doesn't tell: the prices so far, and the minutes missed.
+/// Loads what a stream doesn't tell: the prices so far, and the minutes missed. Live minutes of a pair
+/// wait until all it missed are here, also when that takes a few tries: an alert only looks forward.
 fn Phone.refresh(mut p: Phone, contracts: bool) {
     let i = index(contracts)
     p.net.sides[i].again_ms = 0
+    // What the state knows now, because minutes came in since the last list was made.
+    p.net.sides[i].list = p.s.watch_list().part(contracts)
     let list = copy(p.net.sides[i].list)
     if !list.symbols.is_empty() { p.net.get(.Quotes(contracts), charts.market.quotes_at(list.symbols, contracts), 0) }
+    let behind: Vec<str> = []
+    for m in list.minutes { if m.from_ms != 0 { behind.push(m.symbol.clone()) } }
+    p.net.sides[i].missing.retain(|x| behind.contains(x))
+    p.net.sides[i].held.retain(|x| behind.contains(x.0))
     for m in list.minutes {
-        if m.from_ms == 0 || p.net.sides[i].missing.contains(m.symbol) { continue }
-        p.net.sides[i].missing.push(m.symbol.clone())
+        if m.from_ms == 0 || p.net.loading(contracts, m.symbol) { continue }
+        if !p.net.sides[i].missing.contains(m.symbol) { p.net.sides[i].missing.push(m.symbol.clone()) }
         p.net.get(.Minutes { contracts, symbol: m.symbol.clone() }, charts.market.minutes_at(m.symbol, m.from_ms), 0)
     }
+}
+
+/// Whether missed minutes of a pair were asked for and aren't here yet.
+fn Net.loading(n: Net, contracts: bool, symbol: str) -> bool {
+    let job: Job = .Minutes { contracts, symbol: symbol.clone() }
+    for x in n.waiting { if x.job == job { return true } }
+    false
 }
 
 fn copy(w: charts.market.Watch) -> charts.market.Watch { charts.market.Watch { symbols: w.symbols.clone(), minutes: w.minutes.clone() } }
@@ -256,13 +271,14 @@ fn Phone.side_failed(mut p: Phone, contracts: bool, status: u32) {
     let i = index(contracts)
     let text = why(status, "Binance")
     if contracts { p.s.contracts_down = text } else { p.s.watch_down = text }
-    p.net.sides[i].missing = []
     let wait = if status == 429 || status == 418 { REST_MS } else { p.net.sides[i].wait_ms }
     p.net.sides[i].again_ms = p.s.now_ms + wait
     p.net.sides[i].wait_ms = std.num.min<i64>(p.net.sides[i].wait_ms * 2, WAIT_MOST_MS)
 }
 
 fn Phone.side_works(mut p: Phone, contracts: bool) {
+    // Something else of this round failed, and is asked for again.
+    if p.net.sides[index(contracts)].again_ms != 0 { return }
     p.net.sides[index(contracts)].wait_ms = WAIT_MS
     if !p.net.sides[index(contracts)].up { return }
     if contracts { p.s.contracts_down = "" } else { p.s.watch_down = "" }
@@ -272,7 +288,9 @@ fn Phone.side_works(mut p: Phone, contracts: bool) {
 fn Phone.minute(mut p: Phone, contracts: bool, symbol: str, b: charts.core.Bar) {
     let i = index(contracts)
     if p.net.sides[i].missing.contains(symbol) {
-        if p.net.sides[i].held.len() < MOST_HELD { p.net.sides[i].held.push((symbol.clone(), b)) }
+        // The oldest are the ones that the next answer has too.
+        if p.net.sides[i].held.len() >= MOST_HELD { p.net.sides[i].held = p.net.sides[i].held[1..MOST_HELD].to_vec() }
+        p.net.sides[i].held.push((symbol.clone(), b))
         return
     }
     p.s.minute(symbol, b)
@@ -296,10 +314,12 @@ pub fn Phone.stream(mut p: Phone, contracts: bool, up: bool, now_ms: i64) {
     }
     if up {
         if contracts { p.s.contracts_down = "" } else { p.s.watch_down = "" }
-        p.net.sides[i].missing = []
+        // Minutes asked for before the break may end before it, so all are asked for again.
+        for x in p.net.sides[i].missing {
+            let job: Job = .Minutes { contracts, symbol: x.clone() }
+            p.net.waiting.retain(|w| w.job != job)
+        }
         p.net.sides[i].held = []
-        // What the state knows now, because minutes came in since the list was made.
-        p.net.sides[i].list = p.s.watch_list().part(contracts)
         p.refresh(contracts)
     }
 }
@@ -481,6 +501,12 @@ pub fn Phone.answer(mut p: Phone, id: u64, status: u32, text: str, now_ms: i64) 
                 return
             }
             p.stock_came(feed, page)
+        }
+        .KeptStock { feed, tag } => {
+            let f = p.net.follows[feed].clone()
+            if f.tag != tag || f.last is .Some(_) || !fine { return }
+            p.show_kept(feed, stock_in(text, f.tf, true) ?? [])
+            p.s.noted(tag, "Reconnecting: ${why(429, "Yahoo")}")
         }
         .Older { tag } => {
             let page: Vec<charts.core.Bar> = if fine { bars_in(text, false) ?? [] } else { [] }

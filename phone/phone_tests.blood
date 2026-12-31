@@ -195,8 +195,70 @@ test "Yahoo rests for a quarter of an hour after it says so" {
         p.answer(x.id, 429, "", NOW)
     }
     p.load(0)
-    for x in asked(mut p, "get") { assert !x.url.contains("yahoo") }
+    // At most the page's own copy is wanted.
+    for x in asked(mut p, "get") { assert !x.url.contains("yahoo") || x.keep == 3 }
     assert p.net.follows[0].again_ms >= NOW + REST_MS
+}
+
+test "a stock opened while Yahoo rests shows the copy that was kept" {
+    let p = opened([("symbol", "AAPL.US"), ("tools", std.json.encode(charts.desk.Habits { stocks: true }))])
+    p.net.yahoo_ms = NOW + YAHOO_REST_MS
+    p.follow(0, p.s.chart.tag, "AAPL.US", .D1)
+    let kept: Vec<Ask> = []
+    for x in asked(mut p, "get") { if x.url.contains("yahoo") { kept.push(x.clone()) } }
+    // Only the kept copy is wanted, so the page asks Yahoo nothing.
+    assert kept.len() == 1 && kept[0].keep == 3
+    let day = T0 / 1000
+    p.s.chart.tf = .D1
+    p.answer(kept[0].id, 200, "{\"chart\":{\"result\":[{\"meta\":{\"gmtoffset\":0},\"timestamp\":[$day,${day + 86_400}],\"indicators\":{\"quote\":[{\"open\":[1,2],\"high\":[3,3],\"low\":[1,1],\"close\":[2,2.5],\"volume\":[5,5]}]}}]}}", NOW)
+    let _ = p.frame(390.0, 760.0, NOW + 1)
+    assert p.s.chart.bars.len() == 2 && shows(p, "Reconnecting")
+    assert p.net.follows[0].again_ms == NOW + YAHOO_REST_MS
+}
+
+/// One minute as Binance writes it in a list.
+fn minute_row(at: i64, high: f64) -> str { "[$at,\"100\",\"$high\",\"99\",\"100\",\"5\",${at + 59_999},\"0\",1,\"0\",\"0\",\"0\"]" }
+
+/// Whether an alert at 130 goes off for a price of 140 while the page was away. `status` is the first
+/// answer about the missed minutes, and a live minute closes before they are asked for again.
+fn caught(status: u32) -> bool {
+    let from = NOW - 30 * 60_000
+    let p = Phone {}
+    p.start([("alerts", charts.alerts.write([charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 130.0, above: true, from_ms: from }]))], [], letters(), NOW)
+    let _ = p.frame(390.0, 760.0, NOW)
+    p.stream(false, true, NOW)
+    let rows = "["
+    for i in 0..30i64 { rows.push("${if i > 0 { "," } else { "" }}${minute_row(from + i * 60_000, if i == 10 { 140.0 } else { 101.0 })}") }
+    rows.push("]")
+    let now = NOW
+    for round in 0..4i64 {
+        for x in asked(mut p, "get") {
+            let missed = x.url.contains("startTime")
+            let code: u32 = if missed && round == 0 { status } else { 200 }
+            p.answer(x.id, code, if code != 200 { "" } else if missed { rows } else if x.url.contains("/klines") { page_of(300) } else { "[]" }, now)
+        }
+        if round == 0 { p.live(false, "{\"stream\":\"btcusdt@kline_1m\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"BTCUSDT\",\"k\":{\"t\":$NOW,\"s\":\"BTCUSDT\",\"i\":\"1m\",\"o\":\"100\",\"c\":\"100\",\"h\":\"101\",\"l\":\"99\",\"v\":\"9\",\"x\":true}}}", now + 500) }
+        now += 70_000
+        let _ = p.frame(390.0, 760.0, now)
+    }
+    // Everything is here in the end, and live minutes count at once again.
+    p.s.alerts.len() == 1 && p.s.alerts[0].fired_ms == from + 10 * 60_000 && p.net.sides[0].missing.is_empty() && p.net.sides[0].held.is_empty() && p.s.watch_down.is_empty()
+}
+
+test "an alert isn't missed when the minutes it waited through only come at the second try" {
+    assert caught(200) && caught(0) && caught(429)
+}
+
+test "a pair whose alert is gone before its minutes came doesn't hold up a later alert" {
+    let p = Phone {}
+    p.start([("alerts", charts.alerts.write([charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 130.0, above: true, from_ms: NOW - 600_000 }]))], [], letters(), NOW)
+    let _ = p.frame(390.0, 760.0, NOW)
+    p.stream(false, true, NOW)
+    for x in asked(mut p, "get") { p.answer(x.id, 0, "", NOW) }
+    assert p.net.sides[0].missing.len() == 1
+    p.s.alerts = []
+    p.watch()
+    assert p.net.sides[0].missing.is_empty()
 }
 
 test "what the earlier page saved is taken over once" {

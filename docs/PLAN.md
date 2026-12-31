@@ -592,7 +592,7 @@ Only TickerGlass's results were compared. None of its code is in here, as it has
 The rest of 1.1. It isn't published yet.
 
 - **Istanbul and US stocks** come from Yahoo's chart address, which has no published terms for this use. So they are off until turned on in the search, and the chart says "Yahoo, up to 15 minutes late". Names end in `.IS` or `.US`, so they can't be mistaken for Binance's pairs.
-- **Asking:** a chart asks every 15 s, and the watchlist every 30 s for 20 stocks at once. Both wait longer while nothing changes or Yahoo refuses.
+- **Asking:** a chart asks every 15 s, and the watchlist every 30 s for 20 stocks at once. Both wait longer while nothing changes. When Yahoo says it is asked too often, each waits 15 minutes, unless a stock is opened or the watchlist changes.
 - **Not saved:** Yahoo changes old prices after a split, so saved candles would stop fitting. There are no new tables; the settings are two new rows, `percent` and `compare`, and a switch in `tools`.
 - **3 minutes, 2 and 4 hours** are put together from smaller candles, counted from the day's first one. Weeks start on Monday.
 - **Comparing** takes the close of the other pair's last candle up to each of the chart's candles. Lines start at the first candle on screen, or at their own first candle if that is later. A replay shows no candle of theirs that is ahead of it.
@@ -692,6 +692,8 @@ The phone runs the same program as the Windows app, not a copy of parts of it.
 - **Fingers** (`touch.blood`) become the same acts as the mouse's. With a tool in hand, a finger aims first, and the point goes where it lets go.
 - **Writing:** the page lays a real text box over the one that is drawn, because only that brings up a phone's keyboard.
 - **Prices:** `feed.blood` says what to ask for and takes in the answers, by the rules of `pkg/feed`. The page only carries them. If `api.binance.com` can't be reached or refuses a country, the page asks `data-api.binance.vision`.
+- **Missed minutes:** the live minutes of a pair with an alert or a paper order wait until the ones missed are here, however many tries that takes. An alert only looks forward, so a live minute that came first would hide them. Until the evening of 31 December a failed try let them through, and such an alert never went off.
+- **While Yahoo rests,** a stock that is opened shows the candles that the page kept, if it has them, and says why they aren't new.
 - **Memory:** the program stays in memory that the page made room for, because a module built with Blood has no variables of its own.
 - **Yahoo** goes through `phone/worker/`, a relay on Cloudflare. It passes on three kinds of questions, only for the page's address, at most 120 a minute from one place. It keeps an answer for 10 seconds, or a day for a search, and rests for 15 minutes when Yahoo says it is asked too often. Any program can claim to be the page, so the relay limits misuse but can't rule it out.
 - **Settings of the first version** are taken over once, on the same address. Browsers don't share them between addresses.
@@ -707,7 +709,9 @@ The phone runs the same program as the Windows app, not a copy of parts of it.
 | Time to work out and paint a picture while moving | About 0.3 ms on the PC. A phone is slower. |
 | Download | 2.3 MB, about 890 KB zipped. The first version had 90 KB. |
 | The Windows app in a hidden window: chart, search, another pair | As before |
-| Tests | 296 of 296 pass, and 2 of the relay's |
+| A price passed while away, with every question about the missed minutes blocked for 75 s | Went off for the right minute. The page before the fix never did. |
+| A stock opened from the watchlist while Yahoo rests | Shows its kept candles and asks Yahoo nothing |
+| Tests | 300 of 300 pass, and 2 of the relay's |
 
 Online since 31 December 2026 at <https://bloodcharts.github.io/>. There, live prices, AAPL.US through the relay on Cloudflare, and opening without a connection were checked in Chrome without a window.
 

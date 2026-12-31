@@ -223,10 +223,11 @@ pub fn follow(targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
         if t.tag != tag { wait = 1000 }
         if targets.len() > 0 { continue }
         let .Some(problem) = why else { continue }
-        let _ = out.try_send(Event { tag: t.tag, news: .Down(problem) })
         // Back off while it keeps failing, so a refusal isn't hammered. A new target ends the wait.
         wait = if t.have_ms == before { std.num.min<u64>(wait * 2, 30_000) } else { 1000 }
-        match targets.recv_timeout(wait * 1_000_000) {
+        let pause = pause_ms(problem, wait)
+        let _ = out.try_send(Event { tag: t.tag, news: .Down(problem) })
+        match targets.recv_timeout(pause * 1_000_000) {
             .Ok(next) => t = next.clone()
             .Err(.Timeout) => {}
             .Err(_) => return

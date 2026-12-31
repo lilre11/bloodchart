@@ -13,10 +13,18 @@ const POLL_MOST_MS: u64 = 120_000
 /// How often to ask for the prices of the watchlist.
 const QUOTES_MS: u64 = 30_000
 
+/// What is said when Yahoo refuses because it was asked too often, and how long to leave it alone then:
+/// asking again keeps the refusal going. Only opening a stock or changing the watchlist asks sooner.
+const REFUSED: str = "Yahoo wants to be asked less often"
+const REST_MS: u64 = 900_000
+
+/// How long to wait after a failure, which is usually `wait`.
+fn pause_ms(why: str, wait: u64) -> u64 { if why == REFUSED { REST_MS } else { wait } }
+
 fn ask_yahoo(url: str) -> str needs { http.Client } fails { FeedError } {
     let page = try { http.Client.execute(http.ClientRequest.get(url).with_header("User-Agent", AGENT)?)? } catch { _ => fail FeedError { why: "no answer from Yahoo" } }
     if page.status == 404 { fail FeedError { why: "Yahoo has no such stock" } }
-    if page.status == 429 { fail FeedError { why: "Yahoo wants to be asked less often" } }
+    if page.status == 429 { fail FeedError { why: REFUSED } }
     if page.status != 200 { fail FeedError { why: "Yahoo answered with error ${page.status}" } }
     try { page.text()? } catch { _ => fail FeedError { why: "Yahoo sent something that can't be read" } }
 }
@@ -70,6 +78,7 @@ pub fn watch_stocks(lists: std.sync.Channel<charts.market.Watch>, out: std.sync.
     let w = charts.market.Watch { symbols: [], minutes: [] }
     let wait = QUOTES_MS
     loop {
+        let pause = QUOTES_MS
         if w.symbols.is_empty() && w.minutes.is_empty() {
             let _ = out.try_send(.StocksUp)
             let next: Option<charts.market.Watch> = try { .Some(lists.recv()?) } catch { _ => .None }
@@ -84,10 +93,11 @@ pub fn watch_stocks(lists: std.sync.Channel<charts.market.Watch>, out: std.sync.
         } catch {
             FeedError { why } => {
                 wait = std.num.min<u64>(wait * 2, 300_000)
+                pause = pause_ms(why, wait)
                 let _ = out.try_send(.StocksDown(why))
             }
         }
-        match lists.recv_timeout(wait * 1_000_000) {
+        match lists.recv_timeout(pause * 1_000_000) {
             .Ok(newer) => w = newer.clone()
             .Err(.Timeout) => {}
             .Err(_) => return
