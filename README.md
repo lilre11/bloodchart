@@ -44,7 +44,7 @@ Every icon says what it is for when the mouse is on it. In a window narrower tha
 | Show Heikin Ashi candles or a line | The candles at the top right. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
 | Use Blood's candle colours | The candles at the top right, then **White and red candles**: white ones rise, red ones fall. Click it again for the usual ones. On a phone it is under **More**. |
 | Go back to the newest candle | Double-click the chart |
-| Add an indicator or change its settings | **Indicators** at the top |
+| Add an indicator, change its settings or hide it for a while | **Indicators** at the top. The eye beside an indicator hides it, and × removes it. |
 | See at which prices the most was traded | **Vol. profile** in the indicators, or **Profile** on a phone. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
 | Draw | The buttons on the left hold the tool last used of their kind. The small arrow at their side, which shows under the mouse, opens the others. Then click the chart once for every point the tool needs, or drag if it needs two. Drag for the brushes. A path goes on until a double click, Enter or the right mouse button, which gives up any other tool. Alt+T is a trendline, Alt+H a level, Alt+J a horizontal ray, Alt+V a vertical line, Alt+C a cross line, Alt+F Fibonacci levels and Alt+Shift+R a rectangle. Shift keeps a line straight and a rectangle square. |
 | Change a drawing's colour or line width | Click the drawing and choose on the bar under the chart. New drawings from the same tool start the same. **Auto** brings the usual colours back. |
@@ -62,11 +62,13 @@ Every icon says what it is for when the mouse is on it. In a window narrower tha
 | Change the timeframe | The buttons, from 1 minute to 1 month (`1M`). 1 to 8 are 1m, 5m, 15m, 30m, 1h, 4h, 1d and 1w. |
 | Change or remove a drawing | Drag it or one of its handles. With Shift it moves in one direction only, and with Ctrl you drag a copy. Click it and press Delete to remove it. The bin on the left removes the picked one, or with none picked offers to remove all drawings, all indicators, or both. |
 | Measure a move | The ruler on the left, or hold Shift, then click two places or drag. The next click clears it. |
-| Show two charts | The button with two halves at the top right. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. The button again closes the other one. The crosshair shows the same moment on both, and the chain beside the button makes both show the same pair. |
+| Show two charts | The button with two halves at the top right. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. The button again closes the other one, and the × above a chart closes that one. The crosshair shows the same moment on both, and the chain beside the button makes both show the same pair. |
 | Save the chart as a picture | The camera at the top right, or Ctrl+Alt+S. It saves what the charts show, without the buttons, in `Pictures\Blood Charts`. |
-| Set an alert | Right-click the chart at a price, or type a price under **Alerts** and press Enter |
+| See what can be done at a place | Right-click the chart. The menu sets an alert at that price and resets the view. On a drawing it also has alerts for its edges, **Edit text** and **Delete drawing**. Locked drawings can't be changed there. |
+| Set an alert | Right-click the chart at a price and choose **Alert when the price reaches** it, or type a price under **Alerts** and press Enter |
 | Be alerted when a candle closes past a drawing | Choose the timeframe, such as 15m. Right-click a line or rectangle, then **Alert when 15m closes above** or **below**. Choose it again to take it away. |
 | Replay the past | The two arrows at the top right, then click a candle. → shows the next candle, and Space plays and pauses. |
+| Hide the watchlist and paper panel | The last button at the top right. In a window narrower than 720 points it opens the panel over the charts, and a click beside it closes it. |
 | Close a menu or put a tool down | Esc |
 
 An alert that goes off shows in the window, and in its title in the taskbar. There are no Windows notifications or sounds.
@@ -195,7 +197,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
 | Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
-| Automated tests | 367 pass, and 48 for the alarm server |
+| Automated tests | 393 pass, and 48 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

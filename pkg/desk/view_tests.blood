@@ -1043,3 +1043,228 @@ test "a Lua indicator that fails on the second chart says so" {
     s.chart.scripts = [Script { file: "a.lua", name: "a", why: "bad" }]
     assert lua_trouble(s) == .Some("a.lua: bad")
 }
+
+/// The colour of the text with this id, as last shown.
+fn ink_of(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Color> {
+    let d = w.slab.v.decl
+    for i in 0..d.id.len() { if d.id[i] == id { return d.styles[d.style[i].to_u64()].color } }
+    .None
+}
+
+test "RSI and Stochastic have a soft band in their panes, but not on a bare chart" {
+    for x in [(charts.indicators.Kind.Rsi, 70.0f64, 30.0f64), (.Stochastic, 80.0, 20.0)] {
+        let s = shown(0, 300)
+        s.chart.bars = waves(300, 300, 5)
+        let _ = s.on(.AddIndicator(x.0))
+        let p = panes(s.chart)[0].pane
+        let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        let band = painted(w, BAND)
+        assert band.len() == 1 && painted(w, BAND_MID).len() == 1
+        assert (band[0].y.to_f64() - p.top - p.scale.y(x.1)).abs() < 0.01 && ((band[0].y + band[0].h).to_f64() - p.top - p.scale.y(x.2)).abs() < 0.01
+        for how in [0u64, 1] {
+            s.habits.bare = how == 0
+            s.chart.series[0].spec.hidden = how == 1
+            s.arrange()
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+            assert painted(w, BAND).is_empty() && painted(w, BAND_MID).is_empty()
+        }
+    }
+    // Others have none.
+    let s = shown(0, 300)
+    let _ = s.on(.AddIndicator(.Atr))
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert painted(w, BAND).is_empty()
+}
+
+test "the price where most was traded has a tag on the axis, unless another needs the place" {
+    let s = shown(0, 300)
+    let bars = waves(300, 300, 5)
+    // Far from the last price.
+    bars[250].volume = 1e9
+    bars[250].high = bars[299].close * 1.3
+    bars[250].low = bars[299].close * 1.29
+    bars[250].open = bars[250].low
+    bars[250].close = bars[250].high
+    s.chart.bars = bars
+    let _ = s.on(.AddIndicator(.Profile))
+    let i = s.chart.profiled() ?? fail std.Malformed { at: 0 }
+    let tag = ui.Color { a: 0.3, ..INKS[i] }
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let at = painted(w, tag)
+    assert at.len() == 1 && at[0].x.to_f64() == s.chart.plot_w() + 2.0
+    // The crosshair's own price goes first.
+    press(mut s, false, .Move { x: 300.0, y: at[0].y + 9.0 })
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert painted(w, tag).is_empty()
+}
+
+test "the panel folds away without taking room from the header" {
+    for width in [1174.0f64, 800.0] {
+        let s = shown(0, 300)
+        s.w = width
+        s.arrange()
+        let w = ui.Scene.open<Msg>(4096, width.to_f32(), 600.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(s, mut sh, text, paint)
+        let head = ui.key("root").child("main").child("head")
+        let side = ui.key("root").child("main").child("body").child("side")
+        let keys = ["pair", "frames", "indicators", "layouts"]
+        let before: Vec<ui.Rect> = []
+        for k in keys { before.push(w.rect_of(head.child(k)) ?? fail std.Malformed { at: 0 }) }
+        let panel = w.rect_of(side) ?? fail std.Malformed { at: 1 }
+        assert (panel.x + panel.w).to_f64() == width
+        click(mut s, mut w, mut sh, text, tool_id(s, "side"))
+        s.arrange()
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, text, paint)
+        assert s.side() == 0.0 && w.rect_of(side) is .None && (s.rail() + s.chart.w) == width
+        for i in 0..keys.len { assert w.rect_of(head.child(keys[i])) == .Some(before[i]) }
+        click(mut s, mut w, mut sh, text, tool_id(s, "side"))
+        assert s.side() == SIDE
+    }
+}
+
+test "in a narrow window the panel opens over the charts, and a click beside it closes it" {
+    let s = shown(0, 300)
+    s.w = 700.0
+    s.arrange()
+    let w = ui.Scene.open<Msg>(4096, 700.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let panel = ui.key("root").child("drawer").child("side")
+    assert w.rect_of(panel) is .None
+    let room = s.chart.w
+    click(mut s, mut w, mut sh, text, tool_id(s, "side"))
+    let at = w.rect_of(panel) ?? fail std.Malformed { at: 0 }
+    assert s.drawer && at.x + at.w == 700.0 && at.w == SIDE.to_f32() && s.chart.w == room
+    // Its tabs work, and leave it open.
+    click(mut s, mut w, mut sh, text, panel.child("tabs").child("Paper"))
+    assert s.tab == .Paper && s.drawer
+    press_at(mut s, mut w, mut sh, text, 200.0, 300.0)
+    assert !s.drawer && w.rect_of(panel) is .None
+}
+
+test "in a low window a button's hint stands at the bottom" {
+    let s = shown(0, 300)
+    s.w = 900.0
+    s.h = 440.0
+    s.arrange()
+    assert low(s)
+    let w = ui.Scene.open<Msg>(4096, 900.0, 440.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let at = w.rect_of(tool_id(s, "lines")) ?? fail std.Malformed { at: 0 }
+    w.input_with(mut s, ui.Input.Move { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 }, paint, react)
+    for _ in 0..3u64 { let _ = w.step_with(s, mut sh, text, paint) }
+    let beside = ui.key("root").child("beside lines")
+    let tip = w.rect_of(beside) ?? fail std.Malformed { at: 1 }
+    assert tip.x + s.rail().to_f32() > at.x + at.w && tip.y + tip.h <= 440.0
+}
+
+test "each of two charts has a button to close it, which no picture shows" {
+    let s = two()
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let body = ui.key("root").child("main").child("body")
+    let size = picture_size(s)
+    let shot = ui.Scene.open<Msg>(4096, size.0, size.1)
+    let _ = shot.step_with(s, mut sh, text, { s, mut v => draw_picture(s, mut v) })
+    for side in ["left", "right"] {
+        assert w.rect_of(body.child(side).child("strip").child("line").child("close")) is .Some(_)
+        let line = ui.key("root").child("body").child(side).child("strip").child("line")
+        assert shot.rect_of(line.child("name")) is .Some(_) && shot.rect_of(line.child("close")) is .None
+    }
+    let stays = if s.on_right { s.chart.symbol.clone() } else { s.beside[0].symbol.clone() }
+    click(mut s, mut w, mut sh, text, body.child("left").child("strip").child("line").child("close"))
+    assert !s.split() && s.chart.symbol == stays
+}
+
+test "what the account made is green for a gain, red for a loss, and grey for neither" {
+    let s = trading()
+    s.tab = .Paper
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let made = ui.key("root").child("main").child("body").child("side").child("worth").child("made")
+    for x in [("10000", DIM), ("10250", charts.chart.UP), ("9750", charts.chart.DOWN)] {
+        s.paper.cash = charts.paper.parse_price(x.0) ?? fail std.Malformed { at: 0 }
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        assert ink_of(w, made) == .Some(x.1)
+    }
+}
+
+test "a search with 30 finds fits a window 600 points high, and the keys reach them all" {
+    let s = shown(0, 300)
+    s.symbols = []
+    for i in 0..50u64 { s.symbols.push(charts.market.Symbol { name: "COIN${i}USDT", turnover: 100.0 - i.to_f64() }) }
+    let _ = s.on(.OpenFind)
+    let _ = s.on(.Find("coin"))
+    assert s.found().len() == 30
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let panel = ui.key("root").child("find").child("frame").child("middle").child("panel")
+    for i in 0..30u64 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, text, paint)
+        let all = w.rect_of(panel) ?? fail std.Malformed { at: 0 }
+        let row = w.rect_of(panel.child("list").child("found $i")) ?? fail std.Malformed { at: 1 + i }
+        assert s.pick == i && all.y >= 0.0 && all.y + all.h <= 600.0 && row.y >= all.y && row.y + row.h <= all.y + all.h
+        if i < 29 { let _ = s.on(.Step(1)) }
+    }
+    // A click takes the one it is on.
+    let name = s.found()[29].clone()
+    click(mut s, mut w, mut sh, text, panel.child("list").child("found 29"))
+    assert s.find is .None && s.chart.want is .Some(x) && x.0 == name
+}
+
+fn paint_small(s: State, mut v: ui.View<Msg>) { draw_small(s, mut v) }
+
+test "the buttons at the bottom of a phone show the alerts that went off, and what is open" {
+    let s = State { small: true, w: 390.0, h: 760.0, ..shown(0, 300) }
+    s.arrange()
+    let w = ui.Scene.open<Msg>(4096, 390.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_small)
+    assert painted(w, AMBER).is_empty()
+    for i in 0..12u64 {
+        s.add_alert(1.0 + i.to_f64())
+        s.alerts[i].fired_ms = 1
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_small)
+        assert written(w, if i < 9 { "${i + 1}" } else { "9+" })
+    }
+    // The open one is lit, and only that one.
+    for x in NAV {
+        s.sheet = match x.0 { "lists" => Sheet.Side, "draw" => .Draw, "more" => .More, _ => .Shut }
+        s.menu = match x.0 { "indicators" => Menu.Indicators, "layouts" => .Layouts, _ => .Shut }
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_small)
+        let d = w.slab.v.decl
+        let lit: u64 = 0
+        for y in NAV {
+            let id = ui.key("root").child("main").child("bar").child(y.0)
+            for i in 0..d.id.len() {
+                if d.id[i] != id { continue }
+                if d.styles[d.style[i].to_u64()].bg == .Some(LINE) {
+                    lit += 1
+                    assert y.0 == x.0
+                }
+            }
+        }
+        assert lit == 1
+    }
+}

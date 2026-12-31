@@ -47,6 +47,8 @@ pub struct Spec {
     pub b: u64 = 0
     pub c: u64 = 0
     pub width: f64 = 0.0
+    /// It stays in the list, but doesn't show on the chart.
+    pub hidden: bool = false
 }
 
 /// The usual settings.

@@ -27,7 +27,9 @@ const GONE_AFTER: u64 = 3
 pub const MOST_WATCHED: u64 = 40
 pub const MOST_ALERTS: u64 = 40
 /// Rows in the symbol search.
-pub const FOUND: u64 = 10
+pub const FOUND: u64 = 30
+/// Most pairs remembered from the search.
+const MOST_RECENT: u64 = 10
 
 /// Narrowest room for two charts. With less, only the active one shows.
 const SPLIT_FROM: f64 = 560.0
@@ -89,6 +91,8 @@ pub enum Msg {
     Escape
     AddIndicator(charts.indicators.Kind)
     DropIndicator(u64)
+    /// Hides an indicator, or shows it again.
+    ToggleIndicator(u64)
     Settings { i: u64, text: str }
     /// Picks up a drawing tool, or puts it down again.
     Tool(charts.chart.Shape)
@@ -153,6 +157,14 @@ pub enum Msg {
     AlertEnter
     /// Deletes an alert, waiting or gone off.
     DropAlert(u64)
+    /// Takes every alert that went off from the list. Those that wait stay.
+    DropFired
+    /// The newest candles again, at a scale that follows them.
+    ResetView
+    /// Shows or hides the panel with the watchlist.
+    ToggleSide
+    /// Closes the left or the right one of two charts.
+    CloseHalf(bool)
     OpenAlert(u64)
     /// Adds an alert at a price.
     AlertPrice(f64)
@@ -391,6 +403,8 @@ pub struct State {
     /// "Clear saved candles" was pressed once, and the main loop must delete them.
     pub sure_clear: bool = false
     pub clear_candles: bool = false
+    /// The panel shows over the charts, in a window too narrow to have it beside them.
+    pub drawer: bool = false
     /// The time, set by the main loop.
     pub now_ms: i64 = 0
     pub replay: Replay = Replay {}
@@ -400,7 +414,7 @@ pub struct State {
     pub lua_skipped: u64 = 0
 }
 
-pub fn State.side(s: State) -> f64 { if s.small || s.w < SIDE_FROM { 0.0 } else { SIDE } }
+pub fn State.side(s: State) -> f64 { if s.small || s.w < SIDE_FROM || s.habits.side_off { 0.0 } else { SIDE } }
 
 /// Room for the drawing tools beside the charts. A small screen has them in a sheet.
 fn State.rail(s: State) -> f64 { if s.small { 0.0 } else if s.across() == 1 { TOOLS } else { TOOLS_TWO } }
@@ -425,6 +439,7 @@ pub fn State.split(s: State) -> bool { s.beside.len() > 0 && s.roomy() && !s.rep
 
 /// Gives the charts their room. Call it after anything that changes it.
 pub fn State.arrange(mut s: State) {
+    if s.small || s.w >= SIDE_FROM { s.drawer = false }
     let split = s.split()
     let room = s.w - s.side() - s.rail()
     let tall = s.h - HEADER.to_f64() - if s.small { BAR.to_f64() } else { 0.0 }
@@ -511,6 +526,13 @@ fn State.toggle_split(mut s: State) {
         s.on_right = false
     }
     s.resave = true
+}
+
+/// Shows all of the newest candles again, at a scale that follows them.
+fn State.reset_view(mut s: State) {
+    s.chart.prices = .None
+    s.chart.cam.right = s.chart.bars.len().to_f64() + s.chart.room()
+    s.chart.moved()
 }
 
 /// Opens the charts the user asked for, and returns what to load: a tag, a pair and a timeframe.
@@ -790,8 +812,19 @@ pub fn State.live(mut s: State, b: charts.core.Bar) {
 
 pub fn State.found(s: State) -> Vec<str> {
     let .Some(text) = s.find else { return [] }
+    if text.trim().is_empty() {
+        // What was looked for before comes first, if it can still be opened.
+        let out: Vec<str> = []
+        for x in s.shelf.recent {
+            let there = charts.market.is_stock(x) || s.symbols.is_empty()
+            for y in s.symbols { if y.name == x { there = true } }
+            if there && charts.market.usable(x) && (s.habits.stocks || !charts.market.is_stock(x)) { out.push(x.clone()) }
+        }
+        for x in charts.market.find(s.symbols, text, FOUND) { if out.len() < FOUND && !out.contains(x) { out.push(x.clone()) } }
+        return out
+    }
     let stocks: Vec<str> = []
-    if s.habits.stocks && !text.trim().is_empty() { for x in s.stocks { if stocks.len() < FOUND / 2 { stocks.push(x.name.clone()) } } }
+    if s.habits.stocks { for x in s.stocks { if stocks.len() < FOUND / 2 { stocks.push(x.name.clone()) } } }
     let out = charts.market.find(s.symbols, text, FOUND - stocks.len())
     for x in stocks { out.push(x.clone()) }
     out
@@ -814,6 +847,7 @@ pub fn State.stocks_found(mut s: State, text: str, list: [charts.market.Stock], 
     if text != s.stocks_for { return }
     s.stocks = list.to_vec()
     s.stocks_why = why.clone()
+    if s.pick >= s.found().len() { s.pick = 0 }
 }
 
 /// While stocks are off, no chart shows one.
@@ -955,9 +989,11 @@ fn State.act(mut s: State, act: Act) {
                 let corner = p.0 >= s.chart.plot_w() && p.1 >= s.chart.area_h()
                 if clicks == 2 || corner {
                     // Back to prices that follow the candles. On the axis that is all.
-                    s.chart.prices = .None
-                    if p.0 < s.chart.plot_w() { s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0 }
-                    s.chart.moved()
+                    if p.0 < s.chart.plot_w() { s.reset_view() }
+                    else {
+                        s.chart.prices = .None
+                        s.chart.moved()
+                    }
                 }
                 else if s.chart.on_prices(p.0, p.1) { s.squeezing = .Some(p.1) }
                 else { s.held = .Some((x, y)) }
@@ -1008,13 +1044,14 @@ fn State.act(mut s: State, act: Act) {
             s.fly = .Shut
             // The right button ends a path, and gives up anything else that is being made.
             if s.tool is .Some(shape) && shape.open() && s.placed.len() > 1 { s.end_path() }
-            else if s.busy() { s.put_down() }
+            else if s.busy() || s.replay.picking { s.put_down() }
             else if s.scale() is .Some(sc) && p.1 < s.chart.plot_h() {
                 let price = s.chart.rounded(sc.price(p.1))
-                // A finger that rests too long shouldn't add an alert by itself, so it is asked first.
-                if s.alertable(p) is .Some(id) { s.fly = .Alert { drawing: id, x, y, price } }
-                else if s.small { if !s.chart.file && !s.replay.on { s.fly = .Alert { drawing: 0, x, y, price } } }
-                else { s.add_alert(price) }
+                let drawing: u64 = 0
+                if p.0 < s.chart.plot_w() && s.seen_at(p) is .Some((i, _)) { drawing = s.drawings[i].id }
+                // What the menu does to a drawing, it does to the picked one.
+                if drawing != 0 && !s.habits.locked { s.picked = .Some(drawing) }
+                s.fly = .Alert { drawing, x, y, price }
             }
         }
     }
@@ -1164,6 +1201,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .ChooseFile(errand) => s.errand = .Some(errand)
         .ForgetLua(file) => s.forget = .Some(file)
         .Rewrite => {
+            s.fly = .Shut
             if s.held_drawing() is .Some(i) && s.drawings[i].shape.writes() {
                 s.record(s.mine())
                 s.words = .Some(s.drawings[i].id)
@@ -1173,6 +1211,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .Escape => {
             s.sure_clear = false
             if s.menu != .Shut { s.menu = .Shut }
+            else if s.drawer { s.drawer = false }
             else if s.fly != .Shut { s.fly = .Shut }
             else if s.words is .Some(_) { s.end_words() }
             else if s.replay.picking { s.replay = Replay {} }
@@ -1182,10 +1221,18 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         }
         .AddIndicator(kind) => {
             // A second volume profile would only hide the first.
-            if s.chart.series.len() < MOST_INDICATORS && !(kind == .Profile && s.chart.profiled() is .Some(_)) {
+            let have = false
+            for x in s.chart.series { if x.spec.kind == kind { have = true } }
+            if s.chart.series.len() < MOST_INDICATORS && !(kind == .Profile && have) {
                 let spec = charts.indicators.usual(kind)
                 s.chart.series.push(charts.indicators.Series.new(spec, s.chart.bars))
                 s.chart.settings.push(spec.text())
+                s.resave = true
+            }
+        }
+        .ToggleIndicator(i) => {
+            if i < s.chart.series.len() {
+                s.chart.series[i].spec.hidden = !s.chart.series[i].spec.hidden
                 s.resave = true
             }
         }
@@ -1199,9 +1246,12 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         }
         .Settings { i, text } => {
             if i < s.chart.series.len() {
-                if charts.indicators.parse(s.chart.series[i].spec.kind, text) is .Some(spec) && spec != s.chart.series[i].spec {
-                    s.chart.series[i] = charts.indicators.Series.new(spec, s.chart.bars)
-                    s.resave = true
+                if charts.indicators.parse(s.chart.series[i].spec.kind, text) is .Some(new) {
+                    let spec = charts.indicators.Spec { hidden: s.chart.series[i].spec.hidden, ..new }
+                    if spec != s.chart.series[i].spec {
+                        s.chart.series[i] = charts.indicators.Series.new(spec, s.chart.bars)
+                        s.resave = true
+                    }
                 }
                 s.chart.settings[i] = text
             }
@@ -1213,7 +1263,30 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
                 s.put_down()
             }
         }
-        .DropDrawing => s.drop_drawing()
+        .DropDrawing => {
+            if s.fly is .Alert { .. } { s.fly = .Shut }
+            s.drop_drawing()
+        }
+        .ResetView => {
+            s.fly = .Shut
+            s.reset_view()
+        }
+        .ToggleSide => {
+            if s.w < SIDE_FROM {
+                s.drawer = !s.drawer
+                if s.drawer { s.fly = .Shut }
+            }
+            else {
+                s.habits.side_off = !s.habits.side_off
+                s.resave = true
+            }
+        }
+        .CloseHalf(right) => {
+            if s.split() {
+                if right == s.on_right { s.turn() }
+                s.toggle_split()
+            }
+        }
         .Bin => {
             if s.picked is .Some(_) && !s.habits.locked { s.drop_drawing() }
             else if s.droppable() { s.fly = if s.fly == .Bin { .Shut } else { .Bin } }
@@ -1295,6 +1368,10 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
                 s.resave = true
             }
             else if i < found.len() {
+                let recent: Vec<str> = [found[i].clone()]
+                for x in s.shelf.recent { if x != found[i] && recent.len() < MOST_RECENT { recent.push(x.clone()) } }
+                s.shelf.recent = recent
+                s.resave = true
                 if s.chart.file || found[i] != s.chart.symbol { s.chart.want = .Some((found[i].clone(), s.chart.tf)) }
                 s.find = .None
             }
@@ -1326,6 +1403,13 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .DropAlert(id) => {
             let i = s.alert_index(id) ?? return false
             try { let _ = s.alerts.remove(i)? } catch { std.NotFound { .. } => {} }
+            s.relist = true
+            s.resave = true
+        }
+        .DropFired => {
+            let left: Vec<charts.alerts.Alert> = []
+            for a in s.alerts { if a.fired_ms == 0 { left.push(a.clone()) } }
+            s.alerts = left
             s.relist = true
             s.resave = true
         }
@@ -1443,6 +1527,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.stocks = []
             s.stocks_for = ""
             s.stocks_why = ""
+            s.pick = 0
             s.quotes.retain(|q| !charts.market.is_stock(q.symbol))
             s.relist = true
             s.resave = true

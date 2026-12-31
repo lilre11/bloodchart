@@ -318,3 +318,31 @@ test "the profile on screen counts only what shows, from the right edge" {
     for i in 0..data.len() { data[i].volume = 0.0 }
     assert on_screen(data, cam, 200.0, 300.0) is .None && on_screen([], cam, 200.0, 300.0) is .None
 }
+
+test "a trade says its target, stop and entry on pills beside their lines" {
+    let data = rising(100)
+    let e = looking()
+    for up in [true, false] {
+        let shape: Shape = if up { .Long } else { .Short }
+        let d = Drawing { id: 1, symbol: "X", shape, a: hour(20.0, 140.0), b: hour(60.0, if up { 170.0 } else { 110.0 }), more: [hour(60.0, if up { 130.0 } else { 150.0 })] }
+        let o = d.art(data, e)
+        for x in [("Target ", UP, d.b.price, up), ("Stop ", DOWN, d.more[0].price, !up), ("Entry ", TEXT_INK, d.a.price, true)] {
+            let line = e.sc.y(x.2)
+            let found: u64 = 0
+            for w in o.words {
+                if !w.text.starts_with(x.0) { continue }
+                found += 1
+                assert w.ink == x.1
+                // The card behind it holds the words, and leaves the line free.
+                let held = false
+                for c in o.cards {
+                    let (top, left) = (c.at.y.to_f64(), c.at.x.to_f64())
+                    let clear = if x.3 { top + PILL <= line } else { top >= line }
+                    if (w.y - top - 1.0).abs() < 0.01 && (w.x - left - 8.0).abs() < 0.01 && c.at.h.to_f64() == PILL && clear { held = true }
+                }
+                assert held
+            }
+            assert found == 1
+        }
+    }
+}

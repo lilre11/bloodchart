@@ -18,9 +18,10 @@ const BUTTONS: [(str, str); 20] = [
     ("drop", "Delete the picked drawing (Delete), or choose what to remove"), ("stars", "Show or hide the bar of favourites"),
 ]
 /// The buttons that are about the whole chart, as above.
-const VIEWS: [(str, str); 6] = [
+const VIEWS: [(str, str); 7] = [
     ("split", "Two charts"), ("link", "The same pair on both charts"), ("look", "Chart: candles or a line, percentages, comparing"),
     ("log", "Log scale"), ("picture", "Save a picture (Ctrl+Alt+S)"), ("replay", "Replay past candles"),
+    ("side", "Show or hide the watchlist and paper panel"),
 ]
 /// Size of an icon's button.
 const ICON: f64 = 28.0
@@ -32,6 +33,10 @@ const GROUPS: [u64; 4] = [8, 12, 16, 20]
 /// Sizes in the menus: their width, a line, a heading, and an icon to choose.
 const FLY_W: f64 = 290.0
 const LINE_H: f64 = 28.0
+
+/// How high a line of a menu or a list is: more on a phone, for fingers.
+fn row_h(s: State) -> f64 { if s.small { 36.0 } else { LINE_H } }
+
 /// Height of a switch of `ui.kit`.
 const SWITCH_H: f64 = 42.0
 const TITLE_H: f64 = 22.0
@@ -160,6 +165,7 @@ fn tool_msg(s: State, key: str) -> Msg {
         "log" => .ToggleLog
         "picture" => .Picture
         "replay" => .PickReplay
+        "side" => .ToggleSide
         _ => .Cursor
     }
 }
@@ -181,6 +187,7 @@ fn tool_on(s: State, key: str) -> bool {
         "look" => s.fly == .Look
         "log" => s.log
         "replay" => s.replay.picking
+        "side" => s.side() > 0.0 || s.drawer
         _ => false
     }
 }
@@ -280,6 +287,7 @@ fn draw_icon(key: str, on: bool, ink: ui.Color, mut g: ui.canvas.Ctx) {
             rings = [[14.0, 15.0, 3.4]]
         }
         "replay" => lines = [[6.0, 8.0, 6.0, 20.0], [14.5, 8.0, 8.5, 14.0], [8.5, 14.0, 14.5, 20.0], [14.5, 20.0, 14.5, 8.0], [22.0, 8.0, 16.0, 14.0], [16.0, 14.0, 22.0, 20.0], [22.0, 20.0, 22.0, 8.0]]
+        "side" => lines = [[5.0, 7.0, 23.0, 7.0], [23.0, 7.0, 23.0, 21.0], [23.0, 21.0, 5.0, 21.0], [5.0, 21.0, 5.0, 7.0], [17.0, 7.0, 17.0, 21.0], [19.3, 11.0, 20.7, 11.0], [19.3, 14.0, 20.7, 14.0], [19.3, 17.0, 20.7, 17.0]]
         _ => {}
     }
     for l in lines { g.line(ui.canvas.Pt.new(l[0], l[1]), ui.canvas.Pt.new(l[2], l[3]), st) }
@@ -292,7 +300,7 @@ fn pt(p: (f64, f64)) -> ui.canvas.Pt { ui.canvas.Pt.new(p.0.to_f32(), p.1.to_f32
 fn low(s: State) -> bool { s.h < HEADER.to_f64() + row_top(s, (railed(s).len() - 1) / s.across()) + ROW + 6.0 }
 
 fn draw_tools(s: State, mut v: ui.View<Msg>) {
-    let bar = s.themed(mut v, ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(CHROME), border: .Some(LINE), border_w: 1.0 })
     let box = ui.Box { w: .Fixed { pt: s.rail().to_f32() }, h: .Fill, gap: 0.0, pad: ui.Insets.xy(if s.across() == 1 { 5.0 } else { 3.0 }, 6.0), style: bar }
     if low(s) { v.scroll("tools", box) { mut v => draw_buttons(s, mut v) } }
     else { v.col("tools", box) { mut v => draw_buttons(s, mut v) } }
@@ -331,7 +339,12 @@ fn draw_button(s: State, key: str, usual: str, mut v: ui.View<Msg>) {
     let ink = if lit { WHITE } else if !tool_ready(s, key) { HOVER } else { DIM }
     let id = v.scope_id().child(key)
     v.stack(key, ui.Box { w: .Fixed { pt: ICON.to_f32() }, h: .Fixed { pt: ICON.to_f32() }, style: look }) { mut v =>
-        v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon(icon_of(s, key), lit, s.habits.theme.ink(ink), mut g) }
+        // At rest a small corner says that there is more. Under the mouse the arrow takes its place.
+        let corner = fly_of(key) is .Some(_) && s.fly != (fly_of(key) ?? .Shut) && !v.hover_within(id)
+        v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g =>
+            draw_icon(icon_of(s, key), lit, s.habits.theme.ink(ink), mut g)
+            if corner { g.tri_solid(pt((25.5, 22.5)), pt((25.5, 25.5)), pt((22.5, 25.5)), ui.Color { a: 0.55, ..s.habits.theme.ink(ink) }, 0) }
+        }
         // More of its kind is behind the small arrow at its side, which shows under the mouse.
         if fly_of(key) is .Some(fly) {
             let seen = s.fly == fly || v.hover_within(id)
@@ -356,7 +369,7 @@ fn draw_button(s: State, key: str, usual: str, mut v: ui.View<Msg>) {
 }
 
 /// The styles of what floats beside the bar.
-struct Flying { panel: ui.StyleId, item: ui.StyleId, on: ui.StyleId, title: ui.StyleId, text: ui.StyleId }
+struct Flying { panel: ui.StyleId, item: ui.StyleId, on: ui.StyleId, title: ui.StyleId, text: ui.StyleId, row: f32 }
 
 /// As in the menus of `ui.kit`, which have no icons, stars or lines of several kinds.
 fn flying(s: State, mut v: ui.View<Msg>) -> Flying {
@@ -366,6 +379,7 @@ fn flying(s: State, mut v: ui.View<Msg>) -> Flying {
         on: s.themed(mut v, ui.Style { pad: ui.Insets.xy(8.0, 0.0), bg: .Some(LINE), radius: 4.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
         title: s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
         text: s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        row: row_h(s).to_f32()
     }
 }
 
@@ -385,23 +399,23 @@ fn owner(fly: Fly) -> str {
 /// How high the lines of a menu are together.
 fn fly_tall(s: State) -> f64 {
     match s.fly {
-        .Cursors => 6.0 * LINE_H
+        .Cursors => 6.0 * row_h(s)
         .Group(i) => {
             if i == ICONS_MENU { return LINE_H + 6.0 + PICK * (if s.icon_tab == 0 { MARKS.len / 8 } else if s.icon_tab == 1 { EMOJIS.len / 8 } else { charts.chart.STICKERS.len / 2 }).to_f64() }
             let tall: f64 = 0.0
-            for k in charts.chart.KINDS { if k.offered() && charts.chart.SECTIONS[k.section].0 == i { tall += LINE_H } }
+            for k in charts.chart.KINDS { if k.offered() && charts.chart.SECTIONS[k.section].0 == i { tall += row_h(s) } }
             for x in charts.chart.SECTIONS { if x.0 == i { tall += TITLE_H } }
             tall
         }
         .Bin => {
             let (some, more) = (!s.habits.locked && !s.showing().is_empty(), s.indicators() > 0)
-            if some && more { 3.0 * LINE_H } else { LINE_H }
+            if some && more { 3.0 * row_h(s) } else { row_h(s) }
         }
-        .Look => 2.0 * SWITCH_H + (3 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * LINE_H
-        .Magnet => 2.0 * LINE_H + SWITCH_H
+        .Look => 2.0 * SWITCH_H + (3 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * row_h(s)
+        .Magnet => 2.0 * row_h(s) + SWITCH_H
         .Hide => 4.0 * SWITCH_H
-        .Sync => 3.0 * LINE_H
-        .Alert { drawing, .. } => if drawing == 0 { LINE_H } else if s.no_close(drawing).is_empty() { 3.0 * LINE_H } else { 2.0 * LINE_H }
+        .Sync => 3.0 * row_h(s)
+        .Alert { drawing, .. } => s.place_menu(drawing).len().to_f64() * row_h(s)
         .Shut => 0.0
     }
 }
@@ -446,9 +460,18 @@ fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    // In a scrolled bar a hint would sit next to the wrong button.
-    if low(s) { return }
     let all = railed(s)
+    if low(s) {
+        // In a scrolled bar a hint would sit next to the wrong button, so it has a place of its own below.
+        let lift = over_bars(s) + if small_hint(s) is .Some(_) { 40.0 } else { 4.0 }
+        for x in all {
+            if !v.is_hovered(tool_id(s, x.0)) { continue }
+            v.col("beside ${x.0}", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: ui.Insets { left: s.rail().to_f32() + 6.0, right: 0.0, top: 0.0, bottom: lift.to_f32() } }) { mut v =>
+                ui.kit.tooltip_with(mut v, "tip", true, tip_of(s, x.0, x.1), .Dark, config)
+            }
+        }
+        return
+    }
     for i in 0..all.len() {
         if !v.is_hovered(tool_id(s, all[i].0)) { continue }
         let top = HEADER.to_f64() + row_top(s, i / s.across())
@@ -460,7 +483,7 @@ fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
 
 /// One line of a menu.
 fn draw_item(key: str, text: str, on: bool, look: Flying, move msg: Msg, mut v: ui.View<Msg>) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() }, align: .Center, style: if on { look.on } else { look.item } }) { mut v => v.text("name", text, look.text) }
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: look.row }, align: .Center, style: if on { look.on } else { look.item } }) { mut v => v.text("name", text, look.text) }
     v.on_click(move msg)
     v.describe_click_label(text)
 }
@@ -470,7 +493,7 @@ fn draw_switch(key: str, text: str, on: bool, move msg: Msg, mut v: ui.View<Msg>
 
 /// A line with an icon before its name.
 fn draw_pictured(key: str, icon: str, text: str, on: bool, look: Flying, move msg: Msg, mut v: ui.View<Msg>) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() }, gap: 6.0, align: .Center, style: if on { look.on } else { look.item } }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: look.row }, gap: 6.0, align: .Center, style: if on { look.on } else { look.item } }) { mut v =>
         v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon(icon, on, if on { WHITE } else { TEXT }, mut g) }
         v.text("name", text, look.text)
     }
@@ -507,15 +530,19 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
         }
         .Group(i) => if i == ICONS_MENU { draw_icons(s, look, mut v) } else { draw_kinds(s, i, look, mut v) }
         .Alert { drawing, price, .. } => {
-            let why = s.no_close(drawing)
-            // On a phone this also asks before an alert on a price alone.
-            if drawing == 0 {} else if why.is_empty() {
-                for above in [true, false] {
-                    let side = if above { "above" } else { "below" }
-                    draw_item(side, "Alert when ${s.chart.tf.code()} closes $side", s.close_alert(drawing, above) is .Some(_), look, .AlertClose { drawing, above }, mut v)
+            for key in s.place_menu(drawing) {
+                match key {
+                    "above" | "below" => {
+                        let above = key == "above"
+                        draw_item(key, "Alert when ${s.chart.tf.code()} closes $key", s.close_alert(drawing, above) is .Some(_), look, .AlertClose { drawing, above }, mut v)
+                    }
+                    "why" => { v.row("why", ui.Box { w: .Fill, h: .Fixed { pt: look.row }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("text", s.no_close(drawing), look.title) } }
+                    "touch" => draw_item(key, "Alert when the price reaches ${show_short(price)}", false, look, .AlertPrice(price), mut v)
+                    "edit" => draw_item(key, "Edit text", false, look, .Rewrite, mut v)
+                    "delete" => draw_item(key, "Delete drawing", false, look, .DropDrawing, mut v)
+                    _ => draw_item(key, "Reset view", false, look, .ResetView, mut v)
                 }
-            } else { v.row("why", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("text", why, look.title) } }
-            draw_item("touch", "Alert when the price reaches ${show_short(price)}", false, look, .AlertPrice(price), mut v)
+            }
         }
         .Shut => {}
     }
@@ -541,9 +568,9 @@ fn draw_kinds(s: State, group: u64, look: Flying, mut v: ui.View<Msg>) {
         v.row("section $x", ui.Box { w: .Fill, h: .Fixed { pt: TITLE_H.to_f32() }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("title", charts.chart.SECTIONS[x].1, look.title) }
         for k in charts.chart.KINDS {
             if k.section != x || !k.offered() { continue }
-            v.row("line ${k.key}", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() } }) { mut v =>
+            v.row("line ${k.key}", ui.Box { w: .Fill, h: .Fixed { pt: look.row } }) { mut v =>
                 draw_pictured(k.key, "tool ${k.key}", "${k.name}${if s.small { "" } else { short_of(k.key) }}", s.tool == .Some(k.shape), look, .Tool(k.shape), mut v)
-                v.button_box("star", if s.shelf.stars.contains(k.key) { "★" } else { "☆" }, .Fixed { pt: 26.0 }, .Fixed { pt: LINE_H.to_f32() }, if s.shelf.stars.contains(k.key) { starred } else { star }, .Star(k.key.clone()))
+                v.button_box("star", if s.shelf.stars.contains(k.key) { "★" } else { "☆" }, .Fixed { pt: if s.small { 34.0 } else { 26.0 } }, .Fixed { pt: look.row }, if s.shelf.stars.contains(k.key) { starred } else { star }, .Star(k.key.clone()))
             }
         }
     }
@@ -606,6 +633,27 @@ fn draw_star_bar(s: State, tall: f32, most: f32, mut v: ui.View<Msg>) {
             }
         }
         from = end
+    }
+}
+
+/// How high the bars at the bottom of the charts reach, from the bottom of the window.
+fn over_bars(s: State) -> f64 {
+    let up = AXIS_H.to_f64() + 4.0
+    if s.shelf.shown && !s.shelf.stars.is_empty() { up += 42.0 }
+    if s.styled() is .Some(d) { up += if two_rows(s, d) { 80.0 } else { 42.0 } }
+    up
+}
+
+/// What to do with the tool in hand, low over the chart, where the mouse needn't go.
+fn draw_hint(s: State, hint: str, mut v: ui.View<Msg>) {
+    let look = flying(s, mut v)
+    let done = s.tool is .Some(shape) && shape.open() && s.placed.len() > 1
+    v.col("hint", ui.Box { w: .Fixed { pt: (s.w - s.side() - AXIS_W.to_f64()).to_f32() }, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: s.rail().to_f32(), right: 0.0, top: 0.0, bottom: (over_bars(s) + 4.0).to_f32() } }) { mut v =>
+        v.row("pill", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: look.panel }) { mut v =>
+            v.text("text", hint, look.text)
+            if done { soft_button("done", "Done", false, .Hug, 24.0, .Done, mut v) }
+            soft_button("cancel", "Cancel (Esc)", false, .Hug, 24.0, .Cursor, mut v)
+        }
     }
 }
 

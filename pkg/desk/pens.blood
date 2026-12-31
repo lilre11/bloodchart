@@ -66,14 +66,39 @@ fn State.stake(mut s: State, account: Option<str>, risk: Option<str>) {
     s.resave = true
 }
 
+/// How wide the choices for a drawing are.
+fn pens_wide(d: charts.chart.Drawing) -> f64 {
+    if d.shape.trade() { 292.0 } else { 52.0 + 26.0 * charts.chart.PENS.len.to_f64() + if d.shape.lined() { 13.0 + 30.0 * charts.chart.WIDTHS.len.to_f64() } else { 0.0 } }
+}
+
+/// How wide the buttons after them are, with the line before them.
+fn acts_wide(s: State, d: charts.chart.Drawing) -> f64 { 13.0 + 72.0 + if d.shape.writes() { 54.0 } else { 0.0 } + if s.alertable(d.id) { 60.0 } else { 0.0 } }
+
+/// Whether those buttons need a row of their own.
+fn two_rows(s: State, d: charts.chart.Drawing) -> bool { pens_wide(d) + acts_wide(s, d) > s.w - s.side() - s.rail() - AXIS_W.to_f64() - 8.0 }
+
+/// Edit, Alert and Delete for the picked drawing. `up` is how far the bar's top is from the time axis.
+fn draw_acts(s: State, d: charts.chart.Drawing, up: f64, mut v: ui.View<Msg>) {
+    if d.shape.writes() { soft_button("edit", "Edit", false, .Fixed { pt: 52.0 }, 26.0, .Rewrite, mut v) }
+    if s.alertable(d.id) {
+        // The menu opens over the bar, in the middle.
+        let tall = s.place_menu(d.id).len().to_f64() * LINE_H + 10.0
+        let y = std.num.max<f64>(s.h - AXIS_H.to_f64() - up - tall - 6.0 - HEADER.to_f64() - if s.split() { STRIP.to_f64() } else { 0.0 }, 0.0)
+        let price = d.edge(true, s.now_ms, s.log) ?? d.a.price
+        soft_button("alert", "Alert", false, .Fixed { pt: 58.0 }, 26.0, .Open(.Alert { drawing: d.id, x: std.num.max<f64>((s.chart.plot_w() - FLY_W) / 2.0, 0.0).to_f32(), y: y.to_f32(), price: s.chart.rounded(price) }), mut v)
+    }
+    soft_button("delete", "Delete", false, .Fixed { pt: 70.0 }, 26.0, .DropDrawing, mut v)
+}
+
 fn draw_pens(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
     let look = flying(s, mut v)
     let (inked, lined) = (d.shape.inked(), d.shape.lined())
-    let wide: f64 = if d.shape.trade() { 292.0 } else { 52.0 + 26.0 * charts.chart.PENS.len.to_f64() + if lined { 13.0 + 30.0 * charts.chart.WIDTHS.len.to_f64() } else { 0.0 } }
+    let two = two_rows(s, d)
+    let wide = pens_wide(d) + if two { 0.0 } else { acts_wide(s, d) }
     let left = s.rail() + std.num.max<f64>((s.w - s.side() - s.rail() - AXIS_W.to_f64() - wide) / 2.0, 4.0)
     // Above the bar of favourites, if that shows.
-    let up = if s.shelf.shown && !s.shelf.stars.is_empty() { 88.0 } else { 46.0 }
-    v.col("pens", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: (s.h - AXIS_H.to_f64() - up).to_f32(), bottom: 0.0 } }) { mut v =>
+    let up = (if s.shelf.shown && !s.shelf.stars.is_empty() { 88.0f64 } else { 46.0 }) + if two { 38.0 } else { 0.0 }
+    v.col("pens", ui.Box { w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: (s.h - AXIS_H.to_f64() - up).to_f32(), bottom: 0.0 } }) { mut v =>
         v.row("bar", ui.Box { w: .Fixed { pt: wide.to_f32() }, h: .Fixed { pt: 36.0 }, gap: 2.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: look.panel }) { mut v =>
             if d.shape.trade() { draw_stake(s, d, mut v) }
             if inked { draw_inks(s, d, 24.0, look, mut v) }
@@ -81,7 +106,12 @@ fn draw_pens(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
                 v.row("divide", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 20.0 }, justify: .Center, pad: ui.Insets.xy(0.0, 0.0) }) { mut v => ui.kit.divider_v(mut v, "line", .Dark) }
                 draw_widths(s, d, 28.0, mut v)
             }
+            if !two {
+                v.row("divide acts", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 20.0 }, justify: .Center, pad: ui.Insets.xy(0.0, 0.0) }) { mut v => ui.kit.divider_v(mut v, "line", .Dark) }
+                draw_acts(s, d, up, mut v)
+            }
         }
+        if two { v.row("acts", ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, gap: 2.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: look.panel }) { mut v => draw_acts(s, d, up, mut v) } }
     }
 }
 

@@ -20,39 +20,111 @@ fn settings_help(kind: charts.indicators.Kind) -> str {
     }
 }
 
-fn draw_indicators(s: State, mut v: ui.View<Msg>) {
-    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+/// What the numbers in the settings are, for indicators with more than one.
+fn params(kind: charts.indicators.Kind) -> str {
+    match kind {
+        .Macd => "Fast · Slow · Signal"
+        .Bollinger => "Length · Width"
+        .Supertrend => "Length · Mult"
+        .Stochastic => "K · Smooth · D"
+        .Ichimoku => "Conv · Base · Slow"
+        _ => ""
+    }
+}
+
+/// The indicators to add, by where they show. The ones over the prices take two rows.
+const OVERLAYS: [charts.indicators.Kind; 7] = [.Sma, .Ema, .Bollinger, .Vwap, .Supertrend, .Ichimoku, .Profile]
+const OSCILLATORS: [charts.indicators.Kind; 4] = [.Rsi, .Macd, .Atr, .Stochastic]
+
+/// A square button at the end of a line, large enough for a finger on a phone.
+fn end_size(s: State) -> f32 { if s.small { 34.0 } else { 24.0 } }
+
+/// The indicators there are, each with its settings, an eye to hide it and a cross to take it off.
+fn draw_active(s: State, mut v: ui.View<Msg>) {
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
     let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let input = typed(mut v, 13.0)
     let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    if s.chart.series.is_empty() { v.text("none", "None yet. Pick one below.", dim) }
+    let eye = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
+    let end = end_size(s)
     for i in 0..s.chart.series.len() {
         let spec = s.chart.series[i].spec
-        let name = s.themed(mut v, ui.Style { color: .Some(INKS[i]), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-        v.row("row $i", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center }) { mut v =>
+        let name = s.themed(mut v, ui.Style { color: .Some(if spec.hidden { ui.Color { a: 0.4, ..INKS[i] } } else { INKS[i] }), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+        v.row("row $i", ui.Box { w: .Fill, h: .Fixed { pt: if s.small { 36.0 } else { 32.0 } }, gap: 6.0, align: .Center }) { mut v =>
             v.text_box("name", spec.kind.name(), .Fill, .Hug, name)
             if !charts.indicators.usual(spec.kind).text().is_empty() {
-                v.field("settings", settings_help(spec.kind), s.chart.settings[i], ui.FieldSpec { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 28.0 }, style: input }) { move t => .Settings { i, text: t } }
+                v.field("settings", settings_help(spec.kind), s.chart.settings[i], ui.FieldSpec { w: .Fixed { pt: if s.small { 96.0 } else { 120.0 } }, h: .Fixed { pt: 28.0 }, style: input }) { move t => .Settings { i, text: t } }
                 v.on_key(.Escape, ui.Mods {}, .Escape)
                 v.on_key(.Enter, ui.Mods {}, .Escape)
             }
-            v.button_box("remove", "×", .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, cross, .DropIndicator(i))
+            v.stack("eye", ui.Box { w: .Fixed { pt: end }, h: .Fixed { pt: end }, align: .Center, justify: .Center, style: eye }) { mut v =>
+                v.canvas_static("icon", ui.Size { w: end, h: end }) { mut g => draw_eye(end, spec.hidden, mut g) }
+            }
+            v.on_click(.ToggleIndicator(i))
+            v.describe_click_label(if spec.hidden { "Show" } else { "Hide" })
+            v.button_box("remove", "×", .Fixed { pt: end }, .Fixed { pt: end }, cross, .DropIndicator(i))
         }
         if charts.indicators.parse(spec.kind, s.chart.settings[i]) is .None { v.text("help $i", settings_help(spec.kind), bad) }
+        else if !params(spec.kind).is_empty() { v.text("params $i", params(spec.kind), dim) }
     }
-    v.spacer("between", .Fill, .Fixed { pt: 6.0 })
-    if s.chart.series.len() < MOST_INDICATORS {
-        for from in [0u64, 4, 8] {
-            v.row("add $from", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                for k in from..std.num.min<u64>(from + 4, charts.indicators.KINDS.len) {
-                    let kind = charts.indicators.KINDS[k]
-                    ui.kit.button(mut v, kind.name(), match kind { .Bollinger => "Bollinger", .Profile => if s.small { "Profile" } else { "Vol. profile" }, _ => kind.name() }, ui.kit.ButtonStyle { size: .Sm, fill: true }, .Dark, .AddIndicator(kind))
-                }
+}
+
+/// An eye in the middle of a square, crossed out while its indicator is hidden.
+fn draw_eye(size: f32, hidden: bool, mut g: ui.canvas.Ctx) {
+    let m = size / 2.0
+    let st = ui.canvas.StrokeStyle { width: 1.3, ink: DIM }
+    g.quad_bezier(ui.canvas.Pt.new(m - 8.0, m), ui.canvas.Pt.new(m, m - 8.5), ui.canvas.Pt.new(m + 8.0, m), st)
+    g.quad_bezier(ui.canvas.Pt.new(m - 8.0, m), ui.canvas.Pt.new(m, m + 8.5), ui.canvas.Pt.new(m + 8.0, m), st)
+    g.arc(ui.canvas.Pt.new(m, m), 2.0, 0.0, 6.2832, st)
+    if hidden { g.line(ui.canvas.Pt.new(m - 6.5, m + 6.5), ui.canvas.Pt.new(m + 6.5, m - 6.5), st) }
+}
+
+/// How high the list of indicators can be, so that everything under it fits a low window too.
+fn active_room(s: State) -> f64 {
+    let under: f64 = 280.0
+    if !s.chart.scripts.is_empty() { under += 24.0 }
+    for x in s.chart.scripts { under += if x.why.is_empty() { 36.0 } else { 58.0 } }
+    std.num.max<f64>(s.h - under, 76.0)
+}
+
+/// How high that list is.
+fn active_tall(s: State) -> f64 {
+    let tall: f64 = 0.0
+    for i in 0..s.chart.series.len() {
+        let kind = s.chart.series[i].spec.kind
+        tall += 38.0
+        if charts.indicators.parse(kind, s.chart.settings[i]) is .None || !params(kind).is_empty() { tall += 22.0 }
+    }
+    tall
+}
+
+/// Buttons that add these indicators.
+fn draw_adds(s: State, key: str, kinds: [charts.indicators.Kind], mut v: ui.View<Msg>) {
+    for row in 0..(kinds.len + 3) / 4 {
+        v.row("$key $row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            for k in row * 4..std.num.min<u64>(row * 4 + 4, kinds.len) {
+                let kind = kinds[k]
+                ui.kit.button(mut v, kind.name(), match kind { .Bollinger => "Bollinger", .Profile => if s.small { "Profile" } else { "Vol. profile" }, .Stochastic => if s.small { "Stoch." } else { kind.name() }, _ => kind.name() }, ui.kit.ButtonStyle { size: .Sm, fill: true }, .Dark, .AddIndicator(kind))
             }
         }
+    }
+}
+
+fn draw_indicators(s: State, mut v: ui.View<Msg>) {
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    if s.chart.series.is_empty() { v.text("none", "None yet. Pick one below.", dim) }
+    // On a phone the whole sheet scrolls.
+    else if s.small { draw_active(s, mut v) }
+    else { v.scroll("active", ui.Box { w: .Fill, h: .Fixed { pt: std.num.min<f64>(active_tall(s), active_room(s)).to_f32() }, gap: 6.0 }) { mut v => draw_active(s, mut v) } }
+    if s.chart.series.len() < MOST_INDICATORS {
+        ui.kit.section_heading(mut v, "overlays title", "Overlays", .Dark)
+        draw_adds(s, "overlays", OVERLAYS[0..], mut v)
+        ui.kit.section_heading(mut v, "oscillators title", "Oscillators", .Dark)
+        draw_adds(s, "oscillators", OSCILLATORS[0..], mut v)
     } else { v.text("full", "That's the most at once: $MOST_INDICATORS", dim) }
     // Not among the eight: they are the user's own.
-    if !s.chart.scripts.is_empty() { v.spacer("before lua", .Fill, .Fixed { pt: 6.0 }) }
+    if !s.chart.scripts.is_empty() { ui.kit.section_heading(mut v, "lua title", "Lua scripts", .Dark) }
     for i in 0..s.chart.scripts.len() {
         let on = s.chart.lua_shown(i)
         let look = s.themed(mut v, ui.Style { bg: .Some(if on { HOVER } else { LINE }), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(lua_ink(i)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
@@ -79,7 +151,7 @@ fn draw_layouts(s: State, mut v: ui.View<Msg>) {
             v.row("layout $i", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row }) { mut v =>
                 v.text_box("name", l.name, .Fill, .Hug, name)
                 v.text("what", "${l.symbol} ${l.tf}, ${l.indicators.len()} indicator${if l.indicators.len() == 1 { "" } else { "s" }}", dim)
-                v.button_box("remove", "×", .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, cross, .DropLayout(i))
+                v.button_box("remove", "×", .Fixed { pt: end_size(s) }, .Fixed { pt: end_size(s) }, cross, .DropLayout(i))
             }
             v.on_click(.OpenLayout(i))
         }
@@ -99,29 +171,65 @@ fn draw_find(s: State, text: str, mut v: ui.View<Msg>) {
     ui.kit.popover(mut v, "find", true, .Dark, place, Msg.CloseFind) { mut v => draw_found(s, text, mut v) }
 }
 
+/// Lines of the search that show at once in a big window.
+const FOUND_SHOWN: u64 = 10
+
+/// Where a pair or a stock is traded.
+fn source_of(symbol: str) -> str { if symbol.ends_with(".P") { "PERP" } else if symbol.ends_with(".IS") { "BIST" } else if symbol.ends_with(".US") { "US" } else { "SPOT" } }
+
 /// The box to search in, and what was found.
 fn draw_found(s: State, text: str, mut v: ui.View<Msg>) {
     let input = typed(mut v, 14.0)
-    let row = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(LINE), radius: 4.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let picked = s.themed(mut v, ui.Style { bg: .Some(LINE), radius: 4.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let row = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(LINE), radius: 4.0 })
+    let picked = s.themed(mut v, ui.Style { bg: .Some(LINE), radius: 4.0 })
+    // Buttons, because their label is cut to fit.
+    let plain = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let strong = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let badge = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.aligned(10.0, ui.FACE_MEDIUM, .Right) })
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let found = s.found()
+    // A big window shows a part of the list, around the picked line. A phone's sheet scrolls.
+    let many = if s.small { FOUND } else { FOUND_SHOWN }
+    let first = if found.len() <= many || s.pick < many / 2 { 0 } else { std.num.min<u64>(s.pick - many / 2, found.len() - many) }
+    let tall: f32 = if s.small { 36.0 } else { 28.0 }
     v.field("text", if s.comparing { "Compare with, such as BTC, AAPL or SPY" } else { "Search, such as BTC, AAPL, SPY or XAU" }, text, ui.FieldSpec { style: input }) { move t => .Find(t) }
     v.on_key(.Enter, ui.Mods {}, .Choose(s.pick))
     v.on_key(.Escape, ui.Mods {}, .CloseFind)
     v.on_key(.Down, ui.Mods {}, .Step(1))
     v.on_key(.Up, ui.Mods {}, .Step(-1))
     v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-        for i in 0..found.len() {
+        for i in first..std.num.min<u64>(first + many, found.len()) {
             let name = found[i].clone()
             for x in s.stocks { if x.name == name && !x.title.is_empty() { name = "${x.name}   ${x.title}" } }
-            v.button_box("found $i", name, .Fill, .Fixed { pt: 28.0 }, if i == s.pick { picked } else { row }, .Choose(i))
+            v.row("found $i", ui.Box { w: .Fill, h: .Fixed { pt: tall }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: if i == s.pick { picked } else { row } }) { mut v =>
+                v.button_box("name", name, .Fill, .Fixed { pt: 18.0 }, if i == s.pick { strong } else { plain }, .Choose(i))
+                v.text_box("source", source_of(found[i]), .Fixed { pt: 34.0 }, .Hug, badge)
+            }
+            v.on_click(.Choose(i))
+            v.describe_click_label(name)
         }
+    }
+    if many < found.len() {
+        let (pick, n) = (s.pick, found.len())
+        // The wheel goes through the list like the arrow keys, but stops at its ends.
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dy, .. } => if dy > 0.0 && pick + 1 < n { .Send(Msg.Step(1)) } else if dy < 0.0 && pick > 0 { .Send(Msg.Step(-1)) } else { .Pass }
+                _ => .Pass
+            }
+        }
+        v.text("more", "${first + 1} to ${first + many} of $n. More with ↓ or the wheel.", dim)
     }
     if found.is_empty() { v.text("none", if s.symbols.is_empty() { "The list of pairs hasn't loaded yet" } else { "No pair matches" }, dim) }
     if !s.stocks_why.is_empty() { v.text("stocks why", "No stocks: ${s.stocks_why}", dim) }
     draw_switch("stocks", "Istanbul and US stocks", s.habits.stocks, .ToggleStocks, mut v)
     v.text_box("stocks what", "From Yahoo, unofficially and for personal use. Prices can be 15 minutes late.${if s.habits.stocks { "" } else { " Yahoo then sees what you search for." }}", .Fill, .Hug, dim)
+}
+
+/// What an alert that went off has to say.
+pub fn fired_words(a: charts.alerts.Alert) -> str {
+    if a.tf.is_empty() { "${a.symbol} ${if a.above { "rose" } else { "fell" }} to ${show_short(a.price)}" }
+    else { "${a.symbol} ${a.tf} closed ${if a.above { "above" } else { "below" }} the ${a.about}, ${show_short(a.price)}" }
 }
 
 /// One line for each alert that went off, newest first, and the news of paper orders, until dismissed.
@@ -133,10 +241,13 @@ fn draw_fired(s: State, mut v: ui.View<Msg>) {
     let small = ui.kit.ButtonStyle { size: .Sm }
     let more = s.themed(mut v, ui.Style { color: .Some(AMBER), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
     let over: f32 = 0.0
-    for x in s.chart.series { if x.spec.kind.over_price() { over += 17.0 } }
+    for x in s.chart.series { if !x.spec.hidden && x.spec.kind.over_price() { over += 17.0 } }
     for i in 0..s.chart.others.len() { if s.chart.other(i) { over += 17.0 } }
-    let left = s.rail().to_f32() + if s.small { 6.0 } else { 12.0 }
-    let wide = if s.small { std.num.min<f32>(s.w.to_f32() - 6.0, 440.0) } else { 440.0 + s.rail().to_f32() }
+    // On a computer they stand at the right, beside the prices, where they cover the fewest legends.
+    let end = (s.w - s.side()).to_f32() - AXIS_W - 12.0
+    let left = if s.small { s.rail().to_f32() + 6.0 } else { std.num.max<f32>(end - 440.0, s.rail().to_f32() + 12.0) }
+    let wide = if s.small { std.num.min<f32>(s.w.to_f32() - 6.0, 440.0) } else { std.num.max<f32>(end, left + 200.0) }
+    if !s.small && s.chart.plot_w() >= 1000.0 { over = 0.0 }
     v.col("fired", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 6.0, pad: ui.Insets { left, right: 0.0, top: HEADER + 32.0 + over + if s.split() { STRIP } else { 0.0 }, bottom: 0.0 } }) { mut v =>
         let shown: u64 = 0
         let i = s.alerts.len()
@@ -147,8 +258,7 @@ fn draw_fired(s: State, mut v: ui.View<Msg>) {
             shown += 1
             let when = charts.chart.show_time(charts.chart.local(s.clocks, a.fired_ms), "%a %d %b %H:%M")
             v.row("alert ${a.id}", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
-                let what = if a.tf.is_empty() { "${if a.above { "rose" } else { "fell" }} to ${show_short(a.price)}" } else { "${a.tf} closed ${if a.above { "above" } else { "below" }} the ${a.about}, ${show_short(a.price)}" }
-                v.text_box("text", "${a.symbol} $what, $when", .Fill, .Hug, text)
+                v.text_box("text", "${fired_words(a)}, $when", .Fill, .Hug, text)
                 ui.kit.button(mut v, "open", "Open", small, .Dark, .OpenAlert(a.id))
                 ui.kit.button(mut v, "dismiss", "Dismiss", small, .Dark, .DropAlert(a.id))
             }
@@ -163,6 +273,7 @@ fn draw_fired(s: State, mut v: ui.View<Msg>) {
                 ui.kit.button(mut v, "dismiss", "Dismiss", small, .Dark, .DropFills)
             }
         }
+        if s.fired() > 1 { ui.kit.button(mut v, "dismiss all", "Dismiss all", small, .Dark, .DropFired) }
         if s.fired() > shown { v.text("more", "and ${s.fired() - shown} more", more) }
     }
 }

@@ -102,6 +102,9 @@ pub fn Chart.title(c: Chart) -> str { if c.file { c.symbol.clone() } else { "${c
 /// Width of the part with the candles.
 pub fn Chart.plot_w(c: Chart) -> f64 { std.num.max<f64>(c.w - AXIS_W.to_f64(), 1.0) }
 
+/// How many candles' room there is after the newest one: a tenth of what fits, but from 6 to 12.
+pub fn Chart.room(c: Chart) -> f64 { std.num.clamp<f64>((c.plot_w() / c.cam.per_bar * 0.1).floor(), 6.0, 12.0) }
+
 /// Height of the price chart and the panes under it.
 pub fn Chart.area_h(c: Chart) -> f64 { std.num.max<f64>(c.h - AXIS_H.to_f64(), 1.0) }
 
@@ -109,14 +112,14 @@ pub fn Chart.area_h(c: Chart) -> f64 { std.num.max<f64>(c.h - AXIS_H.to_f64(), 1
 pub fn Chart.panes(c: Chart) -> u64 {
     let n: u64 = 0
     if c.bare { return 0 }
-    for x in c.series { if !x.spec.kind.over_price() { n += 1 } }
+    for x in c.series { if !x.spec.hidden && !x.spec.kind.over_price() { n += 1 } }
     for x in c.scripts { if x.line is .Some(line) && line.pane { n += 1 } }
     n
 }
 
-/// Which of its indicators is the volume profile, if there is one.
+/// Which of its indicators is the volume profile, if there is one that shows.
 pub fn Chart.profiled(c: Chart) -> Option<u64> {
-    for i in 0..c.series.len() { if c.series[i].spec.kind == .Profile { return .Some(i) } }
+    for i in 0..c.series.len() { if c.series[i].spec.kind == .Profile && !c.series[i].spec.hidden { return .Some(i) } }
     .None
 }
 
@@ -392,7 +395,7 @@ fn Chart.join(mut c: Chart, fresh: [charts.core.Bar]) {
     let edge_ms = if n > 0 { c.bars[edge].open_ms } else { 0 }
     c.bars = charts.core.union(c.bars, fresh)
     let now = c.bars.len()
-    if n == 0 { c.cam.right = now.to_f64() + 6.0 }
+    if n == 0 { c.cam.right = now.to_f64() + c.room() }
     else if following { c.cam.right += now.to_f64() - n.to_f64() }
     else {
         let i = now

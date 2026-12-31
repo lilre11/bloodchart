@@ -30,6 +30,9 @@ pub struct Phone {
     scripts: Vec<Script> = []
     title: str = ""
     fired: u64 = 0
+    /// The alerts that went off and were told to a screen reader, and the trouble it was last told.
+    heard: Vec<(u64, i64)> = []
+    told: str = ""
     drawn_ms: i64 = 0
 }
 
@@ -55,6 +58,7 @@ pub fn Phone.start(mut p: Phone, saved: [(str, str)], clocks: Vec<charts.chart.S
     }
     for x in p.kept { if x.0 == "scripts" { p.scripts = try { std.json.decode<Vec<Script>>(x.1)? } catch { _ => [] } } }
     p.s.restore(p.kept, p.scan())
+    for a in p.s.alerts { if a.fired_ms != 0 { p.heard.push((a.id, a.fired_ms)) } }
     p.top.prefer(.Instant)
     p.sheet.prefer(.Instant)
 }
@@ -125,15 +129,16 @@ fn Phone.value_of(p: Phone, id: ui.Id, sheet: bool) -> Option<str> {
     .None
 }
 
-/// The box that the keyboard writes in: its place on the screen, its colour and its text.
-pub fn Phone.field(p: Phone) -> Option<(ui.Rect, u32, str)> {
+/// The box that the keyboard writes in: its place on the screen, its colour, its text, and which keyboard
+/// suits it, as `charts.desk.keyboard_for` says.
+pub fn Phone.field(p: Phone) -> Option<(ui.Rect, u32, str, u32)> {
     let (id, sheet) = p.writing?
     let text = p.value_of(id, sheet)?
     let r = if sheet { p.sheet.rect_of(id)? } else { p.top.rect_of(id)? }
     let ink = if sheet { p.over.ink_at(r) } else { p.under.ink_at(r) }
-    if !sheet { return .Some((r, ink, text)) }
+    if !sheet { return .Some((r, ink, text, charts.desk.keyboard_for(id))) }
     let (x, y, zoom) = p.sheet_place()
-    .Some((ui.Rect { x: x + r.x * zoom, y: y + r.y * zoom, w: r.w * zoom, h: r.h * zoom }, ink, text))
+    .Some((ui.Rect { x: x + r.x * zoom, y: y + r.y * zoom, w: r.w * zoom, h: r.h * zoom }, ink, text, charts.desk.keyboard_for(id)))
 }
 
 /// The user wrote `text` in the box, or pressed Enter there, or put the keyboard away.
@@ -190,6 +195,7 @@ fn Phone.draw(mut p: Phone) {
     p.top.invalidate()
     let _ = p.top.step_with(p.s, mut p.under, p.letters, draw_top)
     if !p.s.covered() {
+        p.touch.pull = 0.0
         p.over.out.clear()
         return
     }
@@ -285,6 +291,22 @@ fn Phone.tell(mut p: Phone) {
     }
     if n > p.fired { p.net.asks.push(Ask { what: "ring" }) }
     p.fired = n
+    p.announce()
+}
+
+/// Has a screen reader say each alert that goes off, and each new trouble, once.
+fn Phone.announce(mut p: Phone) {
+    let heard: Vec<(u64, i64)> = []
+    for a in p.s.alerts {
+        if a.fired_ms == 0 { continue }
+        if !p.heard.contains((a.id, a.fired_ms)) { p.net.asks.push(Ask { what: "say", text: charts.desk.fired_words(a) }) }
+        heard.push((a.id, a.fired_ms))
+    }
+    p.heard = heard
+    let words = charts.desk.trouble_words(p.s)
+    if words == p.told { return }
+    if !words.is_empty() { p.net.asks.push(Ask { what: "say", text: words.clone() }) }
+    p.told = words
 }
 
 /// Has the page save a text under a name, if it changed.

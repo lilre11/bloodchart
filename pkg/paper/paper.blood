@@ -175,6 +175,16 @@ fn Account.portion(a: Account, symbol: str, side: Side, size: Size, price: decim
 /// The coins a sale can sell, or a cover can buy back.
 fn Account.most(a: Account, symbol: str, side: Side) -> decimal.Decimal { if side == .Cover { a.owed(symbol) } else { a.held(symbol) } }
 
+/// What an order would trade at one price: the coins, the money before the fee, and the fee. Or the
+/// reason it can't be done.
+pub fn Account.estimate(a: Account, symbol: str, side: Side, size: Size, price: decimal.Decimal) -> (decimal.Decimal, decimal.Decimal, decimal.Decimal) fails { Refused } {
+    if price.is_zero() || price.is_negative() { fail Refused { why: "Write a price like 1234.5" } }
+    let amount = if side.opens() { over(a.budget(symbol, side, size)?, price) } else { a.portion(symbol, side, size, price)? }
+    if amount.is_zero() { fail Refused { why: "That's too little to trade" } }
+    let money = times(amount, price)
+    (amount, money, times(money, fee_rate()))
+}
+
 /// Trades now, taking the best offers in the book one after another.
 pub fn Account.market(mut a: Account, symbol: str, side: Side, size: Size, book: Book, now_ms: i64) fails { Refused } {
     let levels = if side.buys() { book.asks.clone() } else { book.bids.clone() }
@@ -212,8 +222,7 @@ pub fn Account.place(mut a: Account, symbol: str, side: Side, kind: Kind, size: 
     if (below && price.ge(last)) || (!below && price.le(last)) {
         fail Refused { why: "A ${side.word()} ${kind.word()} goes ${if below { "below" } else { "above" }} the price, ${last.normalize()}" }
     }
-    let amount = if side.opens() { over(a.budget(symbol, side, size)?, price) } else { a.portion(symbol, side, size, price)? }
-    if amount.is_zero() { fail Refused { why: "That's too little to trade" } }
+    let (amount, _, _) = a.estimate(symbol, side, size, price)?
     a.orders.push(Order { id: a.next_id, symbol: symbol.clone(), side, kind, amount, price, from_ms: now_ms - now_ms % 60_000 + 60_000 })
     a.next_id += 1
 }

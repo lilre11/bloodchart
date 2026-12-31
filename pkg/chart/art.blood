@@ -157,6 +157,16 @@ fn Art.sheet(mut o: Art, lines: [str], at: (f64, f64), k: Paper) -> (f64, f64) {
     size
 }
 
+/// How high a pill is.
+const PILL: f64 = 18.0
+
+/// One line of words on a low card whose left end is at `at`, with a soft edge of the words' colour.
+fn Art.pill(mut o: Art, text: str, at: (f64, f64), ink: ui.Color) {
+    let wide = sheet_size([text.clone()]).0 - 2.0
+    o.card(at, plus(at, (wide, PILL)), border: ui.Color { a: 0.45, ..ink }, radius: 4.0)
+    o.word(text, at.0 + 8.0, at.1 + 1.0, wide - 8.0, ink: ink, align: .Left)
+}
+
 fn sheet_size(lines: [str]) -> (f64, f64) {
     let wide: f64 = 14.0
     for l in lines { wide = std.num.max<f64>(wide, wide_of(l, 12.0)) }

@@ -106,6 +106,7 @@ function turn() {
   if (next >= 1e6) {
     next -= 1e6;
     if (!document.hidden) paint(pen, 0, r.width, r.height, Math.min(devicePixelRatio || 1, 3));
+    if (shown) write();
   }
   obey();
   wake(next);
@@ -177,17 +178,19 @@ function paint(g, what, w, h, ratio) {
       if (limit) { g.beginPath(); g.rect(f[i + 13], f[i + 14], f[i + 15], f[i + 16]); g.clip(); }
     }
     if (kind === RECT) {
-      const [x, y, rw, rh, round, border] = f.subarray(a, a + 6);
+      const [x, y, rw, rh, round, border, ...each] = f.subarray(a, a + 10);
+      // The corners differ only on a sheet, which is round at its top.
+      const same = each.every((r) => r === round);
       if (u[i + 1] & 255) {
         g.fillStyle = ink(u[i + 1]);
-        if (round > 0) { g.beginPath(); g.roundRect(x, y, rw, rh, round); g.fill(); } else g.fillRect(x, y, rw, rh);
+        if (round > 0 || !same) { g.beginPath(); g.roundRect(x, y, rw, rh, same ? round : each); g.fill(); } else g.fillRect(x, y, rw, rh);
       }
       if (border > 0 && u[i + 12] & 255) {
         g.strokeStyle = ink(u[i + 12]);
         g.lineWidth = border;
         g.setLineDash([]);
         g.beginPath();
-        g.roundRect(x + border / 2, y + border / 2, Math.max(rw - border, 0), Math.max(rh - border, 0), Math.max(round - border / 2, 0));
+        g.roundRect(x + border / 2, y + border / 2, Math.max(rw - border, 0), Math.max(rh - border, 0), same ? Math.max(round - border / 2, 0) : each.map((r) => Math.max(r - border / 2, 0)));
         g.stroke();
       }
     } else if (kind === TRI) {
@@ -308,23 +311,40 @@ for (const place of [screen, box]) {
   }, { passive: false });
 }
 
-let shown = false;
+/** Keyboards by the numbers of the program's `keyboard_for`: what to type, and what Enter is called. */
+const BOARDS = [['text', 'done'], ['search', 'search'], ['decimal', 'done'], ['url', 'go']];
+let shown = false, lifted = 0;
+/** Moves the page up just enough for the box to stay above the phone's keyboard, or back. */
+function lift() {
+  const seen = window.visualViewport;
+  const over = shown && seen ? box.getBoundingClientRect().bottom + lifted + 12 - seen.offsetTop - seen.height : 0;
+  // Pinching the page also changes what is seen.
+  const to = seen?.scale > 1.01 ? 0 : Math.max(Math.round(over), 0);
+  if (to === lifted) return;
+  lifted = to;
+  $('room').style.transform = to ? `translateY(${-to}px)` : '';
+}
+window.visualViewport?.addEventListener('resize', lift);
+window.visualViewport?.addEventListener('scroll', lift);
+function putAway() { shown = false; box.hidden = true; lift(); }
 /** Lays the phone's own text box over the one the program draws, so that the keyboard comes up. */
 function write() {
-  const spot = alloc(20), room = { at: 0, n: 0 };
-  const n = fetchOut(room, 1, (p, most) => wasm.field(at, spot, 5, p, most));
-  const [x, y, w, h, colour] = new Float32Array(wasm.memory.buffer, spot, 5);
+  const spot = alloc(24), room = { at: 0, n: 0 };
+  const n = fetchOut(room, 1, (p, most) => wasm.field(at, spot, 6, p, most));
+  const [x, y, w, h, colour, kind] = new Float32Array(wasm.memory.buffer, spot, 6);
   const text = n ? text8.decode(new Uint8Array(wasm.memory.buffer, room.at, n - 1)) : '';
-  wasm.blood_free(spot, 20);
+  wasm.blood_free(spot, 24);
   if (room.at) wasm.blood_free(room.at, room.n);
   if (!n) {
-    if (shown) { shown = false; box.blur(); box.hidden = true; }
+    if (shown) { shown = false; box.blur(); putAway(); }
     return;
   }
   Object.assign(box.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`, backgroundColor: text ? `#${colour.toString(16).padStart(6, '0')}` : 'transparent' });
   if (box.value !== text) box.value = text;
+  [box.inputMode, box.enterKeyHint] = BOARDS[kind] ?? BOARDS[0];
   if (!shown) { shown = true; box.hidden = false; }
   if (document.activeElement !== box) box.focus({ preventScroll: true });
+  lift();
 }
 function typed(what) {
   if (!shown) return;
@@ -332,12 +352,20 @@ function typed(what) {
   turn();
   if (what !== 2) write();
 }
-box.addEventListener('input', () => typed(0));
+box.addEventListener('input', () => {
+  // Turkish and many other keyboards for numbers have a comma, and the program reads a point.
+  if (box.inputMode === 'decimal' && box.value.includes(',')) {
+    const caret = box.selectionStart;
+    box.value = box.value.replaceAll(',', '.');
+    box.setSelectionRange(caret, caret);
+  }
+  typed(0);
+});
 box.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   if (e.key === 'Enter') { e.preventDefault(); typed(1); } else if (e.key === 'Escape') { e.preventDefault(); press(KEYS.Escape); }
 });
-box.addEventListener('blur', () => { if (shown) { typed(2); shown = false; box.hidden = true; } });
+box.addEventListener('blur', () => { if (shown) { typed(2); putAway(); } });
 
 /** The shortcuts of the Windows app: keys by the numbers that `Phone.key` knows, and letters by what is held with them. */
 const KEYS = { Escape: 1, Delete: 2, Enter: 3, ' ': 4, ArrowUp: 5, ArrowDown: 6, ArrowRight: 7 };
@@ -349,7 +377,11 @@ function press(kind, letter = '', mods = 0) {
   write();
 }
 addEventListener('keydown', (e) => {
-  if (!wasm || e.defaultPrevented || e.isComposing || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName) || !$('picture').hidden) return;
+  if (!$('picture').hidden) {
+    if (e.key === 'Escape') { e.preventDefault(); shut(); }
+    return;
+  }
+  if (!wasm || e.defaultPrevented || e.isComposing || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
   // AltGr writes characters, though it looks like Ctrl and Alt.
   if (e.getModifierState?.('AltGraph')) return;
   const mods = (e.shiftKey ? SHIFT : 0) | (e.ctrlKey || e.metaKey ? CTRL : 0) | (e.altKey ? ALT : 0);
@@ -364,6 +396,13 @@ addEventListener('keydown', (e) => {
 
 // ---- What the program asks for ----
 
+/** Has a screen reader say something. Emptied first, or the same words again would pass unheard. */
+let words = [];
+function announce(text) {
+  $('live').textContent = '';
+  if (words.push(text) === 1) setTimeout(() => { $('live').textContent = words.join('. '); words = []; }, 50);
+}
+
 function obey() {
   const room = bytes;
   let n = 0;
@@ -376,6 +415,7 @@ function obey() {
       else if (x.what === 'save') store.set(x.name, x.text);
       else if (x.what === 'title') document.title = x.text;
       else if (x.what === 'ring') navigator.vibrate?.([200, 100, 200]);
+      else if (x.what === 'say') announce(x.text);
       else if (x.what === 'buzz') navigator.vibrate?.(10);
       else if (x.what === 'choose') choose(x.name);
       else if (x.what === 'picture') picture(x.name, +x.list[0], +x.list[1]);
@@ -530,12 +570,27 @@ function picture(name, w, h) {
     $('get').download = file.name;
     $('send').hidden = !navigator.canShare?.({ files: [file] });
     $('send').onclick = () => navigator.share({ files: [file] }).catch(() => {});
+    if ($('picture').hidden) before = document.activeElement;
     $('picture').hidden = false;
+    $('close').focus();
   }, 'image/png');
 }
-$('close').onclick = () => { $('picture').hidden = true; };
+/** What had the keyboard before the picture opened. */
+let before = null;
+function shut() {
+  $('picture').hidden = true;
+  before?.focus?.({ preventScroll: true });
+  before = null;
+}
+$('close').onclick = shut;
+$('picture').onclick = (e) => { if (e.target === $('picture')) shut(); };
 
 // ---- Start ----
 
-load().then(() => { try { localStorage.removeItem('last'); } catch { /* Nothing was kept. */ } turn(); }).catch((e) => { $('note').textContent = `The charts can't start: ${e.message}`; });
+load().then(() => { note(''); try { localStorage.removeItem('last'); } catch { /* Nothing was kept. */ } turn(); }).catch((e) => note(`The charts can't start: ${e.message}`));
+/** Says something in place of the charts, or that nothing is loading any more. */
+function note(text) {
+  $('note').classList.remove('busy');
+  $('note').textContent = text;
+}
 if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});

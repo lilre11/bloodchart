@@ -42,12 +42,28 @@ fn State.next_alert(mut s: State) -> Option<u64> {
     .None
 }
 
-/// The drawing at a place in the plot, if candles can close above or below it.
-fn State.alertable(s: State, p: (f64, f64)) -> Option<u64> {
-    if s.chart.file || s.replay.on || s.chart.bars.is_empty() || p.0 >= s.chart.plot_w() { return .None }
-    let d = s.drawings[s.seen_at(p)?.0]
-    let _ = d.edge(true, 0, false)?
-    .Some(d.id)
+/// Whether alerts can wait for the prices on the active chart now.
+fn State.takes_alerts(s: State) -> bool { !s.chart.file && !s.replay.on && !s.chart.bars.is_empty() }
+
+/// Whether candles can close above or below a drawing, now or on other candles.
+fn State.alertable(s: State, drawing: u64) -> bool {
+    let i = s.drawing(drawing) ?? return false
+    s.takes_alerts() && s.drawings[i].edge(true, 0, false) is .Some(_)
+}
+
+/// The keys of the lines in the menu of a place on the chart. `drawing` is what is there, or 0.
+fn State.place_menu(s: State, drawing: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if drawing != 0 && s.alertable(drawing) {
+        if s.no_close(drawing).is_empty() { for key in ["above", "below"] { out.push(key.clone()) } } else { out.push("why") }
+    }
+    if s.takes_alerts() { out.push("touch") }
+    if !s.habits.locked && s.drawing(drawing) is .Some(i) {
+        if s.drawings[i].shape.writes() { out.push("edit") }
+        out.push("delete")
+    }
+    out.push("reset")
+    out
 }
 
 /// Why no alert can wait for the open chart's candles to close past a drawing, or empty. Stocks have

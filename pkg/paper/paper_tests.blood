@@ -323,3 +323,40 @@ test "the curve still ends right when old trades have left the list" {
 test "amounts show without a stray minus" {
     assert show(d("-0.001"), 2) == "0.00" && show(d("-1.239"), 2) == "-1.23" && show(d("1.999"), 2) == "1.99"
 }
+
+test "an estimate is what the market order then does, on all four sides" {
+    let long = holding_five()?
+    let short = new_account(d("10000"))
+    short.market("XUSDT", .Short, .Money(d("500")), Book { bids: [level("100", "50")], asks: [] }, 1)?
+    let fresh = new_account(d("10000"))
+    let cases: [(Account, Side, Size); 8] = [
+        (fresh.clone(), .Buy, .Money(d("333.33"))), (fresh.clone(), .Buy, .Share(d("0.25")))
+        (long.clone(), .Sell, .Money(d("123.45"))), (long.clone(), .Sell, .Share(d("0.5")))
+        (fresh.clone(), .Short, .Money(d("333.33"))), (fresh.clone(), .Short, .Share(d("0.75")))
+        (short.clone(), .Cover, .Money(d("123.45"))), (short.clone(), .Cover, .Share(decimal.Decimal.ONE))
+    ]
+    for c in cases {
+        let a = c.0.clone()
+        let (amount, money, fee) = a.estimate("XUSDT", c.1, c.2, d("97.13"))?
+        assert a == c.0
+        a.market("XUSDT", c.1, c.2, flat_book(d("97.13")), 9)?
+        let t = a.trades[a.trades.len() - 1].clone()
+        assert t.side == c.1 && t.amount == amount && t.money == money && t.fee == fee && !fee.is_zero()
+    }
+}
+
+test "an estimate is refused for the same reasons as the order" {
+    let long = holding_five()?
+    let fresh = new_account(d("10000"))
+    let cases: [(Account, Side, Size); 7] = [
+        (fresh.clone(), .Buy, .Money(d("10001"))), (fresh.clone(), .Buy, .Money(d("4.99"))), (fresh.clone(), .Short, .Money(d("4.99")))
+        (fresh.clone(), .Sell, .Share(decimal.Decimal.ONE)), (fresh.clone(), .Cover, .Share(decimal.Decimal.ONE))
+        (long.clone(), .Short, .Money(d("50"))), (long.clone(), .Sell, .Money(d("5000")))
+    ]
+    for c in cases {
+        let a = c.0.clone()
+        let first = try { let _ = a.estimate("XUSDT", c.1, c.2, d("100"))?; "" } catch { Refused { why } => why }
+        let then = try { a.market("XUSDT", c.1, c.2, flat_book(d("100")), 9)?; "" } catch { Refused { why } => why }
+        assert !first.is_empty() && first == then && a == c.0
+    }
+}

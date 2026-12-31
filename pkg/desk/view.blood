@@ -2,6 +2,8 @@ namespace charts.desk
 
 // The colours of `ui.Theme.dark()`, which Blood's own widgets have, for what those don't cover.
 const BG: ui.Color = ui.Color.srgb(17, 17, 19, 1.0)
+/// The ground of the header, the rail and the panel, so that the charts stand apart.
+const CHROME: ui.Color = ui.Color.srgb(20, 20, 23, 1.0)
 const PANEL: ui.Color = ui.Color.srgb(24, 24, 27, 1.0)
 const LINE: ui.Color = ui.Color.srgb(39, 39, 42, 1.0)
 const TEXT: ui.Color = ui.Color.srgb(244, 244, 245, 1.0)
@@ -65,7 +67,8 @@ fn choice_button(key: str, text: str, on: bool, w: ui.Sizing, move msg: Msg, mut
 fn draw_cross(s: State, line: ui.Id, move msg: Msg, mut v: ui.View<Msg>) {
     let seen = s.small || v.hover_within(line)
     let look = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(if seen { DIM } else { CLEAR }), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    v.button_box("remove", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, look, move msg)
+    let size: f32 = if s.small { 34.0 } else { 20.0 }
+    v.button_box("remove", "×", .Fixed { pt: size }, .Fixed { pt: size }, look, move msg)
 }
 
 /// One of Blood's buttons, as wide as there is room.
@@ -93,10 +96,14 @@ fn State.rect(s: State, mut v: ui.View<Msg>, r: ui.PaintRect) {
 }
 
 fn say(s: State, mut v: ui.View<Msg>, text: str, x: f64, y: f64, w: f64, ink: ui.Color, align: ui.TextAlign) {
+    say_sized(s, mut v, text, x, y, w, 12.0, ink, align)
+}
+
+fn say_sized(s: State, mut v: ui.View<Msg>, text: str, x: f64, y: f64, w: f64, size: f32, ink: ui.Color, align: ui.TextAlign) {
     let _ = v.paint_text(text, ui.PaintText {
         at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: 16.0 }
         color: s.habits.theme.ink(ink)
-        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, align)
+        font: ui.Font.aligned(size, ui.FACE_REGULAR, align)
     })
 }
 
@@ -109,8 +116,8 @@ const HEAD_PAD: f64 = 10.0
 
 fn draw_head(s: State, mut v: ui.View<Msg>) {
     // A narrow window still has to show the status on the right.
-    let narrow = s.side() == 0.0
-    let bar = s.themed(mut v, ui.Style { bg: .Some(BG) })
+    let narrow = s.w < SIDE_FROM
+    let bar = s.themed(mut v, ui.Style { bg: .Some(CHROME) })
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let wrong = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: if narrow { 3.0 } else { 6.0 }, align: .Center, pad: ui.Insets.xy(HEAD_PAD.to_f32(), 0.0), style: bar }) { mut v =>
@@ -198,16 +205,28 @@ fn over_chart(e: ui.InputEvent, right: bool) -> ui.Reply<Msg> {
     }
 }
 
-/// One of two charts, with its name above it.
-fn draw_half(s: State, c: Chart, right: bool, mut v: ui.View<Msg>) {
+/// One of two charts, with its name above it. It is not `live` in a picture, which needs no buttons.
+fn draw_half(s: State, c: Chart, right: bool, live: bool, mut v: ui.View<Msg>) {
     let on = right == s.on_right
     let bar = s.themed(mut v, ui.Style { bg: .Some(if on { HOVER } else { BG }), hover_bg: .Some(HOVER) })
     let name = s.themed(mut v, ui.Style { color: .Some(if on { WHITE } else { DIM }), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let dim = s.themed(mut v, ui.Style { color: .Some(if c.note.starts_with("Reconnecting") { charts.chart.DOWN } else { DIM }), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     v.col(if right { "right" } else { "left" }, ui.Box { w: .Fixed { pt: c.w.to_f32() }, h: .Fill }) { mut v =>
-        v.row("strip", ui.Box { w: .Fill, h: .Fixed { pt: STRIP }, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
-            v.text("name", c.title(), name)
-            v.text("note", c.note, dim)
+        let strip = v.scope_id().child("strip")
+        v.stack("strip", ui.Box { w: .Fill, h: .Fixed { pt: STRIP }, style: bar }) { mut v =>
+            if live && on { v.stack("accent", ui.Box { w: .Fill, h: .Fill }) { mut v => s.rect(mut v, ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: c.w.to_f32(), h: 2.0 }, fill: ACCENT }) } }
+            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.text("name", c.title(), name)
+                if !live {
+                    v.text("note", c.note, dim)
+                    return
+                }
+                v.text_box("note", c.note, .Fill, .Hug, dim)
+                if s.habits.linked { v.text("linked", "Linked", s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })) }
+                let look = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(LINE), radius: 6.0, text_align: .Some(.Center), color: .Some(if v.hover_within(strip) { TEXT } else { CLEAR }), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+                v.button_box("close", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, look, .CloseHalf(right))
+                v.describe_click_label("Close this chart")
+            }
         }
         v.on_click(.Activate(right))
         draw_chart(s, c, mut v)
@@ -238,9 +257,9 @@ pub fn draw_picture(s: State, mut v: ui.View<Msg>) {
             v.row("body", all) { mut v =>
                 if s.split() {
                     let edge = s.themed(mut v, ui.Style { bg: .Some(CROSS) })
-                    draw_half(s, if s.on_right { s.beside[0] } else { s.chart }, false, mut v)
+                    draw_half(s, if s.on_right { s.beside[0] } else { s.chart }, false, false, mut v)
                     v.col("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: edge }) { mut _v => }
-                    draw_half(s, if s.on_right { s.chart } else { s.beside[0] }, true, mut v)
+                    draw_half(s, if s.on_right { s.chart } else { s.beside[0] }, true, false, mut v)
                 } else { draw_chart(s, s.chart, mut v) }
             }
         }
@@ -256,9 +275,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 draw_tools(s, mut v)
                 if s.split() {
                     let edge = s.themed(mut v, ui.Style { bg: .Some(CROSS) })
-                    draw_half(s, if s.on_right { s.beside[0] } else { s.chart }, false, mut v)
+                    draw_half(s, if s.on_right { s.beside[0] } else { s.chart }, false, true, mut v)
                     v.col("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: edge }) { mut _v => }
-                    draw_half(s, if s.on_right { s.chart } else { s.beside[0] }, true, mut v)
+                    draw_half(s, if s.on_right { s.chart } else { s.beside[0] }, true, true, mut v)
                 } else {
                     let right = s.on_right
                     draw_chart(s, s.chart, mut v)
@@ -270,8 +289,23 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.fired() > 0 || s.fills.len() > 0 { draw_fired(s, mut v) }
         if s.shelf.shown && !s.shelf.stars.is_empty() { draw_stars(s, mut v) }
         if s.styled() is .Some(d) { draw_pens(s, d, mut v) }
+        if small_hint(s) is .Some(hint) { draw_hint(s, hint, mut v) }
         draw_beside_tools(s, mut v)
         if s.writing() is .Some(d) { draw_words(s, d, mut v) }
+        if s.drawer && s.w < SIDE_FROM {
+            let shade = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.45)) })
+            v.row("drawer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("shade", ui.Box { w: .Fill, h: .Fill, style: shade }) { mut _v => }
+                v.on_click(.ToggleSide)
+                v.on_input { move e => match e.kind {
+                    .Wheel { .. } => .Send(.Stay)
+                    .Down { button, .. } => if button == .Right { .Send(.Stay) } else { .Pass }
+                    _ => .Pass
+                } }
+                v.describe_click_label("Close the panel")
+                draw_side(s, mut v)
+            }
+        }
         if s.menu != .Shut { draw_menu(s, mut v) }
         if s.find is .Some(text) { draw_find(s, text, mut v) }
     }
@@ -280,8 +314,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 /// The keyboard shortcuts, for every size of screen.
 fn keys(s: State, mut v: ui.View<Msg>) {
-    v.key(.Char { ch: 47 }, ui.Mods {}, .OpenFind)
     v.key(.Escape, ui.Mods {}, .Escape)
+    if s.drawer { return }
+    v.key(.Char { ch: 47 }, ui.Mods {}, .OpenFind)
     v.key(.Delete, ui.Mods {}, .DropDrawing)
     // Windows' Ctrl arrives as `cmd`.
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)

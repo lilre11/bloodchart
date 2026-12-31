@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Blood Charts</title>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=overlays-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
 <meta name="description" content="Live charts of crypto and stocks, for a phone.">
 <meta name="theme-color" content="#111113">
 <meta name="referrer" content="no-referrer">
@@ -18,8 +18,9 @@
 <main id="room">
   <canvas id="screen" role="img" aria-label="Blood Charts"></canvas>
   <input id="field" type="text" aria-label="Write here" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" hidden>
-  <div id="picture" role="dialog" aria-label="Picture" hidden><img alt="The chart as a picture"><p><button id="send">Share</button><a id="get" download>Save</a><button id="close">Close</button></p></div>
-  <p id="note" role="status"></p>
+  <div id="picture" role="dialog" aria-modal="true" aria-label="Picture" hidden><img alt="The chart as a picture"><p><button id="send">Share</button><a id="get" download>Save</a><button id="close">Close</button></p></div>
+  <p id="note" class="busy" role="status">Loading charts…</p>
+  <p id="live" class="sr-only" aria-live="polite"></p>
 </main>
 <input id="file" type="file" hidden>
 </body>

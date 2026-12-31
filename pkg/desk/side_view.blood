@@ -88,6 +88,34 @@ fn draw_results(s: State, a: charts.paper.Account, mut v: ui.View<Msg>) {
     }
 }
 
+/// The coin of a pair priced in USDT, with a space before it, for a button. Long names are cut.
+fn base_of(symbol: str) -> str {
+    if !charts.market.in_usdt(symbol) { return "" }
+    let coin = symbol.replace("USDT.P", "").replace("USDT", "")
+    if coin.len() > 8 { " ${coin[0..std.text.floor_char_boundary(coin, 7)]}…" } else { " $coin" }
+}
+
+/// What the order in the ticket would trade, and its fee, by the same sums as the order itself. Without a
+/// position both buttons come to about the same, so one line tells enough.
+fn order_notes(s: State, a: charts.paper.Account) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let symbol = s.chart.symbol.clone()
+    if s.chart.bars.is_empty() || !charts.market.in_usdt(symbol) { return out }
+    let .Some(size) = charts.paper.parse_size(s.ticket.size) else { return out }
+    let now = charts.paper.exact(s.chart.bars[s.chart.bars.len() - 1].close)
+    let at: Option<decimal.Decimal> = if s.ticket.kind == .Market { .Some(now) } else { charts.paper.parse_price(s.ticket.price) }
+    let .Some(price) = at else { return out }
+    let sides: Vec<charts.paper.Side> = if !a.held(symbol).is_zero() { [.Buy, .Sell] } else if !a.owed(symbol).is_zero() { [.Cover, .Short] } else { [.Buy] }
+    for side in sides {
+        try {
+            let (amount, money, fee) = a.estimate(symbol, side, size, price)?
+            let what = "about ${show_short(amount.to_f64())}${base_of(symbol)} for ${charts.paper.show(money, 2)} · fee ${charts.paper.show(fee, 2)}"
+            out.push((side.word(), if sides.len() > 1 { "${doing(side)} $what" } else { what }))
+        } catch { charts.paper.Refused { .. } => {} }
+    }
+    out
+}
+
 /// The paper account: what it is worth, a new order, positions, waiting orders, results and past
 /// trades.
 fn draw_paper(s: State, mut v: ui.View<Msg>) {
@@ -96,6 +124,7 @@ fn draw_paper(s: State, mut v: ui.View<Msg>) {
     let name = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
     let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let good = s.themed(mut v, ui.Style { color: .Some(charts.chart.UP), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
     let price = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let up = s.themed(mut v, ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
@@ -110,27 +139,43 @@ fn draw_paper(s: State, mut v: ui.View<Msg>) {
     v.col("worth", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
         v.text("label", if s.replay.on { "Practice money for this replay only. It is gone when you leave." } else { "Pretend money. Nothing is sent to an exchange." }, dim)
         v.text("sum", "${charts.paper.show(worth, 2)} USDT", big)
-        v.text("made", "${signed(made)}  (${percent(made, a.start)})", if made.is_negative() { bad } else { dim })
+        v.text("made", "${signed(made)}  (${percent(made, a.start)})", if made.is_zero() { dim } else if made.is_negative() { bad } else { good })
         v.text("free", "Free to spend ${charts.paper.show(a.free(), 2)}", dim)
     }
     if !s.chart.file {
+        heading("ticket title", s.chart.symbol, mut v)
         let kinds = [charts.paper.Kind.Market, charts.paper.Kind.Limit, charts.paper.Kind.Stop]
         let here: u64 = 0
         for i in 0..kinds.len { if kinds[i] == s.ticket.kind { here = i } }
         ui.kit.segments(mut v, "kinds", ["Market", "Limit", "Stop"], here, SIDE.to_f32() - 16.0, .Dark, { i => Msg.TicketKind(kinds[i]) })
         v.field("size", "USDT, or a share like 25%", s.ticket.size, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: input }) { move t => .TicketSize(t) }
         stay(mut v)
+        v.row("shares", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let h: f32 = if s.small { 32.0 } else { 24.0 }
+            for x in ["25%", "50%", "75%", "100%"] {
+                let on = s.ticket.size == x
+                let chip = v.style(ui.Style { pad: ui.Insets.xy(4.0, (h - LABEL) / 2.0), bg: .Some(if on { HOVER } else { PANEL }), hover_bg: .Some(if on { HOVER } else { LINE }), radius: 6.0, color: .Some(TEXT), font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center) })
+                v.button_box(x, x, .Fill, .Fixed { pt: h }, chip, .TicketSize(x.clone()))
+            }
+        }
         if s.ticket.kind != .Market {
             v.field("order price", "${if s.ticket.kind == .Limit { "Limit" } else { "Stop" }} price", s.ticket.price, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: input }) { move t => .TicketPrice(t) }
             stay(mut v)
+            let n = s.chart.bars.len()
+            if n > 0 {
+                let last = show_short(s.chart.bars[n - 1].close)
+                soft_button("last price", "Last", s.ticket.price == last, .Fill, if s.small { 32.0 } else { 24.0 }, .TicketPrice(last.clone()), mut v)
+            }
         }
         v.row("go", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center }) { mut v =>
             // One pair is held or sold short, never both, so each button has one meaning at a time.
             let green = if a.owed(s.chart.symbol).is_zero() { charts.paper.Side.Buy } else { charts.paper.Side.Cover }
             let red = if a.held(s.chart.symbol).is_zero() { charts.paper.Side.Short } else { charts.paper.Side.Sell }
-            v.button_box("buy", doing(green), .Fill, .Fixed { pt: 30.0 }, buy, .Trade(green))
-            v.button_box("sell", doing(red), .Fill, .Fixed { pt: 30.0 }, sell, .Trade(red))
+            let base = base_of(s.chart.symbol)
+            v.button_box("buy", "${doing(green)}$base", .Fill, .Fixed { pt: 30.0 }, buy, .Trade(green))
+            v.button_box("sell", "${doing(red)}$base", .Fill, .Fixed { pt: 30.0 }, sell, .Trade(red))
         }
+        for x in order_notes(s, a) { v.text_box("about ${x.0}", x.1, .Fill, .Hug, dim) }
         if s.deal is .Some(_) { v.text_box("busy", "Getting the order book", .Fill, .Hug, dim) }
         if !s.ticket.why.is_empty() { v.text_box("why", s.ticket.why, .Fill, .Hug, bad) }
     }
@@ -198,7 +243,7 @@ const SHOWN_TRADES: u64 = 30
 
 /// The watchlist and the alerts.
 fn draw_side(s: State, mut v: ui.View<Msg>) {
-    let side = s.themed(mut v, ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
+    let side = s.themed(mut v, ui.Style { bg: .Some(CHROME), border: .Some(LINE), border_w: 1.0 })
     let row = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(PANEL), radius: 6.0 })
     let here = s.themed(mut v, ui.Style { bg: .Some(PANEL), hover_bg: .Some(HOVER), radius: 6.0 })
     // A button, because its label is cut to fit. Text would wrap, and some contracts have long names.
@@ -267,6 +312,12 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
             v.on_click(.OpenAlert(a.id))
         }
         if !waiting { aside("hint", if s.small { "Write a price, or hold a finger on the chart or on a drawing." } else { "Type a price and press Enter, or right-click the chart or a drawing." }, dim, mut v) }
+        // On a phone the alarm server's news has to show without scrolling.
+        if !s.small {
+            v.spacer("before app", .Fill, .Fixed { pt: 14.0 })
+            ui.kit.divider_h(mut v, "app rule", .Dark)
+            heading("app title", "App", mut v)
+        }
         draw_server(s, mut v)
         // A phone keeps no candles.
         if !s.small {

@@ -6,7 +6,7 @@ namespace charts.desk
 /// Width that lists and settings are made for in a sheet.
 const SHEET_W: f64 = 300.0
 /// Height of a sheet's title, and the most of the screen that a sheet covers.
-const SHEET_HEAD: f64 = 36.0
+pub const SHEET_HEAD: f64 = 36.0
 const SHEET_MOST: f64 = 0.72
 /// Widest that a sheet gets on a wide screen.
 const SHEET_WIDEST: f64 = 480.0
@@ -45,6 +45,23 @@ fn rows_of(n: u64) -> u64 { (n + ACROSS - 1) / ACROSS }
 pub fn small_words_id() -> ui.Id { ui.key("root").child("words").child("text") }
 pub fn small_find_id() -> ui.Id { ui.key("root").child("body").child("text") }
 
+/// Which keyboard suits a box: 0 for any text, 1 for a search, 2 for a price or another number, and 3 for a
+/// link. The size of an order can have a %, and the settings of an indicator have spaces.
+pub fn keyboard_for(id: ui.Id) -> u32 {
+    let (side, stake) = (ui.key("root").child("side"), ui.key("root").child("low").child("stake"))
+    if id == small_find_id() { return 1 }
+    if id == side.child("link") { return 3 }
+    for x in [side.child("price"), side.child("order price"), stake.child("account box").child("account"), stake.child("risk box").child("risk")] { if id == x { return 2 } }
+    0
+}
+
+/// What a screen reader should say about the state of the charts, or nothing while all is well.
+pub fn trouble_words(s: State) -> str {
+    if !s.said.is_empty() { return s.said.clone() }
+    let (note, bad) = small_note(s)
+    if bad { note } else { "" }
+}
+
 fn sheet_title(s: State) -> str {
     if s.find is .Some(_) { return if s.comparing { "Compare with" } else { "Search" } }
     match s.menu { .Indicators => return "Indicators", .Layouts => return "Layouts", .Shut => {} }
@@ -57,7 +74,7 @@ fn sheet_title(s: State) -> str {
         .Sync => return "Show new drawings on"
         .Look => return "Chart"
         .Group(i) => return charts.chart.GROUPS[i].1.clone()
-        .Alert { .. } => return "Alert on ${s.chart.symbol}"
+        .Alert { .. } => return if s.chart.file || s.replay.on { s.chart.symbol.clone() } else { "Alert on ${s.chart.symbol}" }
     }
     match s.sheet { .Shut => "", .Draw => "Draw", .Side => "Lists", .Frames => "Timeframe", .More => "More" }
 }
@@ -65,13 +82,17 @@ fn sheet_title(s: State) -> str {
 /// What covers part of the screen, in a window of `sheet_room`'s size.
 pub fn draw_sheet(s: State, mut v: ui.View<Msg>) {
     // Menus and the search are made for the lighter colour that they have on a big screen.
-    let base = s.themed(mut v, ui.Style { bg: .Some(if s.find is .Some(_) || s.menu != .Shut { PANEL } else { BG }), color: .Some(TEXT) })
+    let base = s.themed(mut v, ui.Style { bg: .Some(if s.find is .Some(_) || s.menu != .Shut { PANEL } else { BG }), color: .Some(TEXT), radii: .Some(ui.CornerRadii { tl: 12.0, tr: 12.0 }), border: .Some(EDGE), border_w: 1.0 })
     let title = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
     let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(18.0, ui.FACE_REGULAR) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: SHEET_HEAD.to_f32() }, align: .Center, pad: ui.Insets { left: 12.0, right: 4.0, top: 0.0, bottom: 0.0 } }) { mut v =>
-            v.text_box("title", sheet_title(s), .Fill, .Hug, title)
-            v.button_box("close", "×", .Fixed { pt: 40.0 }, .Fixed { pt: SHEET_HEAD.to_f32() }, cross, .Sheet(.Shut))
+        v.stack("head", ui.Box { w: .Fill, h: .Fixed { pt: SHEET_HEAD.to_f32() } }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 12.0, right: 4.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text_box("title", sheet_title(s), .Fill, .Hug, title)
+                v.button_box("close", "×", .Fixed { pt: 40.0 }, .Fixed { pt: SHEET_HEAD.to_f32() }, cross, .Sheet(.Shut))
+            }
+            // It can be pulled down by its head.
+            v.stack("grip", ui.Box { w: .Fill, h: .Fill }) { mut v => s.rect(mut v, ui.PaintRect { at: ui.Rect { x: (s.sheet_room().w / 2.0 - 18.0).to_f32(), y: 5.0, w: 36.0, h: 4.0 }, fill: ui.Color { a: 0.8, ..EDGE }, radius: 2.0 }) }
         }
         if s.find is .None && s.menu == .Shut && s.fly == .Shut && s.sheet == .Side {
             draw_side(s, mut v)
@@ -157,7 +178,7 @@ fn draw_more(s: State, mut v: ui.View<Msg>) {
 
 /// The pair, the timeframe or the replay, and how the prices are doing.
 fn draw_small_head(s: State, mut v: ui.View<Msg>) {
-    let bar = s.themed(mut v, ui.Style { bg: .Some(BG) })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(CHROME) })
     let note = small_note(s)
     let word = s.themed(mut v, ui.Style { color: .Some(if note.1 { charts.chart.DOWN } else { DIM }), font: ui.Font.aligned(11.5, ui.FACE_REGULAR, .Right) })
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: bar }) { mut v =>
@@ -188,16 +209,19 @@ fn small_note(s: State) -> (str, bool) {
 
 /// What to do with the tool in hand, or `None` without one.
 fn small_hint(s: State) -> Option<str> {
+    let tap = if s.small { "tap" } else { "click" }
     if s.tool is .Some(shape) {
         let k = charts.chart.KINDS[shape.index()]
-        if shape.brushed() { return .Some("${k.name}: draw with a finger") }
+        if shape.brushed() { return .Some("${k.name}: ${if s.small { "draw with a finger" } else { "hold the mouse button and draw" }}") }
         let left = if k.clicks > s.placed.len() { k.clicks - s.placed.len() } else { 0 }
-        return .Some(if shape.open() { "${k.name}: tap where it goes" } else { "${k.name}: $left more tap${if left == 1 { "" } else { "s" }}" })
+        if shape.open() { return .Some("${k.name}: $tap where it goes${if s.small || s.placed.len() < 2 { "" } else { ". Right-click to end it" }}") }
+        return .Some("${k.name}: $left more $tap${if left == 1 { "" } else { "s" }}")
     }
-    if s.measuring || s.stretching { return .Some("Ruler: tap two places") }
-    if s.zooming { return .Some("Zoom: tap two corners") }
-    if s.habits.cursor == .Eraser { return .Some("Eraser: tap drawings") }
-    if s.replay.picking { return .Some("Replay: tap where it starts") }
+    if s.measuring || s.stretching { return .Some("Ruler: $tap two places") }
+    if s.zooming { return .Some("Zoom: $tap two corners") }
+    if s.habits.cursor == .Eraser { return .Some("Eraser: $tap drawings") }
+    // In a big window the chart itself says so.
+    if s.replay.picking && s.small { return .Some("Replay: tap where it starts") }
     .None
 }
 
@@ -234,15 +258,52 @@ fn draw_low(s: State, mut v: ui.View<Msg>) {
 
 /// The buttons under the charts.
 fn draw_bar(s: State, mut v: ui.View<Msg>) {
-    let bar = s.themed(mut v, ui.Style { bg: .Some(BG), border: .Some(LINE), border_w: 1.0 })
-    let item = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), pressed_bg: .Some(HOVER), radius: 8.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let bar = s.themed(mut v, ui.Style { bg: .Some(CHROME), border: .Some(LINE), border_w: 1.0 })
+    let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), pressed_bg: .Some(HOVER), radius: 8.0 })
+    let on = s.themed(mut v, ui.Style { bg: .Some(LINE), pressed_bg: .Some(HOVER), radius: 8.0 })
+    let each = (s.w - 8.0) / 5.0
     v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR }, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: bar }) { mut v =>
-        v.button_box("lists", "Watchlist", .Fill, .Fixed { pt: 44.0 }, item, .Sheet(.Side))
-        v.button_box("draw", "Draw", .Fill, .Fixed { pt: 44.0 }, item, .Sheet(.Draw))
-        v.button_box("indicators", "Indicators", .Fill, .Fixed { pt: 44.0 }, item, .Menu(.Indicators))
-        v.button_box("layouts", "Layouts", .Fill, .Fixed { pt: 44.0 }, item, .Menu(.Layouts))
-        v.button_box("more", "More", .Fill, .Fixed { pt: 44.0 }, item, .Sheet(.More))
+        for x in NAV {
+            let open = match x.0 { "lists" => s.sheet == .Side, "draw" => s.sheet == .Draw, "indicators" => s.menu == .Indicators, "layouts" => s.menu == .Layouts, _ => s.sheet == .More }
+            let ink = if open { WHITE } else { DIM }
+            let name = s.themed(mut v, ui.Style { color: .Some(if open { WHITE } else { TEXT }), font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center) })
+            v.stack(x.0, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, style: if open { on } else { off } }) { mut v =>
+                v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 3.0) }) { mut v =>
+                    v.canvas_static("icon", ui.Size { w: 24.0, h: 24.0 }) { mut g => draw_nav(x.0, ink, mut g) }
+                    v.text_box("name", x.1, .Fill, .Hug, name)
+                }
+                let n = s.fired()
+                if x.0 == "lists" && n > 0 {
+                    v.stack("badge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        s.rect(mut v, ui.PaintRect { at: ui.Rect { x: (each / 2.0 + 8.0).to_f32(), y: 2.0, w: 18.0, h: 14.0 }, fill: AMBER, radius: 7.0 })
+                        say_sized(s, mut v, if n > 9 { "9+" } else { "$n" }, each / 2.0 + 8.0, 2.0, 18.0, 10.0, BG, .Center)
+                    }
+                }
+                if x.0 == "draw" && s.busy() {
+                    v.stack("armed", ui.Box { w: .Fill, h: .Fill }) { mut v => s.rect(mut v, ui.PaintRect { at: ui.Rect { x: (each / 2.0 + 12.0).to_f32(), y: 5.0, w: 6.0, h: 6.0 }, fill: DRAWN, radius: 3.0 }) }
+                }
+            }
+            v.on_click(match x.0 { "lists" => Msg.Sheet(.Side), "draw" => .Sheet(.Draw), "indicators" => .Menu(.Indicators), "layouts" => .Menu(.Layouts), _ => .Sheet(.More) })
+            v.describe_click_label(x.1)
+        }
     }
+}
+
+/// The buttons at the bottom, and what they are called.
+const NAV: [(str, str); 5] = [("lists", "Watchlist"), ("draw", "Draw"), ("indicators", "Indicators"), ("layouts", "Layouts"), ("more", "More")]
+
+/// Their icons, in a square of 24 points.
+fn draw_nav(key: str, ink: ui.Color, mut g: ui.canvas.Ctx) {
+    let st = ui.canvas.StrokeStyle { width: 1.5, ink }
+    let lines: Vec<[f32; 4]> = []
+    match key {
+        "lists" => lines = [[4.5, 7.0, 5.5, 7.0], [8.5, 7.0, 19.5, 7.0], [4.5, 12.0, 5.5, 12.0], [8.5, 12.0, 19.5, 12.0], [4.5, 17.0, 5.5, 17.0], [8.5, 17.0, 19.5, 17.0]]
+        "draw" => lines = [[5.0, 19.0, 6.2, 14.8], [6.2, 14.8, 15.5, 5.5], [15.5, 5.5, 18.5, 8.5], [18.5, 8.5, 9.2, 17.8], [9.2, 17.8, 5.0, 19.0], [13.3, 7.7, 16.3, 10.7]]
+        "indicators" => lines = [[4.0, 16.0, 8.0, 10.0], [8.0, 10.0, 12.0, 14.0], [12.0, 14.0, 16.0, 6.5], [16.0, 6.5, 20.0, 11.0], [4.0, 19.5, 20.0, 19.5]]
+        "layouts" => lines = [[4.5, 5.5, 19.5, 5.5], [19.5, 5.5, 19.5, 18.5], [19.5, 18.5, 4.5, 18.5], [4.5, 18.5, 4.5, 5.5], [11.0, 5.5, 11.0, 18.5], [11.0, 12.0, 19.5, 12.0]]
+        _ => { for x in [6.0f32, 12.0, 18.0] { g.arc(ui.canvas.Pt.new(x, 12.0), 1.2, 0.0, 6.2832, st) } }
+    }
+    for l in lines { g.line(ui.canvas.Pt.new(l[0], l[1]), ui.canvas.Pt.new(l[2], l[3]), st) }
 }
 
 /// The whole screen without its sheet. Fingers on the charts come as `Msg.On`, not through this.

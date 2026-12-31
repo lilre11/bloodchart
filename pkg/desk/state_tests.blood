@@ -209,6 +209,8 @@ test "on a log scale a dragged drawing follows the mouse and keeps its look" {
     assert (sc.y(d.a.price) - 160.0).abs() < 0.01 && (sc.y(d.b.price) - 260.0).abs() < 0.01
     // An alert goes where the mouse is, too.
     let _ = s.on(.On { right: false, act: .AlertAt { x: 500.0, y: 120.0 } })
+    let at = if s.fly is .Alert { drawing: 0, price, .. } { price } else { 0.0 }
+    let _ = s.on(.AlertPrice(at))
     assert (sc.y(s.alerts[0].price) - 120.0).abs() < 0.01
 }
 
@@ -1318,4 +1320,139 @@ test "a saved paper account with an unusable pair isn't loaded or overwritten" {
     assert s.unread.contains("paper") && s.paper.holdings.is_empty()
     assert !s.watch_list().symbols.contains("BTC&bad=1")
     for x in s.saves() { assert x.0 != "paper" }
+}
+
+test "the room after the newest candle grows with the chart, from 6 to 12 candles" {
+    let c = Chart { symbol: "BTCUSDT", w: 390.0, h: 600.0 }
+    c.cam.per_bar = 7.0
+    assert c.room() == 6.0
+    c.w = 1900.0
+    assert c.room() == 12.0
+    c.w = 700.0
+    assert c.room() >= 6.0 && c.room() <= 12.0 && c.room() == c.room().floor()
+    // A new chart opens with it.
+    let s = blank()
+    s.take(hours(0, 300))
+    assert s.chart.cam.right == 300.0 + s.chart.room()
+}
+
+test "the alerts that went off can be dismissed together, and the others stay" {
+    let s = shown(0, 300)
+    for p in [1.0f64, 2.0, 3.0] { s.add_alert(p) }
+    s.alerts[0].fired_ms = 5
+    s.alerts[2].fired_ms = 6
+    let waits = s.alerts[1].id
+    s.resave = false
+    assert s.fired() == 2
+    let _ = s.on(.DropFired)
+    assert s.fired() == 0 && s.alerts.len() == 1 && s.alerts[0].id == waits && s.resave && s.relist
+}
+
+test "the panel is put away in a wide window, and over the charts in a narrow one" {
+    let s = shown(0, 300)
+    let wide = s.chart.w
+    let _ = s.on(.ToggleSide)
+    s.arrange()
+    assert s.side() == 0.0 && s.chart.w == wide + SIDE && !s.drawer && s.resave
+    let _ = s.on(.ToggleSide)
+    s.arrange()
+    assert s.side() == SIDE && s.chart.w == wide
+    s.w = 700.0
+    s.arrange()
+    s.resave = false
+    let _ = s.on(.ToggleSide)
+    assert s.drawer && s.side() == 0.0 && !s.habits.side_off && !s.resave
+    let _ = s.on(.Escape)
+    assert !s.drawer
+    // A window that grows has no use for the drawer.
+    let _ = s.on(.ToggleSide)
+    s.w = 1174.0
+    s.arrange()
+    assert !s.drawer && s.side() == SIDE
+}
+
+test "the view goes back to the newest candles and their own scale" {
+    let s = shown(0, 300)
+    s.chart.cam.right = 120.0
+    s.chart.prices = .Some((9.0, 0.1))
+    s.fly = .Alert { drawing: 0, x: 1.0, y: 1.0, price: 1.0 }
+    let _ = s.on(.ResetView)
+    assert s.chart.cam.right == 300.0 + s.chart.room() && s.chart.prices is .None && s.fly == .Shut
+}
+
+test "settings saved before the new ones still read, and the new ones are kept" {
+    let habits = read<Habits>("{\"magnet\":false}") ?? fail std.Malformed { at: 0 }
+    let shelf = read<Shelf>("{}") ?? fail std.Malformed { at: 1 }
+    let specs = read<Vec<charts.indicators.Spec>>("[{\"kind\":\"Sma\",\"a\":20}]") ?? fail std.Malformed { at: 2 }
+    assert !habits.magnet && !habits.side_off && shelf.recent.is_empty() && specs.len() == 1 && specs[0].a == 20 && !specs[0].hidden
+    let s = shown(0, 300)
+    let _ = s.on(.AddIndicator(.Sma))
+    let _ = s.on(.ToggleIndicator(0))
+    let _ = s.on(.ToggleSide)
+    s.shelf.recent = ["ETHUSDT"]
+    let t = blank()
+    t.restore(s.saves(), Scan {})
+    assert t.habits.side_off && t.shelf.recent == ["ETHUSDT"] && t.chart.specs().len() == 1 && t.chart.specs()[0].hidden
+}
+
+test "a hidden indicator keeps its place in the list, and stays hidden with new settings" {
+    let s = shown(0, 300)
+    for kind in [charts.indicators.Kind.Rsi, .Profile] { let _ = s.on(.AddIndicator(kind)) }
+    assert s.chart.panes() == 1 && s.chart.profiled() == .Some(1)
+    s.resave = false
+    for i in 0..2u64 { let _ = s.on(.ToggleIndicator(i)) }
+    assert s.resave && s.chart.series.len() == 2 && s.chart.panes() == 0 && s.chart.profiled() is .None && panes(s.chart).is_empty()
+    let _ = s.on(.Settings { i: 0, text: "21" })
+    assert s.chart.series[0].spec.a == 21 && s.chart.series[0].spec.hidden
+    // There is still only one volume profile.
+    let _ = s.on(.AddIndicator(.Profile))
+    assert s.chart.series.len() == 2
+    let _ = s.on(.ToggleIndicator(0))
+    assert s.chart.panes() == 1
+    let _ = s.on(.ToggleIndicator(9))
+}
+
+test "the search begins with what was chosen last" {
+    let s = shown(0, 300)
+    s.symbols = []
+    for x in ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"] { s.symbols.push(charts.market.Symbol { name: x.clone(), turnover: 100.0 - s.symbols.len().to_f64() }) }
+    for name in ["SOLUSDT", "XRPUSDT", "SOLUSDT"] {
+        let _ = s.on(.OpenFind)
+        let _ = s.on(.Find(name.clone()))
+        let _ = s.on(.Choose(0))
+        assert s.find is .None && s.chart.want is .Some(x) && x.0 == name
+    }
+    assert s.shelf.recent == ["SOLUSDT", "XRPUSDT"]
+    let _ = s.on(.OpenFind)
+    assert s.found() == ["SOLUSDT", "XRPUSDT", "BTCUSDT", "ETHUSDT"]
+    // One that isn't traded any more doesn't come first.
+    s.shelf.recent = ["GONEUSDT", "ETHUSDT"]
+    assert s.found()[0] == "ETHUSDT" && !s.found().contains("GONEUSDT")
+    let _ = s.on(.CloseFind)
+    // Comparing is no visit.
+    let before = s.shelf.recent.clone()
+    let _ = s.on(.OpenCompare)
+    let _ = s.on(.Find("BTC"))
+    let _ = s.on(.Choose(0))
+    assert s.shelf.recent == before
+    // It remembers no more than ten.
+    s.shelf.recent = []
+    for i in 0..15u64 { s.shelf.recent.push("X${i}USDT") }
+    let _ = s.on(.OpenFind)
+    let _ = s.on(.Find("XRP"))
+    let _ = s.on(.Choose(0))
+    assert s.shelf.recent.len() == 10 && s.shelf.recent[0] == "XRPUSDT"
+}
+
+test "either of two charts can be closed, and the other stays" {
+    for right in [false, true] {
+        for on_right in [false, true] {
+            let s = two()
+            if s.on_right != on_right { let _ = s.on(.Activate(on_right)) }
+            assert s.on_right == on_right
+            let stays = if right == s.on_right { s.beside[0].symbol.clone() } else { s.chart.symbol.clone() }
+            let _ = s.on(.CloseHalf(right))
+            assert !s.split() && s.chart.symbol == stays
+        }
+    }
 }

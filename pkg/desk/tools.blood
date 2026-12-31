@@ -79,6 +79,8 @@ pub struct Shelf {
     pub choices: Vec<Choice> = []
     pub account: str = ""
     pub risk: str = "1"
+    /// The pairs last chosen in the search, newest first.
+    pub recent: Vec<str> = []
 }
 
 /// How the tools behave. It is saved.
@@ -106,6 +108,8 @@ pub struct Habits {
     pub linked: bool = false
     /// Stocks may be asked for from Yahoo.
     pub stocks: bool = false
+    /// The panel with the watchlist is put away.
+    pub side_off: bool = false
 }
 
 /// The drawings of a pair as they were before a change.
@@ -285,6 +289,7 @@ fn State.pulled(s: State, p: (f64, f64)) -> Option<f64> {
     let prices: Vec<f64> = if s.habits.look == .Line { [bar.close] } else { [bar.high, bar.low, bar.open, bar.close] }
     if s.habits.lines && !s.chart.bare {
         for x in s.chart.series {
+            if x.spec.hidden { continue }
             if x.spec.kind.over_price() { for k in 0..x.spec.kind.lines() { prices.push(x.value(s.chart.bars, i, k)) } }
         }
         for x in s.chart.scripts { if x.line is .Some(line) && !line.pane && i < line.at.len() { prices.push(line.at[i][0]) } }

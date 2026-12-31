@@ -169,7 +169,7 @@ impl ui.engine.Backend for Sheaf {
             let edge = packed(q.second_ink)
             if fill & 0xFF == 0 && (edge & 0xFF == 0 || border <= 0.0) { continue }
             sh.put(mut all, layer(q.flags & ui.engine.QUAD_OVERLAY != 0, (q.flags >> 8) & 0xFF, 0), RECT, fill,
-                [r[0], r[1], r[2], r[3], radii[0].to_f32(), border, 0.0, 0.0, 0.0, 0.0], edge, clip)
+                [r[0], r[1], r[2], r[3], radii[0].to_f32(), border, radii[0].to_f32(), radii[1].to_f32(), radii[2].to_f32(), radii[3].to_f32()], edge, clip)
         }
         for t in fb.tris {
             let (a, b, c, meta) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c), std.simd.u32x4.to_array(t.meta))

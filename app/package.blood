@@ -1,7 +1,7 @@
 /// The desktop app: window, input and wiring.
 Package {
     name: "charts"
-    version: "1.5.0"
+    version: "1.6.0"
     entry: "charts.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

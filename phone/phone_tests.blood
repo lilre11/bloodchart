@@ -380,3 +380,96 @@ test "the alerts go to an alarm server through the page, also after it was away"
     p.answer(again[0].id, 200, "{\"why\":\"\"}", NOW + 2100)
     assert !p.s.server_note().1 && hit(mut p, "Watchlist", NOW + 2200) && shows(p, "Your alarm server watches")
 }
+
+/// Which keyboard the box in hand asks for, or 99 without one.
+fn kind(p: Phone) -> u32 { if p.field() is .Some(f) { f.3 } else { 99 } }
+
+test "each box asks for the keyboard that suits it" {
+    let p = opened([])
+    assert hit(mut p, "BTCUSDT", NOW) && kind(p) == 1
+    let _ = p.s.on(.CloseFind)
+    p.stale = true
+    let _ = p.frame(390.0, 760.0, NOW + 10)
+    // An alert's price.
+    assert hit(mut p, "Watchlist", NOW + 100) && hit(mut p, "Price for BTCUSDT", NOW + 200) && kind(p) == 2
+    // The size of an order can have a %, and its price can't.
+    assert hit(mut p, "Paper", NOW + 300) && hit(mut p, "USDT, or a share", NOW + 400) && kind(p) == 0
+    let _ = p.s.on(.TicketKind(.Limit))
+    p.stale = true
+    let _ = p.frame(390.0, 760.0, NOW + 500)
+    assert hit(mut p, "Limit price", NOW + 600) && kind(p) == 2
+    // The link of the alarm server.
+    let _ = p.s.on(.Tab(.Watch))
+    let _ = p.s.on(.ServerOpen)
+    p.stale = true
+    let _ = p.frame(390.0, 760.0, NOW + 700)
+    let link = ui.key("root").child("side").child("link")
+    assert charts.desk.keyboard_for(link) == 3 && charts.desk.keyboard_for(charts.desk.small_words_id()) == 0
+    let stake = ui.key("root").child("low").child("stake")
+    for x in [stake.child("account box").child("account"), stake.child("risk box").child("risk")] { assert charts.desk.keyboard_for(x) == 2 }
+}
+
+test "a sheet pulled down far enough closes, and otherwise springs back" {
+    let p = opened([])
+    assert hit(mut p, "Watchlist", NOW + 10) && p.s.covered()
+    let (_, top, _) = p.sheet_place()
+    // Not far enough, and without a throw.
+    p.finger_down((150.0, top + 10.0), .None, NOW + 1000)
+    p.finger_move((150.0, top + 10.0 + PULLED - 20.0), .None, NOW + 1200)
+    let _ = p.frame(390.0, 760.0, NOW + 1210)
+    assert p.sheet_place().1 == top + PULLED - 20.0
+    p.finger_up(false, NOW + 1500)
+    assert p.s.covered()
+    for i in 1i64..60 { let _ = p.frame(390.0, 760.0, NOW + 1500 + i * 16) }
+    assert p.s.covered() && p.sheet_place().1 == top
+    // Upwards it stays where it is.
+    p.finger_down((150.0, top + 20.0), .None, NOW + 3000)
+    p.finger_move((150.0, top - 60.0), .None, NOW + 3200)
+    assert p.sheet_place().1 == top
+    p.finger_up(false, NOW + 3500)
+    assert p.s.covered()
+    // Past the line it closes.
+    p.finger_down((150.0, top + 10.0), .None, NOW + 4000)
+    p.finger_move((150.0, top + 10.0 + PULLED + 5.0), .None, NOW + 4400)
+    p.finger_up(false, NOW + 4700)
+    let _ = p.frame(390.0, 760.0, NOW + 4710)
+    assert !p.s.covered()
+    // So it does when it is thrown, and opens in its place again.
+    assert hit(mut p, "Watchlist", NOW + 5000) && p.sheet_place().1 == top
+    p.finger_down((150.0, top + 10.0), .None, NOW + 6000)
+    p.finger_move((150.0, top + 50.0), .None, NOW + 6020)
+    p.finger_up(false, NOW + 6030)
+    let _ = p.frame(390.0, 760.0, NOW + 6040)
+    assert !p.s.covered()
+}
+
+test "a sheet has a button that closes it" {
+    let p = opened([])
+    for name in ["Watchlist", "Draw", "Indicators", "Layouts", "More"] {
+        assert hit(mut p, name, NOW + 10) && p.s.covered()
+        let (_, top, _) = p.sheet_place()
+        tap(mut p, 390.0 - 24.0, top + 18.0, NOW + 1000)
+        assert !p.s.covered()
+    }
+}
+
+test "a screen reader hears of each alert once" {
+    let old = charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 130.0, above: true, from_ms: 1, fired_ms: 5 }
+    let p = opened([("alerts", charts.alerts.write([old, charts.alerts.Alert { id: 2, symbol: "BTCUSDT", price: 140.0, above: true, from_ms: NOW }]))])
+    // Not of what went off before the page was opened.
+    assert asked(mut p, "say").is_empty()
+    for i in 0..p.s.alerts.len() { p.s.alerts[i].fired_ms = NOW + 5 }
+    p.s.alerts[0].fired_ms = 5
+    let _ = p.frame(390.0, 760.0, NOW + 1000)
+    let said = asked(mut p, "say")
+    assert said.len() == 1 && said[0].text == "BTCUSDT rose to 140"
+    for i in 2i64..6 { let _ = p.frame(390.0, 760.0, NOW + i * 1000) }
+    assert asked(mut p, "say").is_empty()
+    // Trouble is told once, too.
+    p.s.said = "Picture saved"
+    p.s.said_ms = NOW + 6000
+    let _ = p.frame(390.0, 760.0, NOW + 6000)
+    let _ = p.frame(390.0, 760.0, NOW + 6100)
+    let told = asked(mut p, "say")
+    assert told.len() == 1 && told[0].text == "Picture saved"
+}

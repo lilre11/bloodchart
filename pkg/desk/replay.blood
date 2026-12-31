@@ -36,7 +36,7 @@ fn State.start_replay(mut s: State, i: u64) {
     s.sure = false
     s.placed = []
     s.chart.rework()
-    s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
+    s.chart.cam.right = s.chart.bars.len().to_f64() + s.chart.room()
     s.chart.moved()
 }
 
@@ -73,7 +73,7 @@ fn State.leave_replay(mut s: State) {
     s.arrange()
     s.chart.bars = r.all
     s.chart.rework()
-    s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
+    s.chart.cam.right = s.chart.bars.len().to_f64() + s.chart.room()
     s.chart.moved()
     s.ticket.why = ""
     s.sure = false

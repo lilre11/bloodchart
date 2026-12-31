@@ -320,7 +320,9 @@ test "shapes with two points can be dragged as well" {
     press(mut s, false, .AlertAt { x: 500.0, y: 100.0 })
     assert s.tool is .None && s.placed.is_empty() && s.alerts.is_empty()
     press(mut s, false, .AlertAt { x: 500.0, y: 100.0 })
-    assert s.alerts.len() == 1
+    assert s.alerts.is_empty() && s.fly is .Alert { drawing: 0, .. }
+    let _ = s.on(.AlertPrice(if s.fly is .Alert { price, .. } { price } else { 0.0 }))
+    assert s.alerts.len() == 1 && s.fly == .Shut
 }
 
 test "a rectangle moves by its inside and changes by its sides" {
@@ -747,4 +749,45 @@ test "closing alerts are only offered where they can work" {
     assert s.no_close(id) != ""
     let _ = s.on(.AlertClose { drawing: id, above: true })
     assert s.alerts.len() == 1
+}
+
+test "a right click opens a menu with what can be done there" {
+    // On nothing: an alert at the price, and the view.
+    let s = drawn_on_15m(.Zone)
+    let id = s.drawings[0].id
+    press(mut s, false, .AlertAt { x: 600.0, y: 300.0 })
+    assert s.fly is .Alert { drawing: 0, .. } && s.place_menu(0) == ["touch", "reset"]
+    // On a drawing it picks that, so that the menu can delete it.
+    s.picked = .None
+    press(mut s, false, .AlertAt { x: 250.0, y: 150.0 })
+    assert s.fly is .Alert { drawing, .. } && drawing == id && s.picked == .Some(id)
+    assert s.place_menu(id) == ["above", "below", "touch", "delete", "reset"]
+    let _ = s.on(.DropDrawing)
+    assert s.drawings.is_empty() && s.fly == .Shut
+    // A text can be written again.
+    let note = drawn_on_15m(.Zone)
+    note.drawings[0].shape = .Text
+    assert note.place_menu(note.drawings[0].id).contains("edit")
+}
+
+test "the menu can't change locked drawings, and offers no alert where none can wait" {
+    let s = drawn_on_15m(.Zone)
+    let id = s.drawings[0].id
+    s.picked = .None
+    s.habits.locked = true
+    press(mut s, false, .AlertAt { x: 250.0, y: 150.0 })
+    assert s.fly is .Alert { drawing, .. } && drawing == id && s.picked is .None
+    assert s.place_menu(id) == ["above", "below", "touch", "reset"]
+    s.habits.locked = false
+    s.chart.file = true
+    assert s.place_menu(id) == ["delete", "reset"] && s.place_menu(0) == ["reset"]
+    s.chart.file = false
+    s.replay.on = true
+    assert s.place_menu(id) == ["delete", "reset"] && s.place_menu(0) == ["reset"]
+    // While the start of a replay is looked for, a right click only puts that away.
+    s.replay.on = false
+    s.fly = .Shut
+    s.replay.picking = true
+    press(mut s, false, .AlertAt { x: 250.0, y: 150.0 })
+    assert s.fly == .Shut && !s.replay.picking
 }

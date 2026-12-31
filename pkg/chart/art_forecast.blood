@@ -118,11 +118,13 @@ fn trade(mut o: Art, d: Drawing, bars: [charts.core.Bar], e: Eye) {
     o.shade(at, stop.1, FALL)
     let up = target.0.1 <= stop.0.1
     let x = at.0 + 6.0
-    o.word("Target ${show_price(d.b.price, e.decimals)}  (${away_text(d.a.price, d.b.price)})", x, if up { target.0.1 - 17.0 } else { target.0.1 + 2.0 }, 300.0, ink: UP, align: .Left)
-    o.word("Stop ${show_price(d.more[0].price, e.decimals)}  (${away_text(d.a.price, d.more[0].price)})", x, if up { stop.0.1 + 2.0 } else { stop.0.1 - 17.0 }, 300.0, ink: DOWN, align: .Left)
-    o.word("Entry ${show_price(d.a.price, e.decimals)}   Reward/risk ${if d.reward() is .Some(r) { show_price(r, 2) } else { "–" }}", x, at.1 - 17.0, 300.0, align: .Left)
+    // Over a line there is room for the pill and 3 points, and as much under one.
+    let (over, under) = (-PILL - 3.0, 3.0f64)
+    o.pill("Target ${show_price(d.b.price, e.decimals)}  (${away_text(d.a.price, d.b.price)})", (x, target.0.1 + if up { over } else { under }), UP)
+    o.pill("Stop ${show_price(d.more[0].price, e.decimals)}  (${away_text(d.a.price, d.more[0].price)})", (x, stop.0.1 + if up { under } else { over }), DOWN)
+    o.pill("Entry ${show_price(d.a.price, e.decimals)}   Reward/risk ${if d.reward() is .Some(r) { show_price(r, 2) } else { "–" }}", (x, at.1 + over), TEXT_INK)
     let size = size_text(d)
-    for i in 0..size.len() { o.word(size[i], x, at.1 + 2.0 + i.to_f64() * 16.0, 300.0, align: .Left) }
+    if !size.is_empty() { let _ = o.sheet(size, (x, at.1 + under), border: ui.Color { a: 0.45, ..SIDE_INK }, radius: 4.0) }
 }
 
 const TEXT_INK: ui.Color = ui.Color.srgb(244, 244, 245, 1.0)
@@ -262,7 +264,7 @@ pub fn Profile.rows(f: Profile, scale: Scale, w: f64, ink: ui.Color, mut out: Ve
         let (y0, y1) = (scale.y(f.low + f.row * (i.to_f64() + 1.0)), scale.y(f.low + f.row * i.to_f64()))
         if y1 < 0.0 || y0 > scale.h { continue }
         let gap = if y1 - y0 > 3.0 { 0.5 } else { 0.0 }
-        let strong: f32 = if i >= lo && i <= hi { 0.38 } else { 0.18 }
+        let strong: f32 = if i >= lo && i <= hi { 0.24 } else { 0.10 }
         let mid = w - f.up[i] / most * w * 0.3
         if f.up[i] > 0.0 { quad(mut out, mid, y0 + gap, w, y1 - gap, ui.Color { a: strong, ..UP }) }
         if f.down[i] > 0.0 { quad(mut out, mid - f.down[i] / most * w * 0.3, y0 + gap, mid, y1 - gap, ui.Color { a: strong, ..DOWN }) }

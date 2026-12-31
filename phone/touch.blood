@@ -10,6 +10,11 @@ const TWICE_APART: f32 = 30.0
 /// How much of its speed something thrown keeps in a millisecond, and when it stops, in points a millisecond.
 const COAST: f64 = 0.996
 const SLOWEST: f64 = 0.03
+/// How far the sheet has to be pulled down to close, or how fast it has to be thrown, in points a millisecond.
+const PULLED: f32 = 72.0
+const FLICK: f64 = 0.6
+/// Width of the sheet's button that closes it, with the room beside it.
+const CLOSE_W: f32 = 48.0
 
 fn nowhere() -> (f32, f32) { (0.0, 0.0) }
 fn still() -> (f64, f64) { (0.0, 0.0) }
@@ -29,6 +34,8 @@ enum Mode {
     /// Reads candles after a long press.
     Read { right: bool }
     Pinch { right: bool }
+    /// Pulls the sheet down by its head.
+    Pull
 }
 
 pub struct Touch {
@@ -45,6 +52,8 @@ pub struct Touch {
     /// How fast the finger goes, in points a millisecond, and what goes on moving after it.
     speed: (f64, f64) = still()
     coast: Option<Mode> = .None
+    /// How far the sheet is pulled down from its place.
+    pull: f32 = 0.0
     /// A mouse is over a chart, without being pressed.
     over: bool = false
 }
@@ -54,7 +63,7 @@ fn far(a: (f32, f32), b: (f32, f32)) -> f32 { ((a.0 - b.0) * (a.0 - b.0) + (a.1 
 /// Where the sheet is on the screen: its left, its top and how much bigger it shows.
 fn Phone.sheet_place(p: Phone) -> (f32, f32, f32) {
     let r = p.room
-    (((p.s.w - r.w * r.zoom) / 2.0).to_f32(), (p.s.h - r.h * r.zoom).to_f32(), r.zoom.to_f32())
+    (((p.s.w - r.w * r.zoom) / 2.0).to_f32(), (p.s.h - r.h * r.zoom).to_f32() + p.touch.pull, r.zoom.to_f32())
 }
 
 /// A place on the screen as the sheet counts it.
@@ -105,9 +114,16 @@ pub fn Phone.finger_down(mut p: Phone, a: (f32, f32), b: Option<(f32, f32)>, now
     p.touch.last_ms = now_ms
     p.touch.speed = (0.0, 0.0)
     if p.s.covered() {
-        let (_, top, _) = p.sheet_place()
-        if a.1 < top {
+        let (left, top, zoom) = p.sheet_place()
+        if a.1 < top || a.0 < left || a.0 >= left + p.room.w.to_f32() * zoom {
             p.touch.mode = .Beside
+            return
+        }
+        let (x, y) = p.in_sheet(a)
+        if y < charts.desk.SHEET_HEAD.to_f32() && x < p.room.w.to_f32() - CLOSE_W {
+            p.writing = .None
+            p.touch.mode = .Pull
+            p.stale = true
             return
         }
         p.touch.mode = .Press { sheet: true }
@@ -172,6 +188,10 @@ pub fn Phone.finger_move(mut p: Phone, a: (f32, f32), b: Option<(f32, f32)>, now
     p.touch.at = a
     match p.touch.mode {
         .Scroll { sheet } => p.scroll(sheet, p.touch.from, dy)
+        .Pull => {
+            p.touch.pull = std.num.max<f32>(a.1 - p.touch.from.1, 0.0)
+            p.stale = true
+        }
         .Grab { right } | .Aim { right } | .Read { right } => {
             let at = p.on_chart(right, a)
             p.chart_act(right, .Move { x: at.0, y: at.1, shift: false, ctrl: false })
@@ -193,6 +213,14 @@ pub fn Phone.finger_up(mut p: Phone, lost: bool, now_ms: i64) {
     match mode {
         .Press { sheet } => p.press(sheet, p.touch.from, false)
         .Scroll { .. } => if thrown { p.touch.coast = .Some(mode) }
+        .Pull => {
+            // Otherwise `go_on` brings it back.
+            if p.touch.pull >= PULLED || (thrown && p.touch.pull > 0.0 && p.touch.speed.1 >= FLICK) {
+                let _ = p.s.on(.Sheet(.Shut))
+                p.touch.pull = 0.0
+            }
+            p.stale = true
+        }
         .Beside => if !p.touch.moved {
             let _ = p.s.on(.Sheet(.Shut))
             p.stale = true
@@ -276,6 +304,12 @@ fn Phone.go_on(mut p: Phone, took_ms: i64) -> bool {
         let at = p.on_chart(right, p.touch.at)
         p.chart_act(right, .Move { x: at.0, y: at.1, shift: false, ctrl: false })
         p.asks_buzz()
+    }
+    if p.touch.pull > 0.0 && !(p.touch.mode is .Pull) {
+        p.touch.pull *= 0.98f64.pow(std.num.clamp<i64>(took_ms, 1, 50).to_f64()).to_f32()
+        if p.touch.pull < 1.0 { p.touch.pull = 0.0 }
+        p.stale = true
+        return true
     }
     let .Some(mode) = p.touch.coast else { return false }
     let took = std.num.clamp<i64>(took_ms, 1, 50).to_f64()

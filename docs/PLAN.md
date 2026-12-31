@@ -766,6 +766,28 @@ Version 1.5.0 fixes what the review found. The main ones:
 | Tests | 367 pass, 48 for the alarm server and 3 for the relay |
 | The alarm server in Docker, with a real BTCUSDT price | The test message and the alert arrived through ntfy.sh, and it stayed fired after a restart |
 
+## A new look for the interface (31 December 2026)
+
+Published as version 1.6.0.
+
+- **Right click** opens one menu for the place: an alert at the price, alerts for a drawing's edges, edit, delete and reset. It used to set an alert at once. The phone's long press opens the same menu.
+- **The side panel** can be put away. Under 720 points it opens over the charts, so the header keeps its room.
+- **Indicators** are listed with an eye, their settings and a ×. A hidden one keeps its place and settings.
+- **On the chart:** pills for a planned trade, a band for RSI and Stochastic, a tag for the price with the most volume, and 6 to 12 candles of room after the newest one.
+- **Paper orders** show their size, cost and fee before they are placed. `Account.estimate` works this out with the same steps as the order. A market order can still differ, because it walks the order book.
+- **The search** shows up to 30 finds, and begins with the pairs chosen last.
+- **The phone** has icons in the bottom bar, sheets that close with a pull, a keyboard that suits each box, and alerts that a screen reader says.
+- **Saved settings:** the new fields (`side_off`, `recent`, `hidden`) have defaults, so older files still read. There are no new files.
+- **Left out:** separators in big numbers, digits of equal width, filters in the search, and the big layout in a browser.
+
+| Check | Result |
+|---|---|
+| Tests | 393 pass, 26 of them new |
+| The phone page and the big layout in a headless browser | Looked at in screenshots, at 390 to 1200 points wide |
+| The real window, hidden, with live prices | The indicators, the paper panel and hiding the panel work. A copy of older settings opened as before. |
+
+**Not tested:** a real phone, its keyboards, a real screen reader, and the right-click menu and narrow windows in the real window.
+
 ## Setup
 
 See the [README](../README.md#build-it).
