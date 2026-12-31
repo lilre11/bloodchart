@@ -365,3 +365,18 @@ test "text breaks into the lines that it is given room for" {
     let bytes = std.bytes.of_str("aaaa bbbb cccc")[0..].to_vec()
     for x in [(100.0f32, 1.0f32), (50.0, 2.0), (23.0, 3.0)] { assert (l.wrap(font, bytes, 0, 14, x.0).h - LINE * 10.0 * x.1).abs() < 0.1 }
 }
+
+test "the alerts go to an alarm server through the page, also after it was away" {
+    let p = opened([("server", "{\"now\":{\"address\":\"https://a.example\",\"key\":\"0123456789abcdef\",\"name\":\"phone-1\"}}"), ("alerts", charts.alerts.write([charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 130.0, above: true, from_ms: NOW }]))])
+    let sent = asked(mut p, "send")
+    assert sent.len() == 1 && sent[0].name == "PUT" && sent[0].url == "https://a.example/alerts/phone-1" && sent[0].list == ["0123456789abcdef"] && sent[0].text.contains("\"price\":130")
+    p.answer(sent[0].id, 0, "", NOW)
+    assert p.s.server_note().1
+    // It wakes up by itself for the next try.
+    assert p.frame(390.0, 760.0, NOW + 1500).0 <= 500
+    let _ = p.frame(390.0, 760.0, NOW + 2000)
+    let again = asked(mut p, "send")
+    assert again.len() == 1
+    p.answer(again[0].id, 200, "{\"why\":\"\"}", NOW + 2100)
+    assert !p.s.server_note().1 && hit(mut p, "Watchlist", NOW + 2200) && shows(p, "Your alarm server watches")
+}

@@ -1,0 +1,292 @@
+/// Copies the alerts to the user's own alarm server, which watches them while the program is closed: see
+/// `server/` in the repository. This decides what to send and when. The programs around it carry one
+/// request at a time, from `State.next_post`, and bring the answer to `State.posted_back`.
+namespace charts.desk
+
+/// How often a list that arrived is sent again, to notice a server that went away.
+const SEND_AGAIN_MS: i64 = 60_000
+/// How long to wait after a failure. It doubles up to `SEND_AGAIN_MS`.
+const SEND_RETRY_MS: i64 = 2000
+/// Most alerts that went off and are told to the server, which may not have seen that yet.
+const FIRED_SENT: u64 = 40
+
+/// The user's alarm server, with the name this device has there. Without one, `address` is empty.
+@derive(Eq, Show, std.Json)
+pub struct Server { pub address: str = "", pub key: str = "", pub name: str = "" }
+
+/// A request to the alarm server. The key goes in the header `Authorization: Bearer KEY`.
+@derive(Eq, Show)
+pub struct Post { pub method: str, pub url: str, pub key: str, pub body: str = "" }
+
+/// What a request is about: the alerts, by what they wait for, a message to try, or goodbye. The answer to
+/// an old one doesn't matter any more.
+@derive(Eq, Show)
+enum Parcel { Alerts(str), Test, Bye, Old }
+
+/// What is saved about alarm servers: the one in use, and those that must still forget this device.
+@derive(Eq, Show, std.Json)
+pub struct Servers { pub now: Server = Server {}, pub leaving: Vec<Server> = [] }
+
+/// What passes between the program and the alarm server.
+pub struct Courier {
+    server: Server = Server {}
+    /// The link being written, why it can't be used, and whether the settings are open.
+    link: str = ""
+    link_why: str = ""
+    open: bool = false
+    /// What is on its way.
+    out: Option<Parcel> = .None
+    /// The alerts may have changed since they were sent.
+    changed: bool = true
+    /// The list that the server took last, and whether it is still connecting to Binance.
+    covered: Option<str> = .None
+    busy: bool = false
+    /// Why it doesn't watch all it should, or empty, and whether that is because it took no list.
+    why: str = ""
+    down: bool = false
+    /// When to send the alerts again, and how long to wait after the next failure.
+    again_ms: i64 = 0
+    wait_ms: i64 = SEND_RETRY_MS
+    /// A message to try was asked for, and what became of the last one.
+    trying: bool = false
+    tried: str = ""
+    /// Servers that must forget this device. A failure is tried again as with the alerts.
+    leaving: Vec<Server> = []
+    bye_ms: i64 = 0
+    bye_wait_ms: i64 = SEND_RETRY_MS
+}
+
+/// Where a closing alert's drawing is: its price at two times, and whether it is straight on a log scale.
+@derive(std.Json)
+struct SentLine { a_ms: i64, a: f64, b_ms: i64, b: f64, log: bool }
+@derive(std.Json)
+struct SentAlert { id: u64, made_ms: i64, symbol: str, price: f64, above: bool, from_ms: i64, fired_ms: i64, tf: str, about: str, held_ms: i64, held: f64, line: Option<SentLine> }
+@derive(std.Json)
+struct SentList { alerts: Vec<SentAlert> }
+@derive(std.Json)
+struct Reply { why: str = "", error: str = "", busy: bool = false }
+
+/// The address and the key in a link like `http://192.168.1.5:8787/#KEY`, or `.None`.
+pub fn parse_link(text: str) -> Option<(str, str)> {
+    let parts = text.trim().split("#")
+    if parts.len() != 2 { return .None }
+    let address = parts[0].clone()
+    while address.ends_with("/") { address = "${address[0..address.len() - 1]}" }
+    let rest = if address.starts_with("https://") { 8u64 } else if address.starts_with("http://") { 7u64 } else { return .None }
+    if address.len() == rest { return .None }
+    for b in std.bytes.of_str(address) { if b <= ' ' || b > '~' || b == '"' || b == '?' || b == '@' || b == '\\' { return .None } }
+    if parts[1].len() < 16 || parts[1].len() > 200 { return .None }
+    for b in std.bytes.of_str(parts[1]) { if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return .None } }
+    .Some((address, parts[1].clone()))
+}
+
+/// Where a closing alert's drawing is, or `None` while that is deleted.
+fn State.sent_line(s: State, a: charts.alerts.Alert) -> Option<SentLine> {
+    let d = s.drawings[s.drawing(a.drawing)?]
+    if d.symbol != a.symbol { return .None }
+    if d.shape.slopes() {
+        if d.a.ms == d.b.ms { return .None }
+        return .Some(SentLine { a_ms: d.a.ms, a: d.a.price, b_ms: d.b.ms, b: d.b.price, log: s.log })
+    }
+    let at = d.edge(a.above, 0, false)?
+    .Some(SentLine { a_ms: 0, a: at, b_ms: 1, b: at, log: false })
+}
+
+/// The alerts for the server, and what they wait for, which stays the same while only time goes by.
+/// Stocks aren't on Binance, so they aren't sent.
+fn State.sent_alerts(s: State) -> (str, str) {
+    let key = ""
+    let all: Vec<SentAlert> = []
+    let fired: u64 = 0
+    let i = s.alerts.len()
+    while i > 0 {
+        i -= 1
+        let a = s.alerts[i]
+        if charts.market.is_stock(a.symbol) { continue }
+        let line: Option<SentLine> = if a.tf.is_empty() { .None } else { s.sent_line(a) }
+        if !a.tf.is_empty() && line is .None { continue }
+        if a.fired_ms != 0 {
+            fired += 1
+            if fired > FIRED_SENT { continue }
+        } else {
+            key = "$key${a.id} ${a.made_ms} ${a.symbol} ${a.price} ${a.above} ${a.tf}"
+            if line is .Some(l) { key = "$key ${l.a_ms} ${l.a} ${l.b_ms} ${l.b} ${l.log}" }
+            key = "$key;"
+        }
+        all.push(SentAlert { id: a.id, made_ms: a.made_ms, symbol: a.symbol.clone(), price: a.price, above: a.above, from_ms: a.from_ms, fired_ms: a.fired_ms, tf: a.tf.clone(), about: a.about.clone(), held_ms: a.held_ms, held: a.held, line })
+    }
+    (key, std.json.encode(SentList { alerts: all }))
+}
+
+/// Whether the alerts that were saved are all here. If not, sending the rest would drop the others.
+fn State.sendable(s: State) -> bool { !s.unread.contains("alerts") && !s.unread.contains("drawings") }
+
+fn State.goodbye(mut s: State) -> Post {
+    let old = s.courier.leaving[0].clone()
+    s.courier.out = .Some(.Bye)
+    Post { method: "DELETE", url: "${old.address}/alerts/${old.name}", key: old.key.clone() }
+}
+
+/// The next request to make, if there is one now. Call it before `resave` is cleared.
+pub fn State.next_post(mut s: State) -> Option<Post> {
+    if s.resave { s.courier.changed = true }
+    if s.courier.out is .Some(_) { return .None }
+    if !s.courier.leaving.is_empty() && s.now_ms >= s.courier.bye_ms { return .Some(s.goodbye()) }
+    let to = s.courier.server.clone()
+    if to.address.is_empty() { return .None }
+    if s.courier.trying {
+        s.courier.trying = false
+        s.courier.out = .Some(.Test)
+        return .Some(Post { method: "POST", url: "${to.address}/test", key: to.key.clone() })
+    }
+    let due = s.now_ms >= s.courier.again_ms
+    if (!s.courier.changed && !due) || !s.sendable() { return .None }
+    let (key, body) = s.sent_alerts()
+    s.courier.changed = false
+    // Only how far the alerts were checked is new, or the server is known not to take them. That can wait.
+    if !due && (s.courier.covered == .Some(key.clone()) || s.courier.down) { return .None }
+    s.courier.out = .Some(.Alerts(key))
+    .Some(Post { method: "PUT", url: "${to.address}/alerts/${to.name}", key: to.key.clone(), body })
+}
+
+/// What the server should still hear before the program ends, one request after another without waiting
+/// for answers. Nothing when it doesn't answer anyway: it hears of the alerts at the next start.
+pub fn State.parting(mut s: State) -> Option<Post> {
+    if !s.courier.leaving.is_empty() && s.courier.bye_ms == 0 {
+        // Without an answer the next start says goodbye again.
+        s.courier.bye_ms = std.i64.MAX
+        return .Some(s.goodbye())
+    }
+    let key = s.sent_alerts().0
+    // A list on its way is newer than the one that was taken.
+    let known = if s.courier.out is .Some(.Alerts(k)) { Option<str>.Some(k.clone()) } else { s.courier.covered.clone() }
+    if s.courier.server.address.is_empty() || !s.sendable() || s.courier.down || known == .Some(key.clone()) { return .None }
+    s.courier.out = .None
+    s.courier.again_ms = 0
+    s.courier.trying = false
+    s.courier.bye_ms = std.i64.MAX
+    s.next_post()
+}
+
+/// Takes in the answer to the request before. `status` is the web's, or 0 when there was none.
+pub fn State.posted_back(mut s: State, status: u32, text: str) {
+    let what: Option<Parcel> = std.mem.replace(mut s.courier.out, .None)
+    let .Some(parcel) = what else { return }
+    let reply: Option<Reply> = try { .Some(std.json.decode<Reply>(text)?) } catch { _ => .None }
+    let said = if reply is .Some(r) { if status == 200 { r.why.clone() } else { r.error.clone() } } else { "" }
+    let took = status == 200 && reply is .Some(_)
+    let busy = if reply is .Some(r) { r.busy } else { false }
+    let why = if status == 0 { "it can't be reached" }
+    else if status == 401 { "the key in the link is wrong" }
+    else if status == 200 && reply is .None { "that address isn't an alarm server" }
+    else if status != 200 && said.is_empty() { "it answered with error $status" }
+    else { said }
+    match parcel {
+        .Old => {}
+        .Bye => {
+            // Any answer means that there is nothing more to do there.
+            if status != 0 {
+                s.courier.leaving = s.courier.leaving[1..s.courier.leaving.len()].to_vec()
+                s.courier.bye_ms = 0
+                s.courier.bye_wait_ms = SEND_RETRY_MS
+                s.resave = true
+            } else {
+                s.courier.bye_ms = s.now_ms + s.courier.bye_wait_ms
+                s.courier.bye_wait_ms = std.num.min<i64>(s.courier.bye_wait_ms * 2, SEND_AGAIN_MS)
+            }
+        }
+        .Test => s.courier.tried = if why.is_empty() { "Sent. Look at your phone." } else { "Not sent: $why" }
+        .Alerts(key) => {
+            s.courier.why = why.clone()
+            s.courier.down = !took
+            s.courier.busy = busy
+            s.courier.covered = if took { .Some(key) } else { .None }
+            if why.is_empty() {
+                s.courier.wait_ms = SEND_RETRY_MS
+                s.courier.again_ms = s.now_ms + if busy { SEND_RETRY_MS } else { SEND_AGAIN_MS }
+            } else {
+                s.courier.again_ms = s.now_ms + s.courier.wait_ms
+                s.courier.wait_ms = std.num.min<i64>(s.courier.wait_ms * 2, SEND_AGAIN_MS)
+            }
+        }
+    }
+}
+
+/// When there may be something to send although nothing changed, or 0.
+pub fn State.post_due(s: State) -> i64 {
+    if s.courier.out is .Some(_) { return 0 }
+    let bye: i64 = if s.courier.leaving.is_empty() { 0 } else { s.courier.bye_ms }
+    let again: i64 = if s.courier.server.address.is_empty() || !s.sendable() { 0 } else { s.courier.again_ms }
+    if bye == 0 { again } else if again == 0 { bye } else { std.num.min<i64>(bye, again) }
+}
+
+/// What is on its way, but so that its answer doesn't matter any more.
+fn Courier.ignored(c: Courier) -> Option<Parcel> { if c.out is .Some(_) { .Some(.Old) } else { .None } }
+
+/// Connects to the server in the link that was written, or says why not.
+fn State.join(mut s: State) {
+    let .Some((address, key)) = parse_link(s.courier.link) else {
+        s.courier.link_why = "Paste the whole link, like http://192.168.1.5:8787/#key"
+        return
+    }
+    // A page that came over https may not ask anything over http.
+    if s.small && !address.starts_with("https://") {
+        s.courier.link_why = "On a phone the link has to start with https://"
+        return
+    }
+    let (open, out) = (s.courier.open, s.courier.ignored())
+    s.courier = Courier { server: Server { address, key, name: "${if s.small { "phone" } else { "pc" }}-${s.now_ms}" }, open, out, leaving: s.courier.leaving.clone() }
+    s.resave = true
+}
+
+/// Leaves the server, which must then forget the alerts.
+fn State.part(mut s: State) {
+    if s.courier.server.address.is_empty() { return }
+    let leaving = s.courier.leaving.clone()
+    leaving.push(s.courier.server.clone())
+    s.courier = Courier { leaving, open: true, out: s.courier.ignored() }
+    s.resave = true
+}
+
+/// What to say under the alerts about the server, and whether it is trouble. Empty without one.
+pub fn State.server_note(s: State) -> (str, bool) {
+    if s.courier.server.address.is_empty() { return ("", false) }
+    if !s.sendable() { return ("Your alarm server gets no changes, because the saved alerts can't be read.", true) }
+    if !s.courier.why.is_empty() { return ("Your alarm server isn't watching: ${s.courier.why}.", true) }
+    let (key, _) = s.sent_alerts()
+    if s.courier.busy || s.courier.covered != .Some(key.clone()) { return ("Sending to your alarm server", false) }
+    let stocks = false
+    for a in s.alerts { if a.fired_ms == 0 && charts.market.is_stock(a.symbol) { stocks = true } }
+    if stocks { return (if key.is_empty() { "Your alarm server can't watch stocks." } else { "Your alarm server watches these too, but not the stocks." }, false) }
+    (if key.is_empty() { "Your alarm server is connected." } else { "Your alarm server watches these too." }, false)
+}
+
+/// The alarm server's part of the panel, under the alerts.
+fn draw_server(s: State, mut v: ui.View<Msg>) {
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let input = typed(mut v, 13.0)
+    let c = s.courier
+    let note = s.server_note()
+    if !note.0.is_empty() { aside("server note", note.0, if note.1 { bad } else { dim }, mut v) }
+    v.spacer("before server", .Fill, .Fixed { pt: 6.0 })
+    full_button("server", if c.open { "Hide alarm server" } else { "Alarm server" }, .Secondary, .ServerOpen, mut v)
+    if !c.open { return }
+    if !c.leaving.is_empty() && c.bye_ms != 0 {
+        aside("leaving", "${c.leaving[0].address} can't be reached to disconnect, so it may still send messages.", bad, mut v)
+        full_button("forget", "Stop trying", .Secondary, .ServerForget, mut v)
+    }
+    if c.server.address.is_empty() {
+        aside("server about", "Sends alerts to your phone while this is closed. You run it yourself: see the folder server at github.com/lilre11/bloodchart.", dim, mut v)
+        v.field("link", "Its link", c.link, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: input }) { move t => .ServerLink(t) }
+        v.on_key(.Enter, ui.Mods {}, .ServerJoin)
+        stay(mut v)
+        if !c.link_why.is_empty() { aside("server why", c.link_why, bad, mut v) }
+        full_button("join", "Connect", .Primary, .ServerJoin, mut v)
+        return
+    }
+    aside("server at", c.server.address, dim, mut v)
+    if !c.tried.is_empty() { aside("server said", c.tried, if c.tried.starts_with("Not") { bad } else { dim }, mut v) }
+    full_button("test", "Send a test message", .Secondary, .ServerTest, mut v)
+    full_button("part", "Disconnect", .Secondary, .ServerPart, mut v)
+}

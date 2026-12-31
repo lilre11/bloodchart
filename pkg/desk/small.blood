@@ -152,7 +152,7 @@ fn draw_more(s: State, mut v: ui.View<Msg>) {
         for i in 0..s.chart.scripts.len() { draw_item("forget $i", "Remove Lua: ${s.chart.scripts[i].name}", false, look, .ForgetLua(s.chart.scripts[i].file.clone()), mut v) }
     }
     v.text_box("how", "Hold a finger on the chart to read a candle, or to set an alert there. Two fingers zoom and move. Drag the prices to stretch them, and double-tap to go back to the newest candle.", .Fill, .Hug, dim)
-    v.text_box("where", "Prices come from Binance and Yahoo. Alerts only go off while this page is open, and catch up when you come back. Everything you save stays on this phone. Not financial advice.", .Fill, .Hug, dim)
+    v.text_box("where", "Prices come from Binance and Yahoo. Alerts only go off while this page is open, and catch up when you come back. Your own alarm server, under the alerts, can watch them meanwhile. Everything you save stays on this phone. Not financial advice.", .Fill, .Hug, dim)
 }
 
 /// The pair, the timeframe or the replay, and how the prices are doing.

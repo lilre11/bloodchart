@@ -1,0 +1,32 @@
+/// Carries requests to the user's alarm server, one after another: see `pkg/desk/server.blood`.
+namespace charts
+
+pub struct Returned { pub status: u32, pub text: str }
+
+/// Makes one request. A server that can't be reached gives status 0.
+fn deliver(p: charts.desk.Post) -> Returned needs { http.Client } {
+    try {
+        // Closing the program waits for this. Only a test message takes the server some seconds.
+        let most: u64 = if p.method == "POST" { 12_000 } else { 5000 }
+        let wait = http.ClientTimeout { connect_ms: 3000, headers_ms: most, total_ms: most, idle_ms: most }
+        let ask = if p.method == "PUT" { http.ClientRequest.put(p.url).with_json_body(p.body) } else if p.method == "DELETE" { http.ClientRequest.delete(p.url) } else { http.ClientRequest.post(p.url) }
+        let page = http.Client.execute(ask.with_bearer(p.key)?.with_max_response_bytes(65_536).with_timeout(wait))?
+        let status = page.status.to_u32()
+        Returned { status, text: try { page.text()? } catch { _ => "" } }
+    } catch { _ => Returned { status: 0, text: "" } }
+}
+
+fn deliver_all(posts: std.sync.Channel<charts.desk.Post>, out: std.sync.Sink<Returned>) needs { http.Client } {
+    loop {
+        let next: Option<charts.desk.Post> = try { .Some(posts.recv()?) } catch { _ => .None }
+        let .Some(p) = move next else { return }
+        let _ = out.try_send(deliver(p))
+    }
+}
+
+/// Carries every request until `posts` closes. With a client of its own, because the usual one refuses
+/// plain http and addresses at home, which is where most alarm servers are.
+pub fn carry(posts: std.sync.Channel<charts.desk.Post>, out: std.sync.Sink<Returned>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } {
+    provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } { deliver_all(posts, out) }
+}

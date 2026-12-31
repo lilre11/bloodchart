@@ -732,6 +732,26 @@ Online since 31 December 2026 at <https://bloodcharts.github.io/>. There, live p
 
 Not tested: a real phone, Safari, and hours of use.
 
+## Your own alarm server (31 December 2026)
+
+Alerts only went off while the app was open. Now users can run a small server that watches them meanwhile and sends phone messages through ntfy. Everyone runs their own, so the project has no server, no accounts and no costs.
+
+- **The server** (`server/`) is JavaScript for Node without packages, because it has to run on anything that stays on. `rules.mjs` has the same rules as `pkg/alerts`.
+- **What to send and when** is in `pkg/desk/server.blood`, for both versions. The Windows app (`app/server.blood`) and the page only carry one request at a time.
+- **The whole list** goes to the server on every change and once a minute, so nothing has to be kept in step. Whoever checked an alert further wins. `made_ms` tells alerts with the same id apart, because ids are used again.
+- **Closing alerts** go with their line as two points, and the server works out its price at each candle.
+- **Closing the app** waits for the last request, but not for a server that doesn't answer. Cancelling one task cancels its whole scope in Blood, so the request has to be over before the feeds are stopped.
+- **The page's rule on connections** (`connect-src`) now allows every `https` address, because the user's server can be anywhere. Scripts still only come from the page itself.
+- **Left out:** stocks, which would mean asking Yahoo from the server, and showing on the phone what went off on the PC.
+
+| Check | Result |
+|---|---|
+| 16 closing alerts on sloping lines (15m, 1h and 4h, plain and log scale) that waited about 10 hours, against a separate calculation from Binance's candles | 14 went off at the same candle and price, 2 rightly kept waiting |
+| The real window, hidden: two alerts typed and the app closed at once | Both reached the server. One went off 17 seconds later, with a message. |
+| The page in Chrome at phone size: connected, a test message, disconnected, an `http` link | All worked, and the link was refused with a reason |
+
+**Not tested:** the Docker image, messages through the real ntfy.sh, a real phone, and more than some minutes without a break.
+
 ## Setup
 
 See the [README](../README.md#build-it).

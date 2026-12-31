@@ -334,6 +334,7 @@ function obey() {
   while ((n = fetchOut(room, 1, (p, most) => wasm.asks(at, p, most)))) {
     for (const x of JSON.parse(text8.decode(new Uint8Array(wasm.memory.buffer, room.at, n)))) {
       if (x.what === 'get') get(x);
+      else if (x.what === 'send') send(x);
       else if (x.what === 'streams') lines[x.id].tune(x.url, x.list);
       else if (x.what === 'save') store.set(x.name, x.text);
       else if (x.what === 'title') document.title = x.text;
@@ -355,6 +356,16 @@ async function ask(url) {
   const there = url.startsWith('https://query1.finance.yahoo.com') ? url.replace('https://query1.finance.yahoo.com', RELAY) : url;
   const r = await fetch(there, { signal: AbortSignal.timeout(20e3), cache: 'no-store', referrerPolicy: there.startsWith(RELAY) ? 'origin' : 'no-referrer' });
   return [r.status === 1 ? 500 : r.status, r.ok ? await r.text() : ''];
+}
+
+/** Asks the user's own alarm server something. `name` is the method, `text` the body and `list` has the key. */
+async function send({ id, url, name, text, list }) {
+  let got = [0, ''];
+  try {
+    const r = await fetch(url, { method: name, body: text || undefined, headers: { Authorization: `Bearer ${list[0]}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20e3), cache: 'no-store', referrerPolicy: 'no-referrer', credentials: 'omit', redirect: 'error' });
+    got = [r.status, await r.text()];
+  } catch { /* It can't be reached. */ }
+  answer(id, got[0], got[1]);
 }
 
 async function get({ id, url, keep }) {

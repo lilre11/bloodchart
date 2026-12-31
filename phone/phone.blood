@@ -228,6 +228,7 @@ pub fn Phone.frame(mut p: Phone, w: f64, h: f64, now_ms: i64) -> (i64, bool) {
     for x in p.s.others_wanted() { p.other(x.0, x.1, x.2, x.3) }
     for x in p.s.older_wanted() { p.older(x.0, x.1, x.2, x.3) }
     p.tune()
+    if p.s.next_post() is .Some(q) { p.net.post(q) }
     p.tell()
     let drew = p.stale
     if drew { p.draw() }
@@ -240,7 +241,7 @@ fn Phone.next_ms(p: Phone, moves: bool) -> i64 {
     let next: i64 = if p.s.replay.on && p.s.replay.playing { 30 } else { 1000 - p.s.now_ms % 1000 }
     // The search waits a moment for more letters.
     if p.s.find is .Some(_) && p.s.now_ms - p.s.typed_ms < 1000 { next = std.num.min<i64>(next, 100) }
-    for at in [p.net.due(), p.touch.due()] { if at != 0 { next = std.num.min<i64>(next, std.num.max<i64>(at - p.s.now_ms, 1)) } }
+    for at in [p.net.due(), p.touch.due(), p.s.post_due()] { if at != 0 { next = std.num.min<i64>(next, std.num.max<i64>(at - p.s.now_ms, 1)) } }
     next
 }
 

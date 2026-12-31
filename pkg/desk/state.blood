@@ -198,6 +198,16 @@ pub enum Msg {
     ForgetLua(str)
     /// Writes the picked text drawing again.
     Rewrite
+    /// Opens the settings of the alarm server, or shuts them.
+    ServerOpen
+    ServerLink(str)
+    /// Connects to the server in the link, or leaves it.
+    ServerJoin
+    ServerPart
+    /// Gives up telling a server that it was left.
+    ServerForget
+    /// Has the server send a message to try.
+    ServerTest
 }
 
 @derive(Copy, Eq, Show)
@@ -325,6 +335,8 @@ pub struct State {
     pub alerts: Vec<charts.alerts.Alert> = []
     pub alert_text: str = ""
     pub alert_why: str = ""
+    /// The copy of the alerts on the user's alarm server.
+    pub courier: Courier = Courier {}
     /// Why the watchlist and alerts aren't being updated, or empty.
     pub watch_down: str = ""
     /// The same for futures contracts, which have their own connection.
@@ -703,6 +715,7 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
         ("compare", std.json.encode(s.chart.other_names()))
         ("tools", std.json.encode(s.habits))
         ("shelf", std.json.encode(s.shelf))
+        ("server", std.json.encode(Servers { now: s.courier.server.clone(), leaving: s.courier.leaving.clone() }))
     ]
     for x in more { all.push(x.clone()) }
     let out: Vec<(str, str)> = []
@@ -711,7 +724,7 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
 }
 
 /// The names of everything that `saves` keeps.
-pub const SAVED: [str; 15] = ["symbol", "timeframe", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "shelf", "beside"]
+pub const SAVED: [str; 16] = ["symbol", "timeframe", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "shelf", "beside", "server"]
 
 /// Reads saved text, or gives `None` when it is damaged.
 fn read<T: std.Json>(text: str) -> Option<T> {
@@ -742,6 +755,10 @@ pub fn State.restore(mut s: State, saved: [(str, str)], lua: Scan) {
     if read<Vec<charts.indicators.Spec>>(kept(saved, "indicators", "[]")) is .Some(list) { s.chart.use_indicators(list) } else { s.cannot_read("indicators") }
     if read<Vec<charts.chart.Drawing>>(kept(saved, "drawings", "[]")) is .Some(list) { s.drawings = list } else { s.cannot_read("drawings") }
     s.prune_alerts()
+    if read<Servers>(kept(saved, "server", "{}")) is .Some(x) {
+        s.courier.server = x.now
+        s.courier.leaving = x.leaving
+    } else { s.cannot_read("server") }
     if read<Vec<Layout>>(kept(saved, "layouts", "[]")) is .Some(list) { s.layouts = list } else { s.cannot_read("layouts") }
     let paper = kept(saved, "paper", "")
     if !paper.is_empty() { if read<charts.paper.Account>(paper) is .Some(a) { s.paper = a } else { s.cannot_read("paper") } }
@@ -1387,6 +1404,23 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.relist = true
             s.resave = true
         }
+        .ServerOpen => s.courier.open = !s.courier.open
+        .ServerLink(text) => {
+            s.courier.link = text
+            s.courier.link_why = ""
+        }
+        .ServerJoin => s.join()
+        .ServerPart => s.part()
+        .ServerForget => {
+            s.courier.leaving = []
+            s.courier.bye_ms = 0
+            s.courier.out = s.courier.ignored()
+            s.resave = true
+        }
+        .ServerTest => {
+            s.courier.trying = true
+            s.courier.tried = "Sending"
+        }
         .AlertPrice(price) => {
             s.fly = .Shut
             s.add_alert(price)
@@ -1531,6 +1565,7 @@ fn State.add_alert(mut s: State, price: f64) {
 }
 
 fn State.push_alert(mut s: State, move a: charts.alerts.Alert) {
+    a.made_ms = s.now_ms
     s.alerts.push(move a)
     s.alert_why = ""
     s.relist = true

@@ -49,6 +49,8 @@ enum Job {
     Minutes { contracts: bool, symbol: str }
     StockQuotes
     StockMinutes { symbol: str, whole: bool }
+    /// What the user's alarm server says.
+    Server
 }
 
 struct Waiting { id: u64, job: Job }
@@ -110,6 +112,13 @@ fn Net.get(mut n: Net, move job: Job, url: str, keep: u64) {
     n.ids += 1
     n.waiting.push(Waiting { id: n.ids, job })
     n.asks.push(Ask { what: "get", id: n.ids, url: url.clone(), keep })
+}
+
+/// Has the page make a request to the user's alarm server.
+fn Net.post(mut n: Net, q: charts.desk.Post) {
+    n.ids += 1
+    n.waiting.push(Waiting { id: n.ids, job: .Server })
+    n.asks.push(Ask { what: "send", id: n.ids, url: q.url.clone(), name: q.method.clone(), text: q.body.clone(), list: [q.key.clone()] })
 }
 
 /// Why there is no usable answer, in words for the screen.
@@ -551,6 +560,7 @@ pub fn Phone.answer(mut p: Phone, id: u64, status: u32, text: str, now_ms: i64) 
             let page: Option<Vec<charts.core.Bar>> = if fine { bars_in(text, false) } else { .None }
             if page is .Some(bars) { p.minutes_came(contracts, symbol, bars) } else { p.side_failed(contracts, status) }
         }
+        .Server => p.s.posted_back(status, text)
         .StockQuotes => {
             let list: Option<Vec<charts.market.Quote>> = if fine { try { .Some(charts.market.parse_stock_quotes(text)?) } catch { _ => .None } } else { .None }
             if list is .Some(quotes) {

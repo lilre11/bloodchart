@@ -167,6 +167,9 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
     let contract_lists: std.sync.Channel<charts.market.Watch> = std.sync.Channel.unbounded()
     let stock_lists: std.sync.Channel<charts.market.Watch> = std.sync.Channel.unbounded()
     let prices: std.sync.Channel<charts.market.WatchNews> = std.sync.Channel.unbounded()
+    let posts: std.sync.Channel<charts.desk.Post> = std.sync.Channel.unbounded()
+    let returns: std.sync.Channel<Returned> = std.sync.Channel.unbounded()
+    let returned = returns.sink()
     let quotes = prices.sink()
     let news = events.sink()
     let replies = answers.sink()
@@ -178,6 +181,7 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
         let watch = fork { charts.feed.watch(false, lists, quotes) }
         let contracts = fork { charts.feed.watch(true, contract_lists, quotes) }
         let stocks = fork { charts.feed.watch_stocks(stock_lists, quotes) }
+        let carrier = fork { carry(posts, returned) }
         let r = ui.app.Runner.open<ui.app.Main, charts.desk.Msg>()
         r.set_idle_wait_ms(16)
         let listed = false
@@ -218,6 +222,11 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
                 changed = true
             }
             if s.next_warm() is .Some(next) { let _ = asks.try_send(.Warm { symbol: next.0.clone(), tf: next.1, now_ms: s.now_ms }) }
+            while returns.try_recv() is .Ok(x) {
+                s.posted_back(x.status, x.text)
+                changed = true
+            }
+            if s.next_post() is .Some(p) { let _ = posts.try_send(p) }
             if s.resave {
                 s.resave = false
                 for x in s.saves() { let _ = asks.try_send(.Set { name: x.0.clone(), value: x.1.clone() }) }
@@ -245,10 +254,15 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
             if changed { r.invalidate_all() }
         }
         r.close()
+        while s.parting() is .Some(p) { let _ = posts.try_send(p) }
+        std.sync.Channel.close(posts)
         // Let the worker finish its saves, then stop the downloads, which nobody needs any more, and
         // the feeds, which never end by themselves.
         std.sync.Channel.close(asks)
         std.tasks.Task.join_ok(move worker)
+        // It ends after the last request, which may take some seconds. Before the others are cancelled, because
+        // that would break the request off.
+        std.tasks.Task.join_ok(move carrier)
         std.sync.Channel.close(gets)
         std.tasks.Task.cancel(move downloads)
         std.tasks.Task.cancel(move feed)
@@ -257,6 +271,9 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
         std.tasks.Task.cancel(move contracts)
         std.tasks.Task.cancel(move stocks)
     }
+    std.sync.Sink.release(move returned)
+    std.sync.Channel.release(move returns)
+    std.sync.Channel.release(move posts)
     std.sync.Sink.release(move quotes)
     std.sync.Channel.release(move prices)
     std.sync.Channel.release(move lists)

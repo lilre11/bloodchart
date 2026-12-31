@@ -1,0 +1,221 @@
+namespace charts.desk
+
+const KEY: str = "0123456789abcdef"
+const OK: str = "{\"why\":\"\"}"
+
+fn joined() -> State {
+    let s = shown(0, 300)
+    s.now_ms = 1_000_000
+    s.courier.link = "http://192.168.1.5:8787/#$KEY"
+    let _ = s.on(.ServerJoin)
+    s
+}
+
+test "a link has an address and a key, and nothing odd" {
+    assert parse_link(" http://192.168.1.5:8787/#$KEY ") == .Some(("http://192.168.1.5:8787", KEY.clone()))
+    assert parse_link("https://alarms.example.ts.net/charts/#$KEY") == .Some(("https://alarms.example.ts.net/charts", KEY.clone()))
+    for bad in ["", "http://a", "http://#$KEY", "ftp://a#$KEY", "http://a#short", "http://a b#$KEY", "http://a#$KEY#x", "http://a?x=1#$KEY", "http://me@a#$KEY", "http://a#0123456789abcde\""] { assert parse_link(bad) is .None }
+}
+
+test "without a server nothing is sent, and a wrong link is said" {
+    let s = shown(0, 300)
+    s.add_alert(500.0)
+    assert s.next_post() is .None && s.server_note().0.is_empty() && s.post_due() == 0
+    s.courier.link = "192.168.1.5"
+    let _ = s.on(.ServerJoin)
+    assert s.courier.server.address.is_empty() && !s.courier.link_why.is_empty()
+    // A page can't ask over http.
+    s.small = true
+    s.courier.link = "http://192.168.1.5:8787/#$KEY"
+    let _ = s.on(.ServerJoin)
+    assert s.courier.server.address.is_empty() && s.courier.link_why.contains("https://")
+}
+
+test "the alerts are sent when they change, and once a minute" {
+    let s = joined()
+    s.add_alert(500.0)
+    let p = s.next_post() ?? Post { method: "", url: "", key: "" }
+    assert p.method == "PUT" && p.url == "http://192.168.1.5:8787/alerts/pc-1000000" && p.key == KEY
+    assert p.body.contains("\"symbol\":\"BTCUSDT\",\"price\":500") && p.body.contains("\"made_ms\":1000000")
+    // One at a time.
+    assert s.next_post() is .None && s.server_note().0.starts_with("Sending")
+    s.posted_back(200, OK)
+    s.resave = false
+    assert s.server_note().0 == "Your alarm server watches these too." && s.next_post() is .None && s.post_due() == 1_060_000
+    // That time went by isn't news.
+    s.alerts[0].from_ms = 5
+    s.resave = true
+    assert s.next_post() is .None
+    s.resave = false
+    s.add_alert(600.0)
+    assert s.next_post() is .Some(_)
+    s.posted_back(200, OK)
+    s.resave = false
+    s.now_ms = 1_060_000
+    assert s.next_post() is .Some(_)
+}
+
+test "a server that is still connecting is asked again soon" {
+    let s = joined()
+    s.add_alert(500.0)
+    let _ = s.next_post()
+    s.resave = false
+    s.posted_back(200, "{\"why\":\"\",\"busy\":true}")
+    assert s.server_note() == ("Sending to your alarm server", false) && s.post_due() == 1_002_000 && s.next_post() is .None
+    s.now_ms = 1_002_000
+    assert s.next_post() is .Some(_)
+}
+
+test "an alert that went off here first is told too" {
+    let s = joined()
+    s.add_alert(500.0)
+    let _ = s.next_post()
+    s.posted_back(200, OK)
+    s.resave = false
+    s.alerts[0].fired_ms = 77
+    s.resave = true
+    assert (s.next_post() ?? Post { method: "", url: "", key: "" }).body.contains("\"fired_ms\":77")
+}
+
+test "a server that doesn't answer is said, and asked less and less often" {
+    let s = joined()
+    s.add_alert(500.0)
+    let waits: Vec<i64> = []
+    for _ in 0..7u64 {
+        assert s.next_post() is .Some(_)
+        s.posted_back(0, "")
+        s.resave = false
+        assert s.server_note() == ("Your alarm server isn't watching: it can't be reached.", true)
+        // A change doesn't hurry it.
+        s.courier.changed = true
+        assert s.next_post() is .None
+        waits.push(s.post_due() - s.now_ms)
+        s.now_ms = s.post_due()
+    }
+    assert waits == [2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000]
+    let _ = s.next_post()
+    s.posted_back(200, OK)
+    assert !s.server_note().1
+    for x in [(401u32, "{\"error\":\"no\"}", "key"), (200, "<html>", "isn't an alarm server"), (502, "", "502"), (409, "{\"error\":\"it already has 10 devices\"}", "10 devices"), (200, "{\"why\":\"it can't reach Binance (x)\"}", "Binance")] {
+        s.now_ms += 60_000
+        assert s.next_post() is .Some(_)
+        s.posted_back(x.0, x.1)
+        assert s.server_note().1 && s.server_note().0.contains(x.2)
+    }
+}
+
+test "a closing alert goes with its line, but not once that is deleted" {
+    let s = joined()
+    s.log = true
+    s.drawings = [
+        charts.chart.Drawing { id: 7, symbol: "BTCUSDT", shape: .Line, a: charts.chart.Point { ms: 1000, price: 90.0 }, b: charts.chart.Point { ms: 5000, price: 95.0 } }
+        charts.chart.Drawing { id: 8, symbol: "BTCUSDT", shape: .Zone, a: charts.chart.Point { ms: 1000, price: 90.0 }, b: charts.chart.Point { ms: 5000, price: 95.0 } }
+    ]
+    for d in [7u64, 8u64] { let _ = s.on(.AlertClose { drawing: d, above: false }) }
+    let (key, text) = s.sent_alerts()
+    assert text.contains("{\"a_ms\":1000,\"a\":90.0,\"b_ms\":5000,\"b\":95.0,\"log\":true}")
+    assert text.contains("{\"a_ms\":0,\"a\":90.0,\"b_ms\":1,\"b\":90.0,\"log\":false}")
+    // The server works out the same price from these as the chart does.
+    s.drawings[0].b.price = 96.0
+    assert s.sent_alerts().0 != key
+    s.drawings = []
+    assert s.sent_alerts().0.is_empty()
+}
+
+test "stocks stay here, and that is said" {
+    let s = joined()
+    s.alerts = [charts.alerts.Alert { id: 1, symbol: "THYAO.IS", price: 500.0, above: true }]
+    assert s.sent_alerts().1 == "{\"alerts\":[]}"
+    let _ = s.next_post()
+    s.posted_back(200, OK)
+    assert s.server_note().0 == "Your alarm server can't watch stocks."
+}
+
+test "alerts that couldn't be read don't clear the server's" {
+    let s = blank()
+    s.restore([("alerts", "broken"), ("server", "{\"now\":{\"address\":\"http://a\",\"key\":\"$KEY\",\"name\":\"pc-1\"}}")], Scan {})
+    assert s.courier.server.address == "http://a" && s.next_post() is .None && s.parting() is .None && s.server_note().1
+}
+
+test "leaving a server has it forget the alerts, and its late answers don't count" {
+    let s = joined()
+    s.add_alert(500.0)
+    let _ = s.next_post()
+    let _ = s.on(.ServerPart)
+    assert s.next_post() is .None && s.server_note().0.is_empty()
+    s.posted_back(200, "{\"why\":\"late\"}")
+    assert s.courier.why.is_empty()
+    let bye = s.next_post() ?? Post { method: "", url: "", key: "" }
+    assert bye.method == "DELETE" && bye.url == "http://192.168.1.5:8787/alerts/pc-1000000" && bye.key == KEY
+    // It is told until it answers, also after a restart.
+    s.posted_back(0, "")
+    assert s.next_post() is .None && s.post_due() == 1_002_000 && s.parting() is .None
+    let t = blank()
+    t.now_ms = 2_000_000
+    t.restore(s.saves(), Scan {})
+    assert t.parting() == .Some(bye.clone()) && t.parting() is .None
+    s.now_ms = 1_002_000
+    assert s.next_post() == .Some(bye)
+    s.posted_back(200, OK)
+    assert s.courier.leaving.is_empty() && s.next_post() is .None && s.post_due() == 0
+}
+
+test "a message to try says what became of it" {
+    let s = joined()
+    let _ = s.on(.ServerTest)
+    let p = s.next_post() ?? Post { method: "", url: "", key: "" }
+    assert p.method == "POST" && p.url == "http://192.168.1.5:8787/test"
+    s.posted_back(200, "{\"why\":\"it can't send messages (x)\"}")
+    assert s.courier.tried == "Not sent: it can't send messages (x)" && s.courier.why.is_empty()
+    let _ = s.on(.ServerTest)
+    // The alerts may go first, but not twice.
+    let _ = s.next_post()
+    s.posted_back(200, OK)
+    assert s.courier.tried.starts_with("Sent")
+}
+
+test "at the end only what the server doesn't know yet is sent" {
+    let s = joined()
+    s.add_alert(500.0)
+    assert s.parting() is .Some(_) && s.parting() is .None
+    let t = joined()
+    t.add_alert(500.0)
+    let _ = t.next_post()
+    t.posted_back(0, "")
+    assert t.parting() is .None
+    // One alert that it can't watch doesn't keep a new one from it.
+    let u = joined()
+    u.add_alert(500.0)
+    let _ = u.next_post()
+    u.posted_back(200, "{\"why\":\"Binance doesn't know GONEUSDT\"}")
+    assert u.server_note().1 && u.parting() is .None
+    u.add_alert(600.0)
+    assert u.parting() is .Some(_) && u.parting() is .None
+    // An alert deleted while the list with it is on its way.
+    let x = joined()
+    let _ = x.next_post()
+    x.posted_back(200, OK)
+    x.add_alert(500.0)
+    let _ = x.next_post()
+    let _ = x.on(.DropAlert(1))
+    assert (x.parting() ?? Post { method: "", url: "", key: "" }).body == "{\"alerts\":[]}" && x.parting() is .None
+}
+
+test "the panel connects, tries and disconnects through the real view" {
+    let s = shown(0, 300)
+    s.now_ms = 1_000_000
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 900.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let side = ui.key("root").child("main").child("body").child("side")
+    click(mut s, mut w, mut sh, text, side.child("server"))
+    assert s.courier.open
+    s.courier.link = "http://192.168.1.5:8787/#$KEY"
+    click(mut s, mut w, mut sh, text, side.child("join"))
+    assert s.courier.server.address == "http://192.168.1.5:8787"
+    click(mut s, mut w, mut sh, text, side.child("test"))
+    assert s.courier.trying
+    click(mut s, mut w, mut sh, text, side.child("part"))
+    assert s.courier.server.address.is_empty() && s.courier.leaving.len() == 1
+}

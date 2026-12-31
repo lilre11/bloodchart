@@ -1,0 +1,353 @@
+// Run it with `node --test server/server.test.mjs`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { MINUTE, check, level, merge, message, opening, readAlerts } from "./rules.mjs";
+import { start } from "./server.mjs";
+
+const bar = (m, low, high, close, closed) => ({ open_ms: m * MINUTE, high, low, close, closed });
+const flat = (price) => ({ a_ms: 0, a: price, b_ms: 1, b: price, log: false });
+const make = (more) => readAlerts({ alerts: [{ id: 1, symbol: "BTCUSDT", price: 100, above: true, ...more }] })[0];
+const closing = (tf, more) => make({ id: 3, price: 0, tf, about: "line", line: flat(100), ...more });
+
+// The same cases as pkg/alerts/alerts_tests.blood.
+test("a high from before the alert was made doesn't count", () => {
+  const a = make();
+  assert(!check(a, bar(5, 90, 105, 95, false)));
+  assert(!check(a, bar(5, 90, 105, 96, true)));
+  assert(check(a, bar(6, 94, 100, 95, false)));
+  assert.equal(a.fired_ms, 6 * MINUTE);
+});
+test("the last price counts in the minute the alert was made, and it goes off once", () => {
+  const a = make();
+  assert(!check(a, bar(5, 90, 95, 95, false)));
+  assert(check(a, bar(5, 90, 101, 101, false)));
+  assert(!check(a, bar(6, 90, 120, 95, true)));
+});
+test("a falling alert waits for a low", () => {
+  const a = make({ price: 80, above: false, from_ms: 6 * MINUTE });
+  assert(!check(a, bar(6, 80.01, 200, 90, true)));
+  assert.equal(a.from_ms, 7 * MINUTE);
+  assert(check(a, bar(7, 80, 90, 90, true)));
+});
+test("an unfinished minute is checked again after a break", () => {
+  const a = make({ from_ms: 6 * MINUTE });
+  assert(!check(a, bar(6, 90, 95, 95, false)));
+  assert.equal(a.from_ms, 6 * MINUTE);
+  assert(check(a, bar(6, 90, 100.5, 95, true)));
+});
+test("a candle counts by its close, once its last minute is closed", () => {
+  const a = closing("15m");
+  for (let m = 15; m < 29; m++) assert(!check(a, bar(m, 90, 120, 110, true)));
+  assert(!check(a, bar(29, 90, 120, 101, false)));
+  assert(!check(a, bar(29, 90, 120, 100, true)), "the line itself isn't past it");
+  assert.deepEqual([a.from_ms, a.held_ms], [30 * MINUTE, 0]);
+  for (let m = 30; m < 44; m++) check(a, bar(m, 90, 120, 90, true));
+  assert(check(a, bar(44, 90, 120, 100.5, true)));
+  assert.deepEqual([a.price, a.fired_ms], [100, 45 * MINUTE]);
+});
+test("a candle whose last minutes had no trades is finished by the next one, but not after days", () => {
+  const a = closing("5m");
+  assert(!check(a, bar(7, 90, 100, 101, true)));
+  assert(check(a, bar(12, 90, 100, 97, false)));
+  assert.equal(a.fired_ms, 10 * MINUTE);
+  const b = closing("5m");
+  check(b, bar(7, 90, 100, 101, true));
+  assert(!check(b, bar(7 + 5 * 1440, 90, 100, 95, true)));
+});
+test("weeks start on Monday", () => {
+  const day = 1440 * MINUTE;
+  assert.equal(opening(20_818 * day + 5, 7 * day), 20_815 * day);
+});
+test("a line goes on past its ends, also on a log scale", () => {
+  const line = { a_ms: 0, a: 100, b_ms: 10, b: 200, log: false };
+  assert.equal(level(line, 20), 300);
+  assert(Math.abs(level({ ...line, log: true }, 20) - 400) < 1e-9);
+  assert.equal(level({ ...line, a: -100, log: true }, 20), 500);
+  // Where the line is in the middle of the candle decides.
+  const a = closing("1m", { line: { a_ms: 0, a: 0, b_ms: MINUTE, b: 10, log: false } });
+  assert(!check(a, bar(9, 1, 95, 95, true)));
+  assert(check(a, bar(10, 1, 106, 105.5, true)));
+  assert.equal(a.price, 105);
+});
+
+test("a new list keeps what was already checked and fired here", () => {
+  const mine = [make({ from_ms: 9 * MINUTE }), make({ id: 2, fired_ms: 7 }), make({ id: 3 })];
+  const { alerts, news } = merge(mine, [make({ from_ms: 4 * MINUTE }), make({ id: 2 }), make({ id: 4 })]);
+  assert.deepEqual(alerts.map((a) => [a.id, a.from_ms, a.fired_ms]), [[1, 9 * MINUTE, 0], [2, 0, 7], [4, 0, 0]]);
+  assert.equal(news.length, 0);
+});
+test("an alert the app saw first is still announced, but an old one isn't", () => {
+  const { news } = merge([make()], [make({ fired_ms: 7 }), make({ id: 2, fired_ms: 7 })]);
+  assert.deepEqual(news.map((a) => a.id), [1]);
+});
+test("a number used again is a new alert, and a moved line isn't", () => {
+  assert.equal(merge([make({ fired_ms: 7 })], [make({ price: 200 })]).alerts[0].fired_ms, 0);
+  assert.equal(merge([make({ fired_ms: 7, made_ms: 1 })], [make({ made_ms: 2 })]).alerts[0].fired_ms, 0);
+  const [moved] = merge([closing("5m", { from_ms: 9, held_ms: 8, held: 7 })], [closing("5m", { from_ms: 4, line: flat(50) })]).alerts;
+  assert.deepEqual([moved.from_ms, moved.held_ms, moved.held, moved.line.a], [9, 8, 7, 50]);
+});
+test("damaged lists are refused", () => {
+  assert.throws(() => readAlerts(null));
+  assert.throws(() => readAlerts({ alerts: [null] }));
+  for (const bad of [{ symbol: "btc/../x" }, { symbol: "THYAO.IS" }, { price: 0 }, { from_ms: 1.5 }, { tf: "1M", line: flat(1) }, { tf: "constructor", line: flat(1) }, { tf: "5m" }, { tf: "5m", line: { ...flat(1), b_ms: 0 } }]) assert.throws(() => make(bad), JSON.stringify(bad));
+  assert.equal(make({ symbol: "SPYUSDT.P" }).symbol, "SPYUSDT.P");
+});
+test("messages say what happened, and when they are late", () => {
+  const a = make({ symbol: "PEPEUSDT", price: 0.00000813, above: false, fired_ms: 1_798_390_020_000 });
+  assert.equal(message(a, a.fired_ms + 1000).title, "PEPEUSDT fell to 0.00000813");
+  assert.equal(message(a, a.fired_ms + 10 * MINUTE).message, "Late: this was about 10 minutes ago.");
+  assert.equal(message(closing("15m", { price: 64000.5, about: "rectangle", above: false, fired_ms: 5 }), 6).title, "BTCUSDT 15m closed below the rectangle, 64,000.5");
+});
+
+/** Stands in for Binance and ntfy. */
+async function fake() {
+  const f = { history: [], sent: [], conns: new Set(), failPush: 0, paths: [], unknown: new Set() };
+  const server = http.createServer(async (req, res) => {
+    if (req.method === "POST") {
+      let t = "";
+      for await (const p of req) t += p;
+      if (f.failPush > 0) { f.failPush--; res.writeHead(500); return res.end(); }
+      f.sent.push(JSON.parse(t));
+      return res.end("{}");
+    }
+    const u = new URL(req.url, "http://x");
+    f.paths.push(req.url);
+    if (f.unknown.has(u.searchParams.get("symbol"))) { res.writeHead(400); return res.end("{}"); }
+    const from = +(u.searchParams.get("startTime") ?? 0);
+    const rows = f.history.filter((r) => r[0] >= from).slice(0, +u.searchParams.get("limit"));
+    res.end(JSON.stringify(rows));
+  });
+  server.on("upgrade", (req, sock) => {
+    f.paths.push(req.url);
+    const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sock.on("error", () => {});
+    sock.on("close", () => f.conns.delete(sock));
+    f.conns.add(sock);
+  });
+  f.live = (symbol, m, low, high, close, closed = false) => {
+    const t = Buffer.from(JSON.stringify({ data: { e: "kline", s: symbol, k: { t: m, s: symbol, o: `${close}`, h: `${high}`, l: `${low}`, c: `${close}`, x: closed } } }));
+    const head = t.length < 126 ? Buffer.from([0x81, t.length]) : Buffer.from([0x81, 126, t.length >> 8, t.length & 255]);
+    for (const c of f.conns) c.write(Buffer.concat([head, t]));
+  };
+  f.drop = () => { for (const c of f.conns) c.destroy(); };
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  f.base = `127.0.0.1:${server.address().port}`;
+  f.close = () => { f.drop(); server.closeAllConnections(); server.close(); };
+  return f;
+}
+
+const row = (m, low, high, close) => [m, `${close}`, `${high}`, `${low}`, `${close}`, "1"];
+async function until(what, why) {
+  for (let i = 0; i < 300; i++) { if (await what()) return; await new Promise((r) => setTimeout(r, 20)); }
+  assert.fail(`never happened: ${why}`);
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const KEY = "k".repeat(16);
+
+async function rig(t) {
+  const f = await fake();
+  const dir = mkdtempSync(path.join(os.tmpdir(), "alarms-"));
+  const where = { rest: `http://${f.base}`, live: `ws://${f.base}` };
+  writeFileSync(path.join(dir, "config.json"), JSON.stringify({ key: KEY, topic: "t", port: 0, ntfy: `http://${f.base}`, spot: where, contracts: where, retryMs: 20, staleMs: 400 }));
+  let app = await start(dir);
+  t.after(async () => { await app.stop(); f.close(); rmSync(dir, { recursive: true, force: true }); });
+  const ask = async (method, url, body, key = KEY) => {
+    const r = await fetch(`http://127.0.0.1:${app.port}${url}`, { method, headers: { authorization: `Bearer ${key}` }, body: body && JSON.stringify(body) });
+    return { code: r.status, open: r.headers.get("access-control-allow-origin"), ...(r.status === 204 ? {} : await r.json()) };
+  };
+  return { f, dir, ask,
+    /** Sends a list until the server isn't busy any more, as the app does. */
+    async put(alerts, name = "pc") {
+      for (;;) { const r = await ask("PUT", `/alerts/${name}`, { alerts }); if (!r.busy) return r; await pause(10); }
+    },
+    restart: async (between) => { await app.stop(); await between?.(); app = await start(dir); } };
+}
+const now = () => Math.floor(Date.now() / MINUTE) * MINUTE;
+
+test("only the right key gets in, and a page may ask", async (t) => {
+  const { ask } = await rig(t);
+  for (const key of ["x".repeat(16), ""]) {
+    const no = await ask("PUT", "/alerts/pc", { alerts: [] }, key);
+    assert.deepEqual([no.code, no.open], [401, "*"]);
+    assert.equal((await ask("POST", "/test", undefined, key)).code, 401);
+    assert.equal((await ask("DELETE", "/alerts/pc", undefined, key)).code, 401);
+  }
+  assert.equal((await ask("OPTIONS", "/alerts/pc", undefined, "")).code, 204);
+  assert.equal((await ask("GET", "/", undefined, "")).code, 200);
+  assert.equal((await ask("PUT", "/alerts/pc", { alerts: [{}] })).code, 400);
+  assert.equal((await ask("PUT", "/alerts/pc", { alerts: [], x: "x".repeat(300_000) }).catch(() => ({ code: 400 }))).code, 400);
+  assert.equal((await ask("PUT", "/alerts/../x", { alerts: [] })).code, 404);
+});
+
+test("a live price sends one message, even when the first tries fail", async (t) => {
+  const { f, put } = await rig(t);
+  assert.deepEqual([(await put([make()])).code, (await put([make()])).why], [200, ""]);
+  f.failPush = 3;
+  f.live("BTCUSDT", now(), 90, 99, 95);
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  f.live("BTCUSDT", now(), 90, 102, 102);
+  await until(() => f.sent.length > 0, "message");
+  await pause(150);
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual([f.sent[0].title, f.sent[0].topic], ["BTCUSDT rose to 100", "t"]);
+});
+
+test("two devices with the same numbers don't touch each other", async (t) => {
+  const { f, put, ask } = await rig(t);
+  await put([make()], "pc");
+  await put([make({ symbol: "ETHUSDT", price: 50 })], "phone");
+  await put([make({ symbol: "ETHUSDT", price: 50 }), make({ id: 2, symbol: "SOLUSDT" })], "phone");
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  f.live("ETHUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length === 2, "both messages");
+  assert.deepEqual(f.sent.map((x) => x.title), ["BTCUSDT rose to 100", "ETHUSDT rose to 50"]);
+  assert.equal((await ask("DELETE", "/alerts/phone")).code, 200);
+  await put([make({ id: 9 })]);
+  f.live("SOLUSDT", now(), 90, 101, 101);
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length === 3, "the one left");
+  assert.equal(f.sent[2].title, "BTCUSDT rose to 100");
+});
+
+test("there is room for ten devices", async (t) => {
+  const { put } = await rig(t);
+  for (let i = 0; i < 10; i++) assert.equal((await put([make()], `d${i}`)).code, 200);
+  assert.equal((await put([make()], "d10")).code, 409);
+  assert.equal((await put([], "d3")).code, 200);
+  assert.equal((await put([make()], "d10")).code, 200);
+});
+
+test("a price reached while the connection was down is found afterwards", async (t) => {
+  const { f, put } = await rig(t);
+  const m = now() - 30 * MINUTE;
+  f.history = [row(m, 90, 95, 95)];
+  assert.equal((await put([make({ from_ms: m })])).why, "");
+  f.history = [row(m, 90, 95, 95), row(m + MINUTE, 90, 150, 95), row(m + 2 * MINUTE, 90, 95, 95)];
+  f.drop();
+  await until(() => f.sent.length === 1, "late message");
+  assert.match(f.sent[0].message, /^Late/);
+});
+
+test("a candle that closed past a sloping line is found afterwards", async (t) => {
+  const { f, put } = await rig(t);
+  const m = opening(now(), 5 * MINUTE) - 30 * MINUTE;
+  // The line rises by 1 a minute from 100, and is at 107.5 in the middle of the second candle.
+  f.history = Array.from({ length: 12 }, (_, i) => row(m + i * MINUTE, 90, 200, i === 4 ? 102 : i === 9 ? 108 : 150));
+  await put([closing("5m", { from_ms: m, line: { a_ms: m, a: 100, b_ms: m + 10 * MINUTE, b: 110, log: false } })]);
+  await until(() => f.sent.length === 1, "message");
+  assert.equal(f.sent[0].title, "BTCUSDT 5m closed above the line, 107.5");
+});
+
+test("missed minutes are looked at two weeks back at most", async (t) => {
+  const { f, put } = await rig(t);
+  await put([make({ from_ms: 1 })]);
+  const from = +/startTime=(\d+)/.exec(f.paths.find((p) => p.includes("startTime")))[1];
+  assert(Math.abs(Date.now() - from - 20_000 * MINUTE) < MINUTE);
+});
+
+test("an alert doesn't count prices from before it was made, but those since", async (t) => {
+  const { f, put } = await rig(t);
+  const m = now() - 60 * MINUTE;
+  f.history = Array.from({ length: 60 }, (_, i) => row(m + i * MINUTE, 90, i === 20 ? 150 : i === 50 ? 130 : 95, 95));
+  // The first alert has the pair's old minutes loaded, with the rise to 150.
+  await put([make({ price: 500, from_ms: m }), make({ id: 2, price: 140, made_ms: m + 40 * MINUTE + 5 }), make({ id: 3, price: 120, made_ms: m + 40 * MINUTE + 5 })]);
+  await until(() => f.sent.length > 0, "message");
+  await pause(100);
+  assert.deepEqual(f.sent.map((x) => x.title), ["BTCUSDT rose to 120"]);
+});
+
+test("a file that can't be written for a while doesn't stop it", async (t) => {
+  const { f, dir, put } = await rig(t);
+  await put([make()]);
+  const block = path.join(dir, "state.json.new");
+  mkdirSync(block);
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length === 1, "message");
+  rmSync(block, { recursive: true });
+  await until(() => JSON.parse(readFileSync(path.join(dir, "state.json"), "utf8")).lists.pc[0].fired_ms > 0, "saved after all");
+});
+
+test("a silent connection is replaced", async (t) => {
+  const { f, put } = await rig(t);
+  await put([make()]);
+  await until(() => f.paths.filter((p) => p.includes("stream")).length > 1, "second connection");
+});
+
+test("the answer says whether the alerts are covered, and one unknown pair doesn't stop the others", async (t) => {
+  const { f, put } = await rig(t);
+  f.unknown.add("GONEUSDT");
+  assert.match((await put([make(), make({ id: 2, symbol: "GONEUSDT" })])).why, /doesn't know GONEUSDT/);
+  assert.equal((await put([make({ symbol: "ETHUSDT" })], "phone")).why, "", "another device's trouble isn't told");
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length === 1, "message");
+  assert.equal((await put([])).why, "");
+});
+
+test("contracts use their own names", async (t) => {
+  const { f, put } = await rig(t);
+  await put([make({ symbol: "SPYUSDT.P" })]);
+  assert(f.paths.some((p) => p.includes("spyusdt@kline_1m")));
+  f.live("SPYUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length === 1, "message");
+  assert.equal(f.sent[0].title, "SPYUSDT.P rose to 100");
+});
+
+test("alerts and unsent messages survive a restart", async (t) => {
+  const { f, dir, put, restart } = await rig(t);
+  await put([make(), make({ id: 2, price: 500 })]);
+  f.failPush = Infinity;
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  const saved = () => JSON.parse(readFileSync(path.join(dir, "state.json"), "utf8"));
+  await until(() => saved().outbox.length === 1, "queued message");
+  assert.match((await put([make(), make({ id: 2, price: 500 })])).why, /can't send messages/);
+  await restart(() => { f.failPush = 0; });
+  await until(() => f.sent.length > 0, "message after the restart");
+  await pause(100);
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(saved().lists.pc.map((a) => a.fired_ms === 0), [false, true]);
+});
+
+test("the first answer comes at once, before Binance is there", async (t) => {
+  const { ask } = await rig(t);
+  const r = await ask("PUT", "/alerts/pc", { alerts: [make()] });
+  assert.deepEqual([r.code, r.why, r.busy], [200, "", true]);
+});
+
+test("the same list again doesn't reconnect", async (t) => {
+  const { f, put } = await rig(t);
+  await put([make()]);
+  const n = f.paths.length;
+  await put([make({ from_ms: 5 })]);
+  await pause(100);
+  assert.equal(f.paths.length, n);
+});
+
+test("a test message says whether it left", async (t) => {
+  const { f, ask } = await rig(t);
+  assert.equal((await ask("POST", "/test")).why, "");
+  assert.equal(f.sent[0].title, "Blood Charts");
+  f.failPush = Infinity;
+  assert.match((await ask("POST", "/test")).why, /ntfy answered 500/);
+});
+
+test("the first run makes up a key and a topic, and a weak key is refused", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "alarms-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "config.json");
+  writeFileSync(file, JSON.stringify({ key: "short", topic: "t", port: 0 }));
+  await assert.rejects(start(dir), /"key"/);
+  rmSync(file);
+  const shown = t.mock.method(console, "log", () => {});
+  // The usual port may be taken here, and then it still has its settings.
+  await start(dir).then((app) => app.stop(), () => {});
+  shown.mock.restore();
+  const made = JSON.parse(readFileSync(file, "utf8"));
+  assert.match(made.key, /^[0-9a-f]{48}$/);
+  assert.match(made.topic, /^charts-[0-9a-f]{24}$/);
+});

@@ -24,7 +24,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 - **Drawings:** 91 tools: lines, channels and pitchforks, Fibonacci and Gann, chart patterns and Elliott waves, planned trades, forecasts and volume profiles, shapes and brushes, notes, icons, emojis and stickers. With undo, favourites and a magnet that snaps to candle prices. They belong to their pair and show on every timeframe.
 - **A ruler** that measures a move: in price and percent, in candles, in time and in volume.
 - **Layouts:** save a pair, timeframe and set of indicators under a name.
-- **Watchlist and alerts**, on a price, or on a candle that closes above or below a line or rectangle you drew. Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks.
+- **Watchlist and alerts**, on a price, or on a candle that closes above or below a line or rectangle you drew. Alerts only go off while the app is open, but it catches up on the minutes it missed, up to about two weeks. To get them on your phone while it is closed, you can run [your own alarm server](#alerts-while-the-app-is-closed).
 - **[Paper trading](#paper-trading-and-replay)** with 10,000 pretend USDT: market, limit and stop orders, with fees, short selling, and results such as your win rate and biggest drop.
 - **[Bar replay](#paper-trading-and-replay)** with a practice account.
 - **[CSV files](#open-a-csv-file)** with your own candles.
@@ -79,6 +79,12 @@ An alert that goes off shows in the window, and in its title in the taskbar. The
 - If the price is already past the drawing, the next close sets the alert off.
 - There are none on 1M candles. For stocks they need 30m or less and a level line or a rectangle, and the last candle of a day only counts once the next day begins.
 
+## Alerts while the app is closed
+
+This is optional, and off until you set it up. A small server that you run yourself, on an old PC, a Raspberry Pi or a rented server, watches your alerts and sends a message to your phone. Blood Charts has no server of its own for this and gets nothing from yours.
+
+[`server/`](server/README.md) says how to set it up. Then connect with **Alarm server** under the alerts, on the PC, the phone or both. This isn't in version 1.3.0 yet.
+
 ## Stocks, ETFs, gold and currencies
 
 Press `/` and type a ticker, such as `AAPL`, `SPY` or `XAU`. There are two kinds:
@@ -108,7 +114,7 @@ The phone version is a web page that runs the same program as the Windows app, l
 - **Touch:** drag to move, pinch to zoom, and drag the prices to stretch them. A double tap goes back to the newest candle.
 - **Hold a finger** on the chart, then move it to read candles. Let go without moving for an alert on that price or drawing.
 - **Draw:** choose a tool, then tap where each point goes, or drag to aim and let go. Tap a drawing to change its colour or width, or to delete it.
-- **Alerts only go off while the page is open and on the screen.** When you come back, it checks the minutes you missed.
+- **Alerts only go off while the page is open and on the screen.** When you come back, it checks the minutes you missed. [Your own alarm server](#alerts-while-the-app-is-closed) can watch them meanwhile.
 - **Stocks** come through a small relay, because Yahoo doesn't let web pages read its prices. It passes on what you search for and open, and keeps no record of it. Its code is in [`phone/worker/`](phone/worker/worker.js).
 - **Nothing is shared** between the phone and the PC. The phone keeps its settings, drawings, alerts and last charts in its browser.
 
@@ -139,7 +145,7 @@ Times are UTC: a date, a date and time, or Unix seconds or milliseconds. Prices 
 ## Your data
 
 - **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
-- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. It connects to nothing else. It has no accounts, keys, ads or tracking.
+- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. If you connect it to [your own alarm server](server/README.md), it sends your alerts there. It connects to nothing else. It has no accounts, keys, ads or tracking.
 - **One window saves.** A second window on the same file still works, but says "Not saving" and keeps nothing.
 
 ## Build it
@@ -188,7 +194,8 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
-| Automated tests | 308 pass |
+| Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
+| Automated tests | 322 pass, and 30 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 
@@ -208,6 +215,7 @@ The details are in [the plan](docs/PLAN.md).
 | `pkg/desk/` | The program itself, the same on Windows and the phone: what you can do, and how it looks, with the widgets and dark colours of Blood's own UI package |
 | `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage, the price sources (`market`) and downloading from them (`feed`) |
 | `phone/` | The phone version around the shared program: touches, prices and painting as a package, the web page, and the relay for stocks (`worker/`) |
+| `server/` | The optional [alarm server](server/README.md), in JavaScript for Node |
 | `examples/` | Lua indicators and a sample CSV file |
 | `tools/` | Scripts that check saved candles against Binance and indicators against pandas, and one that drives the app in a hidden window |
 | `docs/PLAN.md` | The design, the limits, and what was tested with which result |

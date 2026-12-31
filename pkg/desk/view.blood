@@ -1256,6 +1256,7 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
             v.on_click(.OpenAlert(a.id))
         }
         if !waiting { aside("hint", if s.small { "Write a price, or hold a finger on the chart or on a drawing." } else { "Type a price and press Enter, or right-click the chart or a drawing." }, dim, mut v) }
+        draw_server(s, mut v)
     }
 }
 

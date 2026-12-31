@@ -27,6 +27,8 @@ pub struct Alert {
     /// The newest closed minute of a candle that isn't finished, and its last price.
     pub held_ms: i64 = 0
     pub held: f64 = 0.0
+    /// When it was made. Ids are used again, so an alarm server tells alerts apart by this too.
+    pub made_ms: i64 = 0
 }
 
 /// The highest and lowest price that count in one 1-minute candle, or `None` for one already checked.
