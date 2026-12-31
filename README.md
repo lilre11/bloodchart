@@ -40,10 +40,10 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Compare with other pairs or stocks | **Chart** at the bottom left, then **Compare with another pair**. All lines start at 0% at the first candle on screen, and move with the chart. The same menu removes them. |
 | Stretch or squeeze the prices | Drag the prices at the right up or down, or scroll or pinch on them. Double-click them, or click **Auto** under them, to fit the candles again. |
 | Show Heikin Ashi candles or a line | **Chart** at the bottom left. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
-| Use Blood's candle colours | **Chart** at the bottom left, then **White and red candles**: white ones rise, red ones fall. Click it again for the usual ones. On a phone it is under **More**. |
+| Use Blood's candle colours | **Chart** at the bottom left, then **White and red candles** (**Blood colours** in version 1.1.0): white ones rise, red ones fall. Click it again for the usual ones. On a phone it is under **More**. |
 | Go back to the newest candle | Double-click the chart |
 | Add an indicator or change its settings | **Indicators** at the top |
-| See at which prices the most was traded | **Vol. profile** in the indicators. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
+| See at which prices the most was traded | **Vol. profile** in the indicators, or **Profile** on a phone. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
 | Draw | The buttons on the left hold the tool last used of their kind. The small arrow at their side opens the others. Then click the chart once for every point the tool needs, or drag if it needs two. Drag for the brushes. A path goes on until a double click, Enter or the right mouse button, which gives up any other tool. Alt+T is a trendline, Alt+H a level, Alt+J a horizontal ray, Alt+V a vertical line, Alt+C a cross line, Alt+F Fibonacci levels and Alt+Shift+R a rectangle. Shift keeps a line straight and a rectangle square. |
 | Change a drawing's colour or line width | Click the drawing and choose on the bar under the chart. New drawings from the same tool start the same. **Auto** brings the usual colours back. |
 | See how much to buy or sell | Click a planned trade (the long or short tool) and write your account and the percentage to risk. The chart then shows the size that loses that much at the stop, without fees. |
@@ -186,7 +186,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
-| Automated tests | 302 pass |
+| Automated tests | 303 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 
@@ -203,7 +203,7 @@ The details are in [the plan](docs/PLAN.md).
 | Folder | What is in it |
 |---|---|
 | `app/` | The Windows app around the shared program: its window, downloads and storage, and three command-line tools: `record`, `values` and `luavalues` |
-| `pkg/desk/` | The program itself, the same on Windows and the phone: what you can do, and how it looks |
+| `pkg/desk/` | The program itself, the same on Windows and the phone: what you can do, and how it looks, with the widgets and dark colours of Blood's own UI package |
 | `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage, the price sources (`market`) and downloading from them (`feed`) |
 | `phone/` | The phone version around the shared program: touches, prices and painting as a package, the web page, and the relay for stocks (`worker/`) |
 | `examples/` | Lua indicators and a sample CSV file |
