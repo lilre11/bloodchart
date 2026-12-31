@@ -1,0 +1,90 @@
+namespace charts.alerts
+
+/// Cases that the app and the alarm server must agree on: server/server.test.mjs reads this JSON too, so
+/// it has to stay the only raw string here. `at`, `from` and `fired` are minutes since 1970. With a `tf`,
+/// `level` is a flat drawing. `fires` has the places in `minutes` where the alert goes off.
+const CASES: str = r#"
+[
+  { "name": "a rise is found by the high of a later minute", "tf": "", "above": true, "level": 100.0, "from": 0, "fires": [1], "fired": 6, "minutes": [
+    { "at": 5, "low": 90.0, "high": 95.0, "close": 95.0, "closed": false },
+    { "at": 6, "low": 94.0, "high": 100.0, "close": 95.0, "closed": false }
+  ] },
+  { "name": "a fall is found by the low of a later minute", "tf": "", "above": false, "level": 80.0, "from": 0, "fires": [2], "fired": 7, "minutes": [
+    { "at": 5, "low": 85.0, "high": 95.0, "close": 90.0, "closed": false },
+    { "at": 6, "low": 80.01, "high": 200.0, "close": 90.0, "closed": true },
+    { "at": 7, "low": 80.0, "high": 90.0, "close": 90.0, "closed": true }
+  ] },
+  { "name": "the high of the first minute doesn't count", "tf": "", "above": true, "level": 100.0, "from": 0, "fires": [], "fired": 0, "minutes": [
+    { "at": 4, "low": 90.0, "high": 105.0, "close": 105.0, "closed": true },
+    { "at": 5, "low": 90.0, "high": 105.0, "close": 95.0, "closed": false },
+    { "at": 5, "low": 90.0, "high": 105.0, "close": 96.0, "closed": true }
+  ] },
+  { "name": "the low of the first minute doesn't count", "tf": "", "above": false, "level": 80.0, "from": 0, "fires": [], "fired": 0, "minutes": [
+    { "at": 5, "low": 70.0, "high": 95.0, "close": 90.0, "closed": false },
+    { "at": 5, "low": 70.0, "high": 95.0, "close": 81.0, "closed": true }
+  ] },
+  { "name": "the last price of the first minute counts", "tf": "", "above": true, "level": 100.0, "from": 0, "fires": [1], "fired": 5, "minutes": [
+    { "at": 5, "low": 90.0, "high": 95.0, "close": 95.0, "closed": false },
+    { "at": 5, "low": 90.0, "high": 101.0, "close": 101.0, "closed": false }
+  ] },
+  { "name": "it goes off once", "tf": "", "above": true, "level": 100.0, "from": 6, "fires": [0], "fired": 6, "minutes": [
+    { "at": 6, "low": 90.0, "high": 120.0, "close": 95.0, "closed": false },
+    { "at": 6, "low": 90.0, "high": 120.0, "close": 95.0, "closed": true },
+    { "at": 7, "low": 90.0, "high": 120.0, "close": 110.0, "closed": true }
+  ] },
+  { "name": "a candle has to close above the level", "tf": "5m", "above": true, "level": 100.0, "from": 0, "fires": [4], "fired": 15, "minutes": [
+    { "at": 8, "low": 90.0, "high": 120.0, "close": 110.0, "closed": true },
+    { "at": 9, "low": 90.0, "high": 120.0, "close": 101.0, "closed": false },
+    { "at": 9, "low": 90.0, "high": 120.0, "close": 100.0, "closed": true },
+    { "at": 13, "low": 90.0, "high": 120.0, "close": 90.0, "closed": true },
+    { "at": 14, "low": 90.0, "high": 120.0, "close": 100.5, "closed": true },
+    { "at": 19, "low": 90.0, "high": 120.0, "close": 110.0, "closed": true }
+  ] },
+  { "name": "a candle has to close below the level", "tf": "5m", "above": false, "level": 100.0, "from": 0, "fires": [2], "fired": 15, "minutes": [
+    { "at": 8, "low": 80.0, "high": 110.0, "close": 90.0, "closed": true },
+    { "at": 9, "low": 80.0, "high": 110.0, "close": 100.0, "closed": true },
+    { "at": 14, "low": 80.0, "high": 110.0, "close": 99.5, "closed": true }
+  ] },
+  { "name": "after four quiet days the last price is still the close", "tf": "5m", "above": true, "level": 100.0, "from": 0, "fires": [1], "fired": 10, "minutes": [
+    { "at": 7, "low": 90.0, "high": 101.0, "close": 101.0, "closed": true },
+    { "at": 5767, "low": 90.0, "high": 95.0, "close": 95.0, "closed": false }
+  ] },
+  { "name": "after more than four quiet days it isn't", "tf": "5m", "above": true, "level": 100.0, "from": 0, "fires": [], "fired": 0, "minutes": [
+    { "at": 7, "low": 90.0, "high": 101.0, "close": 101.0, "closed": true },
+    { "at": 5768, "low": 90.0, "high": 95.0, "close": 95.0, "closed": false }
+  ] },
+  { "name": "a week ends with Sunday, not Wednesday", "tf": "1w", "above": true, "level": 100.0, "from": 0, "fires": [2], "fired": 29983680, "minutes": [
+    { "at": 29973600, "low": 90.0, "high": 120.0, "close": 110.0, "closed": true },
+    { "at": 29977919, "low": 90.0, "high": 120.0, "close": 110.0, "closed": true },
+    { "at": 29983679, "low": 90.0, "high": 120.0, "close": 105.0, "closed": true }
+  ] }
+]
+"#
+
+@derive(std.Json)
+struct CaseMinute { at: i64, low: f64, high: f64, close: f64, closed: bool }
+
+@derive(std.Json)
+struct Case { name: str, tf: str, above: bool, level: f64, from: i64, fires: Vec<i64>, fired: i64, minutes: Vec<CaseMinute> }
+
+test "shared cases" {
+    let cases = std.json.decode<Vec<Case>>(CASES)?
+    assert !cases.is_empty()
+    for c in cases {
+        let a = Alert { id: 1, symbol: "BTCUSDT", price: if c.tf.is_empty() { c.level } else { 0.0 }, above: c.above, tf: c.tf.clone(), from_ms: c.from * MINUTE }
+        let fires: Vec<i64> = []
+        let i: i64 = 0
+        for m in c.minutes {
+            let bar = minute(m.at, m.low, m.high, m.close, m.closed)
+            let fired = false
+            if a.tf.is_empty() { fired = a.check(bar) } else {
+                for x in a.finished(bar) { if a.settle(x, c.level) { fired = true } }
+            }
+            if fired { fires.push(i) }
+            i += 1
+        }
+        // The name says which case is wrong.
+        assert (c.name.clone(), fires.clone(), a.fired_ms) == (c.name.clone(), c.fires.clone(), c.fired * MINUTE)
+        if !fires.is_empty() { assert a.price == c.level }
+    }
+}

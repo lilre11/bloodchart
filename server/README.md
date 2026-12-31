@@ -54,6 +54,7 @@ They are in `config.json`, in the folder `data` beside the server, or in the Doc
 | `key` | The part of the link after `#` |
 | `topic` | The ntfy topic |
 | `port` | 8787, unless you change it. With Docker, change the first number under `ports` in `compose.yaml` instead. |
+| `host` | The address it listens on, all of them unless you set it. Use `"127.0.0.1"` behind Caddy or Tailscale on the same computer, so that nothing else reaches it directly. Leave it out with Docker. |
 | `ntfy` | Your own ntfy server, such as `https://ntfy.example.com` |
 | `ntfy_token` | An access token, if your topic needs one |
 | `spot` | Where Binance's spot prices come from. If your country can't reach Binance's usual address: `{"rest": "https://data-api.binance.vision/api/v3", "live": "wss://data-stream.binance.vision"}` |

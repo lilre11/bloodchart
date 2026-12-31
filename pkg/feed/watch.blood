@@ -1,20 +1,39 @@
 /// Prices for many pairs over one connection: a quote for each, and minutes for those with alerts.
 namespace charts.feed
 
-fn quotes(symbols: [str], contracts: bool) -> Vec<charts.market.Quote> needs { http.Client } fails { FeedError } {
-    let text = get(charts.market.quotes_at(symbols, contracts))?
-    try { charts.market.parse_quotes(text, contracts)? } catch { _ => fail FeedError { why: "Binance sent prices that can't be read" } }
+/// The prices of these pairs. Names that Binance doesn't know go to `unknown`.
+fn quotes(symbols: [str], contracts: bool, mut unknown: Vec<str>) -> Vec<charts.market.Quote> needs { http.Client } fails { FeedError } {
+    let url = charts.market.quotes_at(symbols, contracts)
+    // All contracts are asked for at once, so no name can be wrong there.
+    let answer: Option<str> = if contracts { .Some(get(url)?) } else { get_known(url)? }
+    if answer is .Some(text) {
+        return try { charts.market.parse_quotes(text, contracts)? } catch { _ => fail FeedError { why: "Binance sent prices that can't be read" } }
+    }
+    let out: Vec<charts.market.Quote> = []
+    if symbols.len == 1 { note(mut unknown, symbols[0]) }
+    else {
+        // One wrong name spoils the whole question, so each is asked for alone.
+        for s in symbols { for q in quotes([s.clone()], contracts, mut unknown)? { out.push(q.clone()) } }
+    }
+    out
 }
 
-/// Sends the minutes missed since `m.from_ms`, oldest first.
-fn missed(mut m: charts.market.Since, out: std.sync.Sink<charts.market.WatchNews>) needs { http.Client } fails { FeedError } {
+fn note(mut unknown: Vec<str>, symbol: str) { if !unknown.contains(symbol) { unknown.push(symbol.clone()) } }
+
+/// Sends the minutes missed since `m.from_ms`, oldest first. A name that Binance doesn't know goes to `unknown`.
+fn missed(mut m: charts.market.Since, now_ms: i64, out: std.sync.Sink<charts.market.WatchNews>, mut unknown: Vec<str>) needs { http.Client } fails { FeedError } {
     if m.from_ms == 0 { return }
-    for _ in 0..charts.market.MAX_PAGES {
-        let text = get(charts.market.minutes_at(m.symbol, m.from_ms))?
+    m.from_ms = m.recent(now_ms)
+    // One page more than the longest gap has, for the minute that is still open.
+    for _ in 0..charts.market.MAX_PAGES + 1 {
+        let .Some(text) = get_known(charts.market.minutes_at(m.symbol, m.from_ms))? else {
+            note(mut unknown, m.symbol)
+            return
+        }
         let page = try { charts.market.parse_history(text, false)? } catch { _ => fail FeedError { why: "Binance sent candles that can't be read" } }
         let n = page.len()
-        // A page that isn't full ends at the present, so its last minute can still change.
-        if n > 0 && n < charts.market.PAGE { page[n - 1].closed = false }
+        // A page that isn't full ends at the present, so its last minute can still change. A full one can end there too.
+        if n > 0 && (n < charts.market.PAGE || page[n - 1].open_ms + 60_000 > now_ms) { page[n - 1].closed = false }
         for b in page {
             if b.closed { m.from_ms = b.open_ms + 60_000 }
             let _ = out.try_send(.Minute { symbol: m.symbol.clone(), bar: b })
@@ -28,23 +47,28 @@ fn watch_session(mut w: charts.market.Watch, contracts: bool, lists: std.sync.Ch
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
     let conn = try { http.WsConn.connect("${charts.market.live(contracts)}/stream?streams=${charts.market.streams(w)}", [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
     defer conn.abort()
-    if w.symbols.len() > 0 { for q in quotes(w.symbols, contracts)? { if w.symbols.contains(q.symbol) { let _ = out.try_send(.Quote(q.clone())) } } }
+    let unknown: Vec<str> = []
+    if w.symbols.len() > 0 { for q in quotes(w.symbols, contracts, mut unknown)? { if w.symbols.contains(q.symbol) { let _ = out.try_send(.Quote(q.clone())) } } }
     // The stream is already open and buffering, so nothing falls between these and the first update.
-    for i in 0..w.minutes.len() { missed(mut w.minutes[i], out)? }
+    for i in 0..w.minutes.len() { missed(mut w.minutes[i], std.sys.Clock.wall().ns / 1_000_000, out, mut unknown)? }
     worked = true
     let _ = out.try_send(.Up { contracts })
-    let quiet: u64 = 0
+    // The others go on.
+    if !unknown.is_empty() { let _ = out.try_send(.Down { contracts, why: charts.market.unknown(unknown) }) }
+    let silence = Silence { heard_ns: std.sys.Clock.now() }
     while lists.len() == 0 {
         let event = try { conn.next_event(http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch {
             http.WsConnError.Transport(http.FetchError.Timeout {}) => {
-                quiet += LOOK_MS
-                if quiet >= STALE_MS { fail FeedError { why: "Binance went quiet" } }
-                if quiet == ASK_MS { try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), SEND_MS))? } catch { e => fail broken(e) } }
+                match silence.look(std.sys.Clock.now()) {
+                    .Fine => {}
+                    .Ask => try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), SEND_MS))? } catch { e => fail broken(e) }
+                    .Dead => fail FeedError { why: "Binance went quiet" }
+                }
                 continue
             }
             e => fail broken(e)
         }
-        quiet = 0
+        silence = Silence { heard_ns: std.sys.Clock.now() }
         match event {
             .Some(.Message(.Text(text))) => {
                 let .Some(news) = charts.market.parse_watch(text, contracts) else { continue }

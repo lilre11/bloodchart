@@ -257,6 +257,17 @@ pub fn Phone.hover(mut p: Phone, at: Option<(f32, f32)>, now_ms: i64) {
     p.chart_act(on.0, .Move { x: on.1.to_f32(), y: on.2.to_f32(), shift: false, ctrl: false })
 }
 
+/// The right button of a mouse was clicked at a place of the screen: over a chart it asks about an alert
+/// there, or ends or puts down what is being drawn, as on Windows.
+pub fn Phone.menu(mut p: Phone, at: (f32, f32), now_ms: i64) {
+    // While something is pressed, that goes on.
+    if !(p.touch.mode is .Idle) || p.s.covered() || p.on_panel(at) { return }
+    let .Some(on) = p.s.chart_under(at.0.to_f64(), at.1.to_f64()) else { return }
+    p.s.now_ms = now_ms
+    p.touch.coast = .None
+    p.chart_act(on.0, .AlertAt { x: on.1.to_f32(), y: on.2.to_f32() })
+}
+
 /// What time does to a finger that rests, and to what was thrown. Returns whether something still moves.
 fn Phone.go_on(mut p: Phone, took_ms: i64) -> bool {
     if p.touch.mode is .Grab { right } && !p.touch.moved && p.s.now_ms - p.touch.since_ms >= HOLD_MS && !p.s.painting && !p.s.erasing {

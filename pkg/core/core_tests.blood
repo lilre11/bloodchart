@@ -69,6 +69,22 @@ test "times are read as UTC" {
     assert parse_time("27.12.2026") is .None
 }
 
+test "a time zone after the clock counts" {
+    let utc = parse_time("2026-12-01T14:30:00Z") ?? 0
+    assert utc == 1_796_135_400_000
+    assert parse_time("2026-12-01 14:30") == .Some(utc) && parse_time("2026-12-01 14:30:00") == .Some(utc) && parse_time("2026-12-01 14:30Z") == .Some(utc)
+    assert parse_time("2026-12-01T14:30:00z") == .Some(utc) && parse_time("2026-12-01t14:30z") == .Some(utc)
+    assert parse_time("2026-12-01T14:30:00+03:00") == .Some(utc - 3 * 3_600_000) && parse_time("2026-12-01 14:30+03:00") == .Some(utc - 3 * 3_600_000)
+    assert parse_time("2026-12-01 14:30:00-05:30") == .Some(utc + 330 * 60_000)
+    assert parse_time("2026-12-01T14:30:00.250+03:00") == .Some(utc - 3 * 3_600_000 + 250)
+    assert parse_time("2026-12-01") == .Some(utc - 870 * 60_000)
+    for bad in ["2026-12-01T", "2026-12-01t", "2026-12-01+03:00", "2026-12-01T+03:00", "2026-12-01 14:30:00+99:00", "2026-12-01 14:30:00+0300"] { assert parse_time(bad) is .None }
+}
+
+test "letters of more than one byte make no date, wherever they are" {
+    for bad in ["2026-12-01é14:30", "2026-12-0é 14:30", "2026-12-01 é4:30", "2026-12-01T1é:30", "2026-12-01币", "2026-12-0币", "é-", "2026-12-01 14:30é03:00"] { assert parse_time(bad) is .None }
+}
+
 test "reads CSV in any order, with or without volume" {
     let bars = parse_csv(b"Date,Open,High,Low,Close,Volume\r\n2026-01-02,2,3,1,2.5,10\r\n2026-01-01,1,2,0.5,1.5,20\r\n")?
     assert bars.len() == 2 && bars[0].open == 1.0 && bars[1].volume == 10.0
@@ -84,6 +100,16 @@ test "says what is wrong with a CSV file" {
     assert refusal(b"date,open,high,low,close\n2026-01-01,1,2,1,\"1,5\"\n").0 == 2
     assert refusal(b"date,open,high,low,close\n2026-01-01,5,2,1,1\n").0 == 2
     assert refusal(b"date,open,high,low,close\n").1 == "no candles in the file"
+}
+
+test "prices and volumes that aren't real numbers are refused" {
+    for row in ["1,inf,1,1,5", "1,2,-inf,1,5", "NaN,2,1,1,5", "1,2,1,1,NaN", "1,2,1,1,inf", "1,2,1,1,-5", "1,2,1,1,many"] {
+        assert refusal(std.bytes.of_str("date,open,high,low,close,volume\n2026-01-01,$row\n")).0 == 2
+    }
+    // Without a volume it is 0.
+    for row in ["1,2,1,1,", "1,2,1,1, ", "1,2,1,1", "1,2,1,1,0"] {
+        assert parse_csv(std.bytes.of_str("date,open,high,low,close,volume\n2026-01-01,$row\n"))?[0].volume == 0.0
+    }
 }
 
 test "months follow each other by the calendar" {

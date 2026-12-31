@@ -260,6 +260,8 @@ pub fn draw_small(s: State, mut v: ui.View<Msg>) {
         draw_low(s, mut v)
         if s.writing() is .Some(d) { draw_small_words(s, d, mut v) }
     }
+    // Behind a sheet nothing may change unseen: Esc closes whatever is open, and the rest waits.
+    if s.covered() { v.key(.Escape, ui.Mods {}, .Sheet(.Shut)) } else { keys(s, mut v) }
 }
 
 fn draw_small_charts(s: State, mut v: ui.View<Msg>) {

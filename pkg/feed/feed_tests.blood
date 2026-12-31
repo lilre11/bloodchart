@@ -10,3 +10,91 @@ test "an address is remembered for ten minutes, for its own host only" {
 test "only Yahoo's refusal is followed by a long rest" {
     assert pause_ms(REFUSED, 2000) == REST_MS && pause_ms("no answer from Yahoo", 2000) == 2000
 }
+
+test "a silent stream is pinged once, and given up when it stays silent" {
+    let second: u64 = 1_000_000_000
+    let s = Silence { heard_ns: 100 * second }
+    assert s.look(100 * second) == .Fine && s.look(125 * second - 1) == .Fine
+    assert s.look(125 * second) == .Ask && s.look(126 * second) == .Fine && s.look(145 * second - 1) == .Fine
+    assert s.look(145 * second) == .Dead
+    // Heard again, it starts over. Looks can be far apart: what counts is the time that went by.
+    s = Silence { heard_ns: 140 * second }
+    assert s.look(150 * second) == .Fine && s.look(170 * second) == .Ask && s.look(200 * second) == .Dead
+}
+
+const NOW: i64 = 1_798_390_800_000
+
+/// An answer of Binance's to the address that is exactly `url`.
+fn says(url: str, status: u16, body: str) -> http.StubRoute { http.StubRoute.text(.Get, .Url { url: url.clone() }, status, body) }
+
+/// `n` minutes from `from` on, as Binance writes them.
+fn minutes(from: i64, n: u64) -> str {
+    let rows: Vec<str> = []
+    for i in 0..n { rows.push("[${from + i.to_i64() * 60_000},\"1\",\"2\",\"1\",\"1\",\"5\",0]") }
+    "[${std.text.join(rows, ",")}]"
+}
+
+test "a pair that Binance doesn't know leaves the others their prices" {
+    let quote = "[{\"symbol\":\"BTCUSDT\",\"openPrice\":\"10\",\"lastPrice\":\"11\"}]"
+    let routes = [
+        says(charts.market.quotes_at(["BTCUSDT", "OLDUSDT"], false), 400, "{\"code\":-1121}")
+        says(charts.market.quotes_at(["BTCUSDT"], false), 200, quote)
+        says(charts.market.quotes_at(["OLDUSDT"], false), 400, "{\"code\":-1121}")
+    ]
+    provide { http.Client.Stub(http.ClientStubConfig { routes: routes.to_vec() }) } {
+        let unknown: Vec<str> = []
+        assert quotes(["BTCUSDT", "OLDUSDT"], false, mut unknown)? == [charts.market.Quote { symbol: "BTCUSDT", last: 11.0, before: 10.0 }]
+        assert unknown == ["OLDUSDT"] && charts.market.unknown(unknown) == "Binance doesn't know OLDUSDT"
+    }
+}
+
+test "only error 400 means that a pair is unknown" {
+    provide { http.Client.Stub(http.ClientStubConfig { routes: [says("https://a.b/400", 400, ""), says("https://a.b/500", 500, ""), says("https://a.b/200", 200, "x")] }) } {
+        assert get_known("https://a.b/400")? is .None && get_known("https://a.b/200")? == .Some("x")
+        for url in ["https://a.b/500", "https://a.b/429"] {
+            let failed = try { let _ = get_known(url)?; false } catch { FeedError { .. } => true }
+            assert failed
+        }
+    }
+}
+
+/// What `missed` sends for a gap that began at `from`, and where it would go on.
+fn loaded(from: i64, routes: Vec<http.StubRoute>, mut unknown: Vec<str>) -> (Vec<charts.core.Bar>, i64) {
+    let bars: Vec<charts.core.Bar> = []
+    let m = charts.market.Since { symbol: "BTCUSDT", from_ms: from }
+    let news: std.sync.Channel<charts.market.WatchNews> = std.sync.Channel.unbounded()
+    let out = news.sink()
+    let why = ""
+    provide { http.Client.Stub(http.ClientStubConfig { routes: routes.clone() }) } {
+        try { missed(mut m, NOW + 30_000, out, mut unknown)? } catch { e => why = e.why }
+    }
+    while news.try_recv() is .Ok(x) { if x is .Minute { symbol, bar } && symbol == "BTCUSDT" { bars.push(bar) } }
+    std.sync.Sink.release(move out)
+    std.sync.Channel.release(move news)
+    assert why == ""
+    (bars, m.from_ms)
+}
+
+test "a month of missed minutes is cut to the newest pages, and the open minute stays open" {
+    let first = NOW + 30_000 - charts.market.MAX_GAP.to_i64() * 60_000
+    let routes: Vec<http.StubRoute> = []
+    // Binance begins with the first minute that opens at that time or later.
+    let at = first + 30_000
+    for i in 0..charts.market.MAX_PAGES {
+        routes.push(says(charts.market.minutes_at("BTCUSDT", if i == 0 { first } else { at }), 200, minutes(at, charts.market.PAGE)))
+        at += charts.market.PAGE.to_i64() * 60_000
+    }
+    // The last full page ends with the open minute, so that one is asked for again.
+    routes.push(says(charts.market.minutes_at("BTCUSDT", NOW), 200, minutes(NOW, 1)))
+    let unknown: Vec<str> = []
+    let (bars, next) = loaded(NOW - 30 * 86_400_000, routes, mut unknown)
+    assert unknown.is_empty() && next == NOW && bars[0].open_ms == first + 30_000
+    for b in bars { assert b.closed == (b.open_ms < NOW) }
+    assert bars[bars.len() - 1].open_ms == NOW
+}
+
+test "a pair without minutes at Binance is noted and nothing fails" {
+    let unknown: Vec<str> = []
+    let (bars, next) = loaded(NOW - 600_000, [says(charts.market.minutes_at("BTCUSDT", NOW - 600_000), 400, "")], mut unknown)
+    assert bars.is_empty() && next == NOW - 600_000 && unknown == ["BTCUSDT"]
+}

@@ -144,7 +144,7 @@ Times are UTC: a date, a date and time, or Unix seconds or milliseconds. Prices 
 
 ## Your data
 
-- **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
+- **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. **Clear saved candles** at the bottom of the Watchlist tab clears cached candles while keeping your settings, drawings, alerts and paper account. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
 - **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. If you connect it to [your own alarm server](server/README.md), it sends your alerts there. It connects to nothing else. It has no accounts, keys, ads or tracking.
 - **One window saves.** A second window on the same file still works, but says "Not saving" and keeps nothing.
 

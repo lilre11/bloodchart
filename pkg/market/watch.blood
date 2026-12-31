@@ -5,6 +5,9 @@ namespace charts.market
 @derive(Eq, Show)
 pub struct Since { pub symbol: str, pub from_ms: i64 }
 
+/// Where to start loading its minutes: only the newest `MAX_GAP` of a longer gap are looked at.
+pub fn Since.recent(m: Since, now_ms: i64) -> i64 { if m.from_ms == 0 { 0 } else { std.num.max<i64>(m.from_ms, now_ms - MAX_GAP.to_i64() * 60_000) } }
+
 pub struct Watch { pub symbols: Vec<str>, pub minutes: Vec<Since> }
 
 /// Only the futures contracts, or only the spot pairs. Each kind has its own connection. Stocks are in neither.
@@ -30,6 +33,9 @@ pub struct Quote { pub symbol: str, pub last: f64, pub before: f64 }
 /// `Up` and `Down` say which connection they are about. Stocks have their own.
 pub enum WatchNews { Up { contracts: bool }, Quote(Quote), Minute { symbol: str, bar: charts.core.Bar }, Down { contracts: bool, why: str }, StocksUp, StocksDown(str) }
 
+/// What is said about names that Binance refuses, such as those of pairs it no longer has. Empty without any.
+pub fn unknown(names: Vec<str>) -> str { if names.is_empty() { "" } else { "Binance doesn't know ${std.text.join(names, ", ")}" } }
+
 fn text_at(n: std.json.DocNode, key: str) -> str fails { std.Malformed } {
     (n.get(key) ?? fail std.Malformed { at: 0 }).as_str() ?? fail std.Malformed { at: 0 }
 }
@@ -44,6 +50,8 @@ pub fn parse_watch(text: str, contracts: bool) -> Option<WatchNews> {
             return .Some(.Quote(Quote { symbol, last: std.num.parse_f64(text_at(data, "c")?)?, before: std.num.parse_f64(text_at(data, "o")?)? }))
         }
         let k = data.get("k") ?? fail std.Malformed { at: 0 }
+        // A chart's own candles can come the same way, and those of longer timeframes aren't minutes.
+        if text_at(k, "i")? != "1m" { return .None }
         .Some(.Minute { symbol, bar: charts.core.Bar {
             open_ms: (k.get("t") ?? fail std.Malformed { at: 0 }).as_i64() ?? fail std.Malformed { at: 0 }
             open: std.num.parse_f64(text_at(k, "o")?)?

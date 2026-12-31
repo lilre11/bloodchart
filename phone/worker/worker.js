@@ -3,10 +3,11 @@
 // the page at ORIGIN, and keeps nothing about who asks.
 
 const YAHOO = 'https://query1.finance.yahoo.com';
-const NAMES = /^[A-Za-z0-9.^=-]{1,24}(,[A-Za-z0-9.^=-]{1,24}){0,19}$/, WORD = /^[0-9a-z]{1,10}$/;
+/** Only stocks, as `stock_usable` in pkg/market has them: no indexes (^) or currencies (=). */
+const NAMES = /^[A-Za-z0-9.-]{1,24}(,[A-Za-z0-9.-]{1,24}){0,19}$/, WORD = /^[0-9a-z]{1,10}$/;
 /** Each question: its address, what it may say, and for how many seconds its answer is good. */
 const QUESTIONS = [
-  { path: /^\/v8\/finance\/chart\/(?:[A-Za-z0-9.^=-]|%5E|%3D){1,24}$/, may: { interval: WORD, range: WORD, period1: WORD, period2: WORD }, keep: 10 },
+  { path: /^\/v8\/finance\/chart\/[A-Za-z0-9.-]{1,24}$/, may: { interval: WORD, range: WORD, period1: WORD, period2: WORD }, keep: 10 },
   { path: /^\/v7\/finance\/spark$/, may: { symbols: NAMES, range: WORD, interval: WORD }, keep: 10 },
   { path: /^\/v1\/finance\/search$/, may: { q: /^[^\x00-\x1f]{1,60}$/, quotesCount: WORD, newsCount: WORD }, keep: 86400 },
 ];

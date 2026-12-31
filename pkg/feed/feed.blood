@@ -5,6 +5,22 @@ namespace charts.feed
 const STALE_MS: u64 = 45_000
 const ASK_MS: u64 = 25_000
 
+/// When a stream last said something, by the clock that only goes forward, and whether it was pinged since.
+struct Silence { heard_ns: u64, asked: bool = false }
+
+/// What to do about a silent stream.
+@derive(Eq, Show)
+enum Quiet { Fine, Ask, Dead }
+
+/// Looks at a stream that has nothing to say now. Says `Ask` once for each silence.
+fn Silence.look(mut s: Silence, now_ns: u64) -> Quiet {
+    let quiet = now_ns - s.heard_ns
+    if quiet >= STALE_MS * 1_000_000 { return .Dead }
+    if s.asked || quiet < ASK_MS * 1_000_000 { return .Fine }
+    s.asked = true
+    .Ask
+}
+
 /// Longest wait to hand Binance a message.
 const SEND_MS: u64 = 2000
 
@@ -16,13 +32,22 @@ fn get(url: str) -> str needs { http.Client } fails { FeedError } {
     try {
         let page = http.Client.execute(http.ClientRequest.get(url))?.filter_status_ok()?
         page.text()?
-    } catch {
-        e => {
-            let why = ""
-            e.show(mut why)
-            fail FeedError { why: why.replace("GET $url: ", "") }
-        }
-    }
+    } catch { e => fail refused(e, url) }
+}
+
+/// The same, but `.None` when Binance doesn't know a pair that was asked for, which it answers with error 400.
+fn get_known(url: str) -> Option<str> needs { http.Client } fails { FeedError } {
+    try {
+        let page = http.Client.execute(http.ClientRequest.get(url))?
+        if page.status == 400 { return .None }
+        .Some(page.filter_status_ok()?.text()?)
+    } catch { e => fail refused(e, url) }
+}
+
+fn refused(e: http.ClientError, url: str) -> FeedError {
+    let why = ""
+    e.show(mut why)
+    FeedError { why: why.replace("GET $url: ", "") }
 }
 
 /// The newest candles, or those that open before `before_ms`. Empty when there are none. All there is
@@ -130,7 +155,7 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
     // Streams this connection still sends, of charts that were left.
     let left: Vec<str> = []
     let since = std.sys.Clock.now()
-    let quiet: u64 = 0
+    let silence = Silence { heard_ns: since }
     let opened = true
     loop {
         if newer(mut t, targets) is .Some(before) {
@@ -144,7 +169,7 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
             t.have_ms = .Some(last.open_ms)
             let _ = out.try_send(Event { tag: t.tag, news: .Up })
             since = std.sys.Clock.now()
-            quiet = 0
+            silence = Silence { heard_ns: since }
             opened = false
             continue
         }
@@ -159,6 +184,7 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
             }
             t.have_ms = .Some(last.open_ms)
             let _ = out.try_send(Event { tag: t.tag, news: .Up })
+            silence = Silence { heard_ns: std.sys.Clock.now() }
             continue
         }
         if !left.is_empty() && std.sys.Clock.now() - since > SETTLE_NS {
@@ -167,19 +193,24 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
         }
         let event = try { conn.next_event(http.read_deadline(std.sys.Clock.now(), LOOK_MS))? } catch {
             http.WsConnError.Transport(http.FetchError.Timeout {}) => {
-                quiet += LOOK_MS
-                if quiet >= STALE_MS { fail FeedError { why: "Binance went quiet" } }
-                if quiet == ASK_MS { try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), SEND_MS))? } catch { e => fail broken(e) } }
+                match silence.look(std.sys.Clock.now()) {
+                    .Fine => {}
+                    .Ask => try { conn.send_ping([], http.read_deadline(std.sys.Clock.now(), SEND_MS))? } catch { e => fail broken(e) }
+                    .Dead => fail FeedError { why: "Binance went quiet" }
+                }
                 continue
             }
             e => fail broken(e)
         }
-        quiet = 0
+        silence = Silence { heard_ns: std.sys.Clock.now() }
         match event {
             .Some(.Message(.Text(text))) => {
                 let .Some(b) = charts.market.parse_live(text, charts.market.wire_name(t.symbol), t.tf) else { continue }
                 // A quiet minute sends nothing, not even its close. Download what was skipped.
-                if b.open_ms > last.open_ms && !charts.market.follows(last, b, t.tf.ms()) { last = catch_up(t, out)? }
+                if b.open_ms > last.open_ms && !charts.market.follows(last, b, t.tf.ms()) {
+                    last = catch_up(t, out)?
+                    silence = Silence { heard_ns: std.sys.Clock.now() }
+                }
                 if b.open_ms < last.open_ms { continue }
                 last = b
                 t.have_ms = .Some(last.open_ms)

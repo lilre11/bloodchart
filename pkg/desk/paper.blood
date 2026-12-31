@@ -1,0 +1,103 @@
+/// Paper trading: the order being filled in, and what becomes of it. Pure.
+namespace charts.desk
+
+/// A paper order being filled in.
+pub struct Ticket { pub kind: charts.paper.Kind = .Market, pub size: str = "", pub price: str = "", pub why: str = "" }
+
+/// A market order waiting for the order book.
+pub struct Deal { pub symbol: str, pub side: charts.paper.Side, pub size: charts.paper.Size }
+
+/// The account on screen: the practice one during a replay.
+pub fn State.account(s: State) -> charts.paper.Account { if s.replay.on { s.replay.account.clone() } else { s.paper.clone() } }
+
+/// Places the order in the ticket, or says why it can't.
+fn State.trade(mut s: State, side: charts.paper.Side) {
+    s.sure = false
+    if s.deal is .Some(_) && !s.replay.on { return }
+    if s.chart.file || !charts.market.in_usdt(s.chart.symbol) {
+        s.ticket.why = "Paper trading needs a pair priced in USDT"
+        return
+    }
+    let n = s.chart.bars.len()
+    if n == 0 || (s.chart.note != "Live" && !s.replay.on) {
+        s.ticket.why = "Wait for live prices"
+        return
+    }
+    let .Some(size) = charts.paper.parse_size(s.ticket.size) else {
+        s.ticket.why = "Write an amount like 250 or 25%"
+        return
+    }
+    if s.replay.on {
+        s.practise(side, size)
+        return
+    }
+    if s.ticket.kind == .Market {
+        s.deal = .Some(Deal { symbol: s.chart.symbol.clone(), side, size })
+        s.need_book = true
+        s.ticket.why = ""
+        return
+    }
+    let .Some(price) = charts.paper.parse_price(s.ticket.price) else {
+        s.ticket.why = "Write a price like 1234.5"
+        return
+    }
+    try {
+        s.paper.place(s.chart.symbol, side, s.ticket.kind, size, price, charts.paper.exact(s.chart.bars[n - 1].close), s.now_ms)?
+        s.traded()
+    } catch { charts.paper.Refused { why } => s.ticket.why = why }
+}
+
+/// Places the order in the ticket on the practice account. Nobody kept the order book of the past,
+/// so a market order gets the closing price of the newest candle shown.
+fn State.practise(mut s: State, side: charts.paper.Side, size: charts.paper.Size) {
+    let last = charts.paper.exact(s.chart.bars[s.chart.bars.len() - 1].close)
+    let price = charts.paper.parse_price(s.ticket.price)
+    try {
+        if s.ticket.kind == .Market { s.replay.account.market(s.chart.symbol, side, size, charts.paper.flat_book(last), s.replay_ms())? }
+        else if price is .Some(p) {
+            // A moment before the next candle, so all of it counts.
+            s.replay.account.place(s.chart.symbol, side, s.ticket.kind, size, p, last, s.replay_ms() - 1)?
+        } else {
+            s.ticket.why = "Write a price like 1234.5"
+            return
+        }
+        s.ticket = Ticket { kind: s.ticket.kind }
+    } catch { charts.paper.Refused { why } => s.ticket.why = why }
+}
+
+/// Finishes a market order with the order book, or says why there is none.
+pub fn State.book(mut s: State, symbol: str, text: str, why: str) {
+    let .Some(deal) = std.mem.replace(mut s.deal, .None) else { return }
+    if deal.symbol != symbol {
+        // An answer for an order that was dropped by starting over. This one's is still coming.
+        s.deal = .Some(move deal)
+        return
+    }
+    if !why.is_empty() {
+        s.ticket.why = "No order book: $why"
+        return
+    }
+    let .Some(book) = charts.paper.parse_book(text) else {
+        s.ticket.why = "Binance sent an order book that can't be read"
+        return
+    }
+    try {
+        s.paper.market(deal.symbol, deal.side, deal.size, book, s.now_ms)?
+        s.traded()
+    } catch { charts.paper.Refused { why } => s.ticket.why = why }
+}
+
+fn State.traded(mut s: State) {
+    s.ticket.size = ""
+    s.ticket.price = ""
+    s.ticket.why = ""
+    s.relist = true
+    s.resave = true
+}
+
+/// The last price of a pair, if one is known. In a replay, that of the newest candle shown.
+pub fn State.last(s: State, symbol: str) -> Option<f64> {
+    if s.replay.on { return if symbol == s.chart.symbol { .Some(s.chart.bars[s.chart.bars.len() - 1].close) } else { .None } }
+    for q in s.quotes { if q.symbol == symbol { return .Some(q.last) } }
+    .None
+}

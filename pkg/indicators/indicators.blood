@@ -279,7 +279,12 @@ pub struct Series {
 
 pub fn Series.new(spec: Spec, bars: [charts.core.Bar]) -> Series {
     let s = Series { spec, at: Vec.with_capacity<[f64; 3]>(bars.len), before: start(spec) }
-    for i in 0..bars.len { s.add(bars, i) }
+    let c = s.before
+    for i in 0..bars.len {
+        if i + 1 == bars.len { s.before = c }
+        let now = step(spec, mut c, bars, s.at, i)
+        s.at.push(now)
+    }
     s
 }
 

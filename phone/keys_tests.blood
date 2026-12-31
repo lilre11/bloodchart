@@ -1,0 +1,156 @@
+/// A keyboard and the right button of a mouse, for those who open the page on a computer.
+namespace charts.phone
+
+const ESCAPE: u32 = 1
+const DELETE: u32 = 2
+const ENTER: u32 = 3
+const SPACE: u32 = 4
+const DOWN_KEY: u32 = 6
+const RIGHT_KEY: u32 = 7
+
+/// Presses a key without anything held, and lets the page draw.
+fn push(mut p: Phone, kind: u32, now: i64) {
+    p.key(kind, 0, false, false, false, now)
+    let _ = p.frame(390.0, 760.0, now + 1)
+}
+
+/// Types a character, with what is held.
+fn strike(mut p: Phone, ch: u8, shift: bool, ctrl: bool, alt: bool, now: i64) {
+    p.key(0, ch.to_u32(), shift, ctrl, alt, now)
+    let _ = p.frame(390.0, 760.0, now + 1)
+}
+
+/// A chart with one trendline, which is picked.
+fn lined() -> Phone {
+    let p = opened([])
+    strike(mut p, 't', false, false, true, NOW)
+    tap(mut p, 80.0, 300.0, NOW + 1000)
+    tap(mut p, 240.0, 300.0, NOW + 2000)
+    p
+}
+
+test "a slash opens the search with its box ready, and Esc closes it" {
+    let p = opened([])
+    strike(mut p, '/', false, false, false, NOW)
+    assert p.s.find == .Some("") && p.field() is .Some(_)
+    p.type_in(0, "eth", NOW + 10)
+    assert p.s.find == .Some("eth")
+    push(mut p, ESCAPE, NOW + 20)
+    assert p.s.find is .None && !p.s.covered() && p.field() is .None
+    // It opens again, empty.
+    strike(mut p, '/', false, false, false, NOW + 30)
+    assert (p.field() ?? fail std.Malformed { at: 0 }).2 == ""
+}
+
+test "Esc closes every sheet and menu, and no other key does anything under them" {
+    for name in ["Watchlist", "Draw", "Indicators", "Layouts", "More"] {
+        let p = lined()
+        assert hit(mut p, name, NOW + 3000) && p.s.covered()
+        for ch in std.bytes.of_str("/18") { strike(mut p, ch, false, false, false, NOW + 4000) }
+        strike(mut p, 'z', false, true, false, NOW + 4000)
+        strike(mut p, 't', false, false, true, NOW + 4000)
+        for kind in [DELETE, ENTER, SPACE, DOWN_KEY, RIGHT_KEY] { push(mut p, kind, NOW + 4000) }
+        assert p.s.covered() && p.s.find is .None && p.s.tool is .None && p.s.drawings.len() == 1 && p.s.chart.tf == .H1 && p.s.chart.symbol == "BTCUSDT"
+        push(mut p, ESCAPE, NOW + 5000)
+        assert !p.s.covered() && p.s.picked is .Some(_)
+    }
+}
+
+test "Esc closes a menu that a sheet opened, all at once" {
+    let p = opened([])
+    assert hit(mut p, "Draw", NOW) && hit(mut p, "Lines", NOW) && p.s.fly != .Shut
+    push(mut p, ESCAPE, NOW + 100)
+    assert !p.s.covered()
+}
+
+test "the numbers choose the timeframe, and the arrows the pair" {
+    let p = opened([])
+    for i in 0..8u64 {
+        strike(mut p, '1' + i.to_u8(), false, false, false, NOW + i.to_i64() * 100)
+        assert p.s.chart.tf == [charts.core.Timeframe.M1, .M5, .M15, .M30, .H1, .H4, .D1, .W1][i]
+    }
+    push(mut p, DOWN_KEY, NOW + 1000)
+    assert p.s.chart.symbol == "ETHUSDT"
+}
+
+test "drawings are begun, undone, redone and deleted with keys" {
+    let p = lined()
+    assert p.s.drawings.len() == 1 && p.s.picked is .Some(_)
+    strike(mut p, 'z', false, true, false, NOW + 3000)
+    assert p.s.drawings.is_empty()
+    strike(mut p, 'y', false, true, false, NOW + 3100)
+    assert p.s.drawings.len() == 1
+    strike(mut p, 'z', false, true, false, NOW + 3200)
+    strike(mut p, 'z', true, true, false, NOW + 3300)
+    assert p.s.drawings.len() == 1
+    p.s.picked = .Some(p.s.drawings[0].id)
+    push(mut p, DELETE, NOW + 3400)
+    assert p.s.drawings.is_empty()
+    // The same letter without Alt is no shortcut, and Esc puts the tool down.
+    strike(mut p, 't', false, false, false, NOW + 3500)
+    assert p.s.tool is .None
+    strike(mut p, 't', false, false, true, NOW + 3600)
+    assert p.s.tool == .Some(.Line)
+    push(mut p, ESCAPE, NOW + 3700)
+    assert p.s.tool is .None
+}
+
+test "a replay goes on with the arrow and plays with Space" {
+    let p = opened([])
+    assert hit(mut p, "More", NOW) && hit(mut p, "Replay past candles", NOW + 100)
+    tap(mut p, 150.0, 400.0, NOW + 1000)
+    assert p.s.replay.on
+    let n = p.s.chart.bars.len()
+    push(mut p, RIGHT_KEY, NOW + 2000)
+    assert p.s.chart.bars.len() == n + 1
+    // The button tapped last was "More", which Space doesn't press again.
+    push(mut p, SPACE, NOW + 2100)
+    assert p.s.replay.playing && !p.s.covered()
+    push(mut p, SPACE, NOW + 2200)
+    assert !p.s.replay.playing
+}
+
+test "Enter doesn't press the button that was tapped last" {
+    let p = opened([])
+    assert hit(mut p, "Watchlist", NOW)
+    push(mut p, ESCAPE, NOW + 100)
+    push(mut p, ENTER, NOW + 200)
+    assert !p.s.covered()
+    // A key that nobody knows does nothing.
+    push(mut p, 99, NOW + 300)
+    assert !p.s.covered()
+}
+
+test "a right click on a chart asks before it adds an alert" {
+    let p = opened([])
+    p.menu((150.0, 400.0), NOW)
+    let _ = p.frame(390.0, 760.0, NOW + 1)
+    assert p.s.fly is .Alert { .. } && p.s.alerts.is_empty() && shows(p, "Alert on BTCUSDT")
+    // Another one behind the sheet changes nothing.
+    let was = p.s.fly
+    p.menu((100.0, 100.0), NOW + 10)
+    assert p.s.fly == was
+    push(mut p, ESCAPE, NOW + 20)
+    assert !p.s.covered() && p.s.alerts.is_empty()
+}
+
+test "a right click beside the charts or on a panel does nothing, and with a tool in hand puts it down" {
+    let p = lined()
+    for y in [20.0f32, 750.0] {
+        p.menu((150.0, y), NOW + 3000)
+        assert !p.s.covered()
+    }
+    // On the bar for the picked drawing.
+    let at: Option<(f32, f32)> = .None
+    for x in texts(p) { if x.0 == "Delete" { at = .Some((x.1, x.2)) } }
+    p.menu(at ?? fail std.Malformed { at: 0 }, NOW + 3000)
+    assert !p.s.covered() && p.s.drawings.len() == 1
+    strike(mut p, 'h', false, false, true, NOW + 4000)
+    assert p.s.tool == .Some(.Level)
+    p.menu((150.0, 400.0), NOW + 5000)
+    assert p.s.tool is .None && !p.s.covered()
+    // While the left button is down, the right one waits.
+    p.finger_down((100.0, 400.0), .None, NOW + 6000)
+    p.menu((100.0, 400.0), NOW + 6010)
+    assert !p.s.covered()
+}

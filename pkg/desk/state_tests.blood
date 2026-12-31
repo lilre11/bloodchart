@@ -349,6 +349,32 @@ test "starting over takes two presses" {
     assert s.paper == charts.paper.fresh() && !s.sure
 }
 
+test "clearing the saved candles takes two presses and leaves everything else" {
+    let s = trading()
+    let _ = s.on(.TicketSize("160.16"))
+    let _ = s.on(.Trade(.Buy))
+    s.book("BTCUSDT", BOOK, "")
+    s.watched = ["BTCUSDT", "ETHUSDT"]
+    s.add_alert(s.chart.bars[0].close * 2.0)
+    s.drawings = [charts.chart.Drawing { id: 1, symbol: "BTCUSDT", shape: .Level, a: charts.chart.Point { ms: 0, price: 1.0 }, b: charts.chart.Point { ms: 0, price: 1.0 } }]
+    s.layouts = [Layout { name: "mine", symbol: "BTCUSDT", tf: "1h", indicators: [] }]
+    s.warmed = [("ETHUSDT", charts.core.Timeframe.H1)]
+    let (bars, saved) = (s.chart.bars.clone(), s.saves())
+    assert s.alerts.len() == 1 && s.paper.trades.len() == 1
+    // Esc and another tab take the first press back.
+    for back in [Msg.Escape, Msg.Tab(.Watch)] {
+        let _ = s.on(.ClearCandles)
+        assert s.sure_clear && !s.clear_candles && s.warmed.len() == 1
+        let _ = s.on(back.clone())
+        assert !s.sure_clear
+    }
+    let _ = s.on(.ClearCandles)
+    let _ = s.on(.ClearCandles)
+    assert s.clear_candles && !s.sure_clear && s.warmed.is_empty()
+    assert s.chart.bars == bars && s.saves() == saved
+    assert s.alerts.len() == 1 && s.drawings.len() == 1 && s.layouts.len() == 1 && s.paper.trades.len() == 1 && s.watched.len() == 2
+}
+
 /// Hours whose prices rise and fall, the same for the same `seed` until `turn`.
 fn waves(n: i64, turn: i64, seed: i64) -> Vec<charts.core.Bar> {
     let out: Vec<charts.core.Bar> = []
@@ -1069,6 +1095,25 @@ test "everything saved comes back, and damaged settings are left alone" {
     for x in hurt.saves() { assert x.0 != "drawings" }
 }
 
+test "saved pairs that can't be asked for are left out, and the rest comes back" {
+    let good = Layout { name: "good", symbol: "ETHUSDT", tf: "1h", indicators: [] }
+    let alerts: Vec<charts.alerts.Alert> = [charts.alerts.Alert { id: 1, symbol: "BTC/USDT", price: 1.0, above: true }, charts.alerts.Alert { id: 2, symbol: "ETHUSDT", price: 2.0, above: true }]
+    let layouts: Vec<Layout> = [Layout { name: "bad", symbol: "a b", ..good.clone() }, good.clone()]
+    let s = State { chart: Chart { symbol: "" } }
+    s.restore([("symbol", "btc&x=1"), ("timeframe", "4h"), ("alerts", charts.alerts.write(alerts)), ("layouts", std.json.encode(layouts)), ("beside", "{\"on\":true,\"symbol\":\"\",\"tf\":\"1h\"}")], Scan {})
+    assert s.chart.want == .Some(("BTCUSDT", charts.core.Timeframe.H4)) && s.trouble.is_empty() && s.unread.is_empty()
+    assert s.alerts.len() == 1 && s.alerts[0].id == 2 && s.layouts == [good]
+    assert s.beside.is_empty() && s.put_by is .None
+    // Good ones stay as they were, also a second chart that was closed.
+    let t = State { chart: Chart { symbol: "" } }
+    t.restore([("symbol", "SPYUSDT.P"), ("beside", "{\"on\":true,\"symbol\":\"ETHUSDT\",\"tf\":\"1d\"}")], Scan {})
+    assert t.chart.want is .Some(x) && x.0 == "SPYUSDT.P" && t.beside.len() == 1 && t.beside[0].symbol == "ETHUSDT"
+    let u = State { chart: Chart { symbol: "" } }
+    u.restore([("symbol", "?"), ("alerts", "nonsense"), ("beside", "{\"on\":false,\"symbol\":\"ETHUSDT\",\"tf\":\"1d\"}")], Scan {})
+    assert u.beside.is_empty() && u.put_by is .Some(_) && u.unread == ["alerts"]
+    for x in u.saves() { assert x.0 != "alerts" }
+}
+
 test "the prices are stretched by dragging, scrolling or pinching on them" {
     let s = shown(0, 300)
     let own = s.scale() ?? fail std.Malformed { at: 0 }
@@ -1263,4 +1308,14 @@ test "the time a candle has left shows for live pairs only" {
     s.chart.symbol = "BTCUSDT"
     s.chart.file = true
     assert s.chart.left(s.now_ms).is_empty()
+}
+
+test "a saved paper account with an unusable pair isn't loaded or overwritten" {
+    let a = charts.paper.fresh()
+    a.holdings.push(charts.paper.Holding { symbol: "BTC&bad=1", amount: charts.paper.exact(1.0), cost: charts.paper.exact(100.0) })
+    let s = State { chart: Chart { symbol: "" } }
+    s.restore([("paper", std.json.encode(a))], Scan {})
+    assert s.unread.contains("paper") && s.paper.holdings.is_empty()
+    assert !s.watch_list().symbols.contains("BTC&bad=1")
+    for x in s.saves() { assert x.0 != "paper" }
 }

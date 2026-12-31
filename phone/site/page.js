@@ -273,8 +273,19 @@ for (const [name, what] of [['touchstart', DOWN], ['touchmove', MOVE], ['touchen
   }, { passive: false });
 }
 // A mouse is one finger while it is pressed, and otherwise shows the candle under it.
-let pressed = false;
-screen.addEventListener('mousedown', (e) => { if (e.button === 0) { pressed = true; touch(DOWN, [e]); } });
+let pressed = false, right = false;
+screen.addEventListener('mousedown', (e) => { right = e.button === 2; if (e.button === 0) { pressed = true; touch(DOWN, [e]); } });
+// Its right button asks about an alert. A finger that rests does so by itself, so then only the browser's menu is kept away.
+screen.addEventListener('touchstart', () => { right = false; }, { passive: true });
+screen.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (!right || !wasm) return;
+  right = false;
+  const r = screen.getBoundingClientRect();
+  wasm.menu(at, e.clientX - r.left, e.clientY - r.top, Date.now());
+  turn();
+  write();
+});
 addEventListener('mousemove', (e) => { if (pressed) touch(MOVE, [e]); });
 addEventListener('mouseup', (e) => { if (pressed && e.button === 0) { pressed = false; touch(UP, []); if (e.target === screen) hover(1, e); } });
 function hover(on, e) {
@@ -322,8 +333,34 @@ function typed(what) {
   if (what !== 2) write();
 }
 box.addEventListener('input', () => typed(0));
-box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); typed(1); } });
+box.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') { e.preventDefault(); typed(1); } else if (e.key === 'Escape') { e.preventDefault(); press(KEYS.Escape); }
+});
 box.addEventListener('blur', () => { if (shown) { typed(2); shown = false; box.hidden = true; } });
+
+/** The shortcuts of the Windows app: keys by the numbers that `Phone.key` knows, and letters by what is held with them. */
+const KEYS = { Escape: 1, Delete: 2, Enter: 3, ' ': 4, ArrowUp: 5, ArrowDown: 6, ArrowRight: 7 };
+const SHIFT = 1, CTRL = 2, ALT = 4;
+const LETTERS = { [CTRL]: 'zy', [CTRL | SHIFT]: 'z', [ALT]: 'thjvcf', [ALT | SHIFT]: 'r', [CTRL | ALT]: 'hs' };
+function press(kind, letter = '', mods = 0) {
+  wasm.key(at, kind, letter ? letter.charCodeAt(0) : 0, mods, Date.now());
+  turn();
+  write();
+}
+addEventListener('keydown', (e) => {
+  if (!wasm || e.defaultPrevented || e.isComposing || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName) || !$('picture').hidden) return;
+  // AltGr writes characters, though it looks like Ctrl and Alt.
+  if (e.getModifierState?.('AltGraph')) return;
+  const mods = (e.shiftKey ? SHIFT : 0) | (e.ctrlKey || e.metaKey ? CTRL : 0) | (e.altKey ? ALT : 0);
+  if (!mods && Object.hasOwn(KEYS, e.key)) { e.preventDefault(); press(KEYS[e.key]); return; }
+  // Some keyboards need Shift for these.
+  if (!(mods & ~SHIFT) && /^[/1-8]$/.test(e.key)) { e.preventDefault(); press(0, e.key); return; }
+  // With Alt a Mac writes other characters, so then the place of the key counts.
+  const letter = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.altKey && /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : '';
+  // Everything else stays the browser's.
+  if (letter && LETTERS[mods]?.includes(letter)) { e.preventDefault(); press(0, letter, mods); }
+});
 
 // ---- What the program asks for ----
 
@@ -372,9 +409,13 @@ async function get({ id, url, keep }) {
   const kept = keep && window.caches ? await caches.open('kept').catch(() => null) : null;
   const was = kept && await kept.match(url).catch(() => null);
   if (was) {
-    const text = await was.text();
-    if (keep === 2 && Date.now() - +was.headers.get('kept') < DAY) return answer(id, 200, text);
-    if (keep === 3) return answer(id, 200, text);
+    const text = await was.text(), since = was.headers.get('kept');
+    if (keep === 3 || (keep === 2 && Date.now() - +since < DAY)) {
+      answer(id, 200, text);
+      // The oldest in line goes first, so what is used goes to the back, still as old as it was.
+      await kept.put(url, new Response(text, { headers: { kept: since } })).catch(() => {});
+      return;
+    }
     if (keep === 1) answer(id, 1, text);
   }
   if (keep === 3) return answer(id, 0, '');

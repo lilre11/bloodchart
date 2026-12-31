@@ -53,9 +53,24 @@ test "a skipped or unfinished candle asks for a download" {
 test "combined messages decode by kind" {
     let quote = parse_watch("{\"stream\":\"btcusdt@miniTicker\",\"data\":{\"e\":\"24hrMiniTicker\",\"E\":1,\"s\":\"BTCUSDT\",\"c\":\"50132.16\",\"o\":\"49720.08\",\"h\":\"1\",\"l\":\"1\",\"v\":\"1\",\"q\":\"1\"}}", false)
     assert quote is .Some(.Quote(q)) && q == Quote { symbol: "BTCUSDT", last: 50132.16, before: 49720.08 }
-    let minute = parse_watch("{\"stream\":\"btcusdt@kline_1m\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"BTCUSDT\",\"k\":{\"t\":60000,\"o\":\"1.5\",\"c\":\"1.75\",\"h\":\"2\",\"l\":\"1\",\"v\":\"9\",\"x\":true}}}", false)
+    let minute = parse_watch("{\"stream\":\"btcusdt@kline_1m\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"BTCUSDT\",\"k\":{\"t\":60000,\"i\":\"1m\",\"o\":\"1.5\",\"c\":\"1.75\",\"h\":\"2\",\"l\":\"1\",\"v\":\"9\",\"x\":true}}}", false)
     assert minute is .Some(.Minute { symbol, bar }) && symbol == "BTCUSDT" && bar.high == 2.0 && bar.closed
     assert parse_watch("{\"result\":null,\"id\":1}", false) is .None
+    // The candle of a chart on another timeframe isn't a minute.
+    assert parse_watch("{\"stream\":\"btcusdt@kline_5m\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"BTCUSDT\",\"k\":{\"t\":60000,\"i\":\"5m\",\"o\":\"1.5\",\"c\":\"1.75\",\"h\":\"2\",\"l\":\"1\",\"v\":\"9\",\"x\":true}}}", false) is .None
+}
+
+test "a long gap of minutes is cut to its newest two weeks" {
+    let now: i64 = 1_798_390_800_000
+    // 20 pages of minutes are 13 days and 21 hours.
+    let most = MAX_GAP.to_i64() * 60_000
+    assert Since { symbol: "BTCUSDT", from_ms: 0 }.recent(now) == 0
+    assert Since { symbol: "BTCUSDT", from_ms: now - 13 * DAY_MS }.recent(now) == now - 13 * DAY_MS
+    for days in [14i64, 30] { assert Since { symbol: "BTCUSDT", from_ms: now - days * DAY_MS }.recent(now) == now - most }
+}
+
+test "names that Binance refuses are told together" {
+    assert unknown([]) == "" && unknown(["OLDUSDT"]) == "Binance doesn't know OLDUSDT" && unknown(["OLDUSDT", "GONEUSDT.P"]) == "Binance doesn't know OLDUSDT, GONEUSDT.P"
 }
 
 test "starting quotes decode and streams are named" {
@@ -75,10 +90,10 @@ test "only stock, ETF, commodity and currency contracts that trade are listed" {
 
 test "a contract's name is told apart from a pair's, and Binance gets the bare one" {
     assert is_contract("SPYUSDT.P") && !is_contract("SPYBUSDT")
-    assert wire_name("SPYUSDT.P") == "SPYUSDT" && wire_name("BTCUSDT") == "BTCUSDT"
+    assert wire_name("SPYUSDT.P") == "SPYUSDT" && wire_name("BTCUSDT") == "BTCUSDT" && wire_name("BTC.PUSDT.P") == "BTC.PUSDT"
     assert in_usdt("SPYUSDT.P") && in_usdt("BTCUSDT") && !in_usdt("EURUSDUSDC.P")
     assert usable("SPYUSDT.P") && usable("BTCUSDT")
-    for bad in ["", ".P", "SPY/USDT.P", "SPY.PUSDT", "SPYUSDT.X"] { assert !usable(bad) }
+    for bad in ["", ".P", "SPY/USDT.P", "SPY.PUSDT", "BTC.PUSDT.P", "SPYUSDT.X"] { assert !usable(bad) }
 }
 
 test "pairs and contracts are watched separately" {

@@ -1,0 +1,168 @@
+/// What the phone asks Binance for, and what it makes of the answers.
+namespace charts.phone
+
+const MINUTE: i64 = 60_000
+
+/// A phone with these pairs in the watchlist and an alert at 130 on each of `alerts`, which waited since
+/// `from`. Its connection for pairs is open and nothing is answered yet.
+fn watching(watched: str, alerts: [str], from: i64) -> Phone {
+    let all: Vec<charts.alerts.Alert> = []
+    for i in 0..alerts.len { all.push(charts.alerts.Alert { id: i + 1, symbol: alerts[i].clone(), price: 130.0, above: true, from_ms: from }) }
+    let p = Phone {}
+    p.start([("watchlist", watched.clone()), ("alerts", charts.alerts.write(all))], [], letters(), NOW)
+    let _ = p.frame(390.0, 760.0, NOW)
+    // Everything is asked for again once the connection opens.
+    p.net.asks = []
+    p.net.waiting = []
+    p.stream(false, true, NOW)
+    p
+}
+
+/// Takes the questions with this in their address, and leaves the others.
+fn questions(mut p: Phone, part: str) -> Vec<Ask> {
+    let out: Vec<Ask> = []
+    for x in p.net.asks { if x.what == "get" && x.url.contains(part) { out.push(x.clone()) } }
+    p.net.asks.retain(|x| x.what != "get" || !x.url.contains(part))
+    out
+}
+
+/// Answers the questions about prices as Binance does when it doesn't know `gone`.
+fn answer_quotes(mut p: Phone, gone: str, now: i64) -> u64 {
+    let asks = questions(mut p, "/ticker/24hr")
+    for x in asks {
+        if x.url.contains("%22$gone%22") {
+            p.answer(x.id, 400, "", now)
+            continue
+        }
+        let rows: Vec<str> = []
+        for s in p.net.sides[0].list.symbols { if x.url.contains("%22$s%22") { rows.push("{\"symbol\":\"$s\",\"openPrice\":\"10\",\"lastPrice\":\"11\"}") } }
+        p.answer(x.id, 200, "[${std.text.join(rows, ",")}]", now)
+    }
+    asks.len()
+}
+
+fn priced(p: Phone, symbol: str) -> bool {
+    for q in p.s.quotes { if q.symbol == symbol { return true } }
+    false
+}
+
+/// `n` minutes from `from` on, with these highs.
+fn rows_of(from: i64, n: u64, high: f64) -> str {
+    let rows: Vec<str> = []
+    for i in 0..n { rows.push(minute_row(from + i.to_i64() * MINUTE, high)) }
+    "[${std.text.join(rows, ",")}]"
+}
+
+fn live_candle(symbol: str, tf: str, high: f64) -> str {
+    "{\"stream\":\"${std.text.ascii_lower_str(symbol)}@kline_$tf\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"$symbol\",\"k\":{\"t\":$NOW,\"s\":\"$symbol\",\"i\":\"$tf\",\"o\":\"100\",\"c\":\"100\",\"h\":\"$high\",\"l\":\"99\",\"v\":\"9\",\"x\":false}}}"
+}
+
+test "only the newest two weeks of a longer absence are asked for, and all of them" {
+    let day: i64 = 86_400_000
+    let most = charts.market.MAX_GAP.to_i64() * MINUTE
+    for days in [13i64, 14, 30] {
+        let p = watching("BTCUSDT", ["BTCUSDT"], NOW - days * day)
+        let from = NOW - std.num.min<i64>(days * day, most)
+        // The page that begins there, and then page after page up to the open minute.
+        let pages: u64 = 0
+        loop {
+            let asks = questions(mut p, "startTime")
+            if asks.is_empty() { break }
+            assert asks.len() == 1 && asks[0].url.ends_with("startTime=$from")
+            let left = ((NOW - from) / MINUTE + 1).to_u64()
+            let n = std.num.min<u64>(left, charts.market.PAGE)
+            p.answer(asks[0].id, 200, rows_of(from, n, 101.0), NOW)
+            pages += 1
+            from += n.to_i64() * MINUTE
+        }
+        assert from == NOW + MINUTE && pages == if days == 13 { 19 } else { 21 }
+        assert p.net.sides[0].missing.is_empty() && p.s.alerts[0].fired_ms == 0
+    }
+}
+
+test "a full page that ends with the open minute leaves that minute open" {
+    let p = watching("BTCUSDT", ["BTCUSDT"], NOW - 999 * MINUTE)
+    let first = questions(mut p, "startTime")
+    p.answer(first[0].id, 200, rows_of(NOW - 999 * MINUTE, 1000, 101.0), NOW)
+    let next = questions(mut p, "startTime")
+    assert next.len() == 1 && next[0].url.ends_with("startTime=$NOW")
+    p.answer(next[0].id, 200, rows_of(NOW, 1, 101.0), NOW)
+    assert questions(mut p, "startTime").is_empty() && p.net.sides[0].missing.is_empty()
+}
+
+test "a pair that Binance doesn't know leaves the watchlist its other prices" {
+    let p = watching("BTCUSDT,OLDUSDT,ETHUSDT", [], 0)
+    assert answer_quotes(mut p, "OLDUSDT", NOW) == 1
+    // Each is asked for alone now.
+    assert !priced(p, "BTCUSDT") && answer_quotes(mut p, "OLDUSDT", NOW) == 3
+    assert priced(p, "BTCUSDT") && priced(p, "ETHUSDT") && !priced(p, "OLDUSDT")
+    assert p.s.watch_down == "Binance doesn't know OLDUSDT" && p.net.sides[0].again_ms == 0
+    assert questions(mut p, "/ticker/24hr").is_empty()
+    // It is said no longer once the pair is gone from the list.
+    p.s.watched = ["BTCUSDT", "ETHUSDT"]
+    p.watch()
+    assert p.s.watch_down == "" && answer_quotes(mut p, "OLDUSDT", NOW) == 1 && p.s.watch_down == ""
+}
+
+test "a watchlist of one unknown pair is asked for once" {
+    let p = watching("OLDUSDT", [], 0)
+    assert p.net.sides[0].list.symbols == ["OLDUSDT"]
+    assert answer_quotes(mut p, "OLDUSDT", NOW) == 1 && questions(mut p, "/ticker/24hr").is_empty()
+    assert p.s.watch_down == "Binance doesn't know OLDUSDT" && p.net.sides[0].again_ms == 0
+}
+
+test "prices asked for alone that fail otherwise are asked for again, with one wait for all" {
+    let p = watching("BTCUSDT,OLDUSDT,ETHUSDT", [], 0)
+    let _ = answer_quotes(mut p, "OLDUSDT", NOW)
+    for x in questions(mut p, "/ticker/24hr") { p.answer(x.id, 0, "", NOW) }
+    assert p.s.watch_down == "no connection to Binance" && p.net.sides[0].again_ms == NOW + WAIT_MS && p.net.sides[0].wait_ms == 2 * WAIT_MS
+}
+
+test "an alert on a pair that Binance doesn't know doesn't hold up the others" {
+    let from = NOW - 10 * MINUTE
+    let p = watching("BTCUSDT", ["OLDUSDT", "BTCUSDT"], from)
+    let _ = answer_quotes(mut p, "OLDUSDT", NOW)
+    // Live minutes wait for the missed ones.
+    p.live(false, live_candle("OLDUSDT", "1m", 101.0), NOW)
+    assert p.net.sides[0].missing.len() == 2 && p.net.sides[0].held.len() == 1
+    for x in questions(mut p, "startTime") {
+        if x.url.contains("OLDUSDT") { p.answer(x.id, 400, "", NOW) } else { p.answer(x.id, 200, rows_of(from, 11, 140.0), NOW) }
+    }
+    assert p.net.sides[0].missing.is_empty() && p.net.sides[0].held.is_empty() && p.net.sides[0].again_ms == 0
+    assert p.s.alerts[0].fired_ms == 0 && p.s.alerts[1].fired_ms != 0
+    assert p.s.watch_down == "Binance doesn't know OLDUSDT" && questions(mut p, "startTime").is_empty()
+}
+
+test "a contract that Binance doesn't know is told with the contracts" {
+    let p = watching("BTCUSDT", ["OLDUSDT.P"], NOW - 10 * MINUTE)
+    p.stream(true, true, NOW)
+    for x in questions(mut p, "startTime") { p.answer(x.id, 400, "", NOW) }
+    assert p.s.contracts_down == "Binance doesn't know OLDUSDT.P" && p.s.watch_down == ""
+    assert p.net.sides[1].missing.is_empty() && p.net.sides[1].again_ms == 0
+}
+
+test "candles of a chart on 5 minutes don't count for an alert" {
+    let p = watching("BTCUSDT", ["BTCUSDT"], NOW - 10 * MINUTE)
+    for x in questions(mut p, "startTime") { p.answer(x.id, 200, rows_of(NOW - 10 * MINUTE, 11, 101.0), NOW) }
+    p.live(false, live_candle("BTCUSDT", "5m", 140.0), NOW)
+    assert p.s.alerts[0].fired_ms == 0
+    p.live(false, live_candle("BTCUSDT", "1m", 140.0), NOW)
+    assert p.s.alerts[0].fired_ms != 0
+}
+
+test "a late 400 from an earlier watchlist doesn't mark a remaining pair unknown" {
+    let from = NOW - 10 * MINUTE
+    let p = watching("BTCUSDT,OLDUSDT", ["BTCUSDT"], from)
+    let first = questions(mut p, "/ticker/24hr")
+    assert first.len() == 1
+    // Remove OLDUSDT before the earlier batch quote answer arrives.
+    p.s.watched = ["BTCUSDT"]
+    p.watch()
+    let second = questions(mut p, "/ticker/24hr")
+    assert second.len() == 1
+    // The stale 400 from the earlier batch must be ignored.
+    p.answer(first[0].id, 400, "", NOW)
+    assert p.s.watch_down == "" && p.net.sides[0].missing == ["BTCUSDT"]
+    p.answer(second[0].id, 200, "[{\"symbol\":\"BTCUSDT\",\"openPrice\":\"10\",\"lastPrice\":\"11\"}]", NOW)
+    assert priced(p, "BTCUSDT") && p.s.watch_down == ""
+}

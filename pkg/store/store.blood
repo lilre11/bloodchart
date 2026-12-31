@@ -37,6 +37,11 @@ pub fn load(symbol: str, tf: charts.core.Timeframe, before_ms: i64, limit: i64) 
     out
 }
 
+/// Deletes all saved candles. The settings stay.
+pub fn clear_candles() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM candles".exec()?
+}
+
 pub fn setting(name: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"SELECT value FROM settings WHERE name = $name".scalar_opt<str>()?
 }

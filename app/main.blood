@@ -7,6 +7,20 @@ namespace charts
 /// How often the Lua indicators' files are read again, in milliseconds.
 const LUA_POLL_MS: i64 = 1000
 
+/// Longest wait before looking at what the feed and the worker sent, in milliseconds: while something is
+/// going on, and otherwise. The mouse and the keyboard end the wait at once.
+const BUSY_WAIT_MS: u64 = 16
+const IDLE_WAIT_MS: u64 = 50
+/// How long after the last change something is still going on.
+const LATELY_MS: i64 = 500
+
+/// How long to wait. `posting` says the alarm server hasn't answered yet, and `changed_ms` is when the
+/// picture last changed.
+fn wait_ms(s: charts.desk.State, posting: bool, changed_ms: i64) -> u64 {
+    let busy = s.replay.playing || !s.trail.is_empty() || s.deal is .Some(_) || s.need_book || s.warming || posting
+    if busy || (s.now_ms - changed_ms).abs() < LATELY_MS { BUSY_WAIT_MS } else { IDLE_WAIT_MS }
+}
+
 fn draw(_id: ui.app.Main, s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw(s, mut v) }
 fn draw_picture(_id: ui.app.Main, s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw_picture(s, mut v) }
 
@@ -70,8 +84,9 @@ fn snap(mut s: charts.desk.State) needs { std.sys.Env, std.sys.Fs, ui.WindowHost
 }
 
 /// Applies everything the feed and the worker sent. Returns whether the picture changed.
-/// `lua_asked` goes down once the Lua files that were asked for have been read.
-fn drain(mut s: charts.desk.State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, targets_b: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>, mut lua_asked: bool) -> bool {
+/// `lua_asked` goes down once the Lua files that were asked for have been read, and `listing` hears of the
+/// lists of pairs.
+fn drain(mut s: charts.desk.State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, targets_b: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>, mut lua_asked: bool, mut listing: Listing) -> bool {
     let changed = false
     while answers.try_recv() is .Ok(a) {
         // Reading the Lua files every second changes the picture only when one of them changed.
@@ -89,13 +104,21 @@ fn drain(mut s: charts.desk.State, events: std.sync.Channel<charts.feed.Event>, 
                 s.page(tag, bars)
             }
             .OlderFailed { tag } => s.set_older(tag, .Failed)
-            .Symbols(list) => s.symbols = list
+            .Symbols { list, complete } => {
+                s.symbols = list
+                listing.complete = complete
+            }
+            .Listed => { listing.tried(s.now_ms); moved = false }
             .Stocks { text, list, why } => s.stocks_found(text, list, why)
             .Warmed => { s.warming = false; moved = false }
             .Book { symbol, text, why } => s.book(symbol, text, why)
             .Trouble(why) => s.trouble = why
             .Other { tag, symbol, before_ms, bars, why } => s.other_came(tag, symbol, before_ms, bars, why)
             .Post { id, link, note } => s.posted(id, link, note)
+            .Cleared => {
+                s.said = "Saved candles cleared"
+                s.said_ms = s.now_ms
+            }
             .Lua(scan) => {
                 lua_asked = false
                 moved = if scan is .Some(found) { s.reload_lua(found) } else { false }
@@ -183,14 +206,16 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
         let stocks = fork { charts.feed.watch_stocks(stock_lists, quotes) }
         let carrier = fork { carry(posts, returned) }
         let r = ui.app.Runner.open<ui.app.Main, charts.desk.Msg>()
-        r.set_idle_wait_ms(16)
-        let listed = false
+        r.set_idle_wait_ms(BUSY_WAIT_MS)
+        let listing = Listing {}
+        let posting = false
+        let changed_ms: i64 = 0
         // One read of the Lua files at a time, so they don't pile up behind other work.
         let lua_asked = false
         let lua_asked_ms: i64 = 0
         while r.next(mut s, shell, draw, update) {
             s.now_ms = std.sys.Clock.wall().ns / 1_000_000
-            let changed = drain(mut s, events, answers, targets, targets_b, asks, mut lua_asked)
+            let changed = drain(mut s, events, answers, targets, targets_b, asks, mut lua_asked, mut listing)
             if !lua_asked && s.now_ms - lua_asked_ms >= LUA_POLL_MS {
                 lua_asked = true
                 lua_asked_ms = s.now_ms
@@ -217,6 +242,11 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
                 let none = charts.feed.Target { tag: 0, symbol: "", tf: .H1, have_ms: .None }
                 let _ = if which == 0 { targets.try_send(none) } else { targets_b.try_send(none) }
             }
+            // Before anything is loaded ahead again, which would still find the old candles.
+            if s.clear_candles {
+                s.clear_candles = false
+                let _ = asks.try_send(.ClearCandles)
+            }
             for x in s.wanted() {
                 let _ = asks.try_send(.Open { tag: x.0, symbol: x.1.clone(), tf: x.2 })
                 changed = true
@@ -224,9 +254,13 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
             if s.next_warm() is .Some(next) { let _ = asks.try_send(.Warm { symbol: next.0.clone(), tf: next.1, now_ms: s.now_ms }) }
             while returns.try_recv() is .Ok(x) {
                 s.posted_back(x.status, x.text)
+                posting = false
                 changed = true
             }
-            if s.next_post() is .Some(p) { let _ = posts.try_send(p) }
+            if s.next_post() is .Some(p) {
+                posting = true
+                let _ = posts.try_send(p)
+            }
             if s.resave {
                 s.resave = false
                 for x in s.saves() { let _ = asks.try_send(.Set { name: x.0.clone(), value: x.1.clone() }) }
@@ -245,13 +279,14 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
                 if s.deal is .Some(deal) { let _ = gets.try_send(.Book(deal.symbol.clone())) }
             }
             if s.stocks_wanted() is .Some(text) { let _ = gets.try_send(.Stocks(text)) }
-            if !listed {
-                listed = true
-                let _ = gets.try_send(.Symbols)
-            }
+            if listing.due(s.find is .Some(_), s.now_ms) { let _ = gets.try_send(.Symbols) }
             for x in s.others_wanted() { let _ = gets.try_send(.Other { tag: x.0, symbol: x.1.clone(), tf: x.2, before_ms: x.3 }) }
             for x in s.older_wanted() { let _ = asks.try_send(.Older { tag: x.0, symbol: x.1.clone(), tf: x.2, before_ms: x.3 }) }
-            if changed { r.invalidate_all() }
+            if changed {
+                changed_ms = s.now_ms
+                r.invalidate_all()
+            }
+            r.set_idle_wait_ms(wait_ms(s, posting, changed_ms))
         }
         r.close()
         while s.parting() is .Some(p) { let _ = posts.try_send(p) }

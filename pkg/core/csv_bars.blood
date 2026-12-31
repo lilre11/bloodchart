@@ -12,14 +12,24 @@ fn column(names: [str], wanted: [str]) -> Option<u64> {
 }
 
 /// Reads a time as UTC milliseconds: `2026-12-27`, `2026-12-27 14:30[:00]`, or Unix seconds or
-/// milliseconds.
+/// milliseconds. A clock may end with `Z` or with how far it is ahead of UTC, like `+03:00`.
 pub fn parse_time(text: str) -> Option<i64> {
     let t = text.trim()
     if t.contains("-") {
+        // Below, places in the text are counted in bytes, which only fit letters like these.
+        if !std.text.is_ascii(t) { return .None }
+        if t.len() > 10 && t.byte(10) != ' ' && t.byte(10) != 'T' && t.byte(10) != 't' { return .None }
         let day = if t.len() > 10 { t[0..10].clone() } else { t.clone() }
-        let clock = if t.len() > 11 { t[11..t.len()].clone() } else { "00:00:00" }
-        let full = if clock.len() == 5 { "${day}T${clock}:00Z" } else if clock.ends_with("Z") { "${day}T${clock}" } else { "${day}T${clock}Z" }
-        try { .Some(std.time.parse_rfc3339(full)?.ns / 1_000_000) } catch { _ => .None }
+        let clock = if t.len() > 10 { t[11..t.len()].clone() } else { "00:00:00" }
+        let zone = "Z"
+        let n = clock.len()
+        if clock.ends_with("Z") || clock.ends_with("z") { clock = clock[0..n - 1].clone() }
+        else if n > 6 && (clock.byte(n - 6) == '+' || clock.byte(n - 6) == '-') {
+            zone = clock[n - 6..n].clone()
+            clock = clock[0..n - 6].clone()
+        }
+        if clock.len() == 5 { clock.push(":00") }
+        try { .Some(std.time.parse_rfc3339("${day}T$clock$zone")?.ns / 1_000_000) } catch { _ => .None }
     } else {
         let n = std.num.parse_i64(t) ?? return .None
         .Some(if n < 100_000_000_000 { n * 1000 } else { n })
@@ -27,7 +37,17 @@ pub fn parse_time(text: str) -> Option<i64> {
 }
 
 fn price(cell: str, line: u64) -> f64 fails { CsvError } {
-    std.num.parse_f64(cell.trim()) ?? fail CsvError { line, why: "`$cell` isn't a price; write it like 1234.56" }
+    let x = std.num.parse_f64(cell.trim()) ?? std.f64.NAN
+    if !x.is_finite() { fail CsvError { line, why: "`$cell` isn't a price; write it like 1234.56" } }
+    x
+}
+
+/// An empty cell is a candle without a known volume.
+fn volume(cell: str, line: u64) -> f64 fails { CsvError } {
+    if cell.trim().is_empty() { return 0.0 }
+    let x = std.num.parse_f64(cell.trim()) ?? std.f64.NAN
+    if !x.is_finite() || x < 0.0 { fail CsvError { line, why: "`$cell` isn't a volume; write it like 1234.56" } }
+    x
 }
 
 /// Reads candles from CSV with a header row. Needs a time or date column and open, high, low and
@@ -64,7 +84,7 @@ pub fn parse_csv(data: [u8]) -> Vec<Bar> fails { CsvError } {
             high: price(cells[need[2]], line)?
             low: price(cells[need[3]], line)?
             close: price(cells[need[4]], line)?
-            volume: if vol is .Some(i) && i < cells.len() { std.num.parse_f64(cells[i].trim()) ?? 0.0 } else { 0.0 }
+            volume: if vol is .Some(i) && i < cells.len() { volume(cells[i], line)? } else { 0.0 }
         }
         if !(b.low <= b.open && b.low <= b.close && b.high >= b.open && b.high >= b.close) {
             fail CsvError { line, why: "the high or low doesn't contain the open and close" }

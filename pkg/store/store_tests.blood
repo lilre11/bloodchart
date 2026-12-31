@@ -41,3 +41,22 @@ test "settings are replaced" {
         assert setting("symbol")? == .Some("ETHUSDT")
     }
 }
+
+test "clearing deletes every saved candle and no setting" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        // Nothing saved yet is fine too.
+        clear_candles()?
+        save("BTCUSDT", .M1, bars(0, 50))?
+        save("BTCUSDT", .H1, bars(0, 5))?
+        save("ETHUSDT", .M1, bars(0, 5))?
+        set_setting("symbol", "BTCUSDT")?
+        set_setting("alerts", "[]")?
+        clear_candles()?
+        assert sql"SELECT COUNT(*) FROM candles".scalar_opt<i64>()? == .Some(0)
+        assert sql"SELECT COUNT(*) FROM settings".scalar_opt<i64>()? == .Some(2)
+        assert setting("symbol")? == .Some("BTCUSDT") && setting("alerts")? == .Some("[]")
+        save("BTCUSDT", .M1, bars(60, 70))?
+        assert load("BTCUSDT", .M1, std.i64.MAX, 1000)? == bars(60, 70)
+    }
+}

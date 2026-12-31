@@ -15,3 +15,119 @@ test "a saved chart is loaded ahead again only when it is short, broken or old" 
     for b in hours(301, 600) { broken.push(b) }
     assert !ready(broken, step, now)
 }
+
+test "the lists of pairs are asked for until both came" {
+    let l = Listing {}
+    let now: i64 = 1_798_390_800_000
+    assert l.due(false, now) && !l.due(false, now + 1) && !l.due(true, now + 90_000)
+    // No connection: again after a while, or when the search is opened, but not again and again while it is open.
+    l.tried(now)
+    assert !l.due(true, now + 1) && !l.due(false, now + LIST_AGAIN_MS - 1) && l.due(false, now + LIST_AGAIN_MS)
+    l.tried(now)
+    assert l.due(true, now + 1)
+    l.tried(now + 2)
+    assert !l.due(true, now + 3) && l.due(true, now + 2 + LIST_AGAIN_MS)
+    l.complete = true
+    l.tried(now)
+    assert !l.due(false, now + 1) && !l.due(true, now + 10 * LIST_AGAIN_MS)
+}
+
+/// Asks for the lists of pairs. Returns how many pairs each answer has and whether that is all of them,
+/// and a 0 at the end of the try.
+fn listed(routes: Vec<http.StubRoute>) -> Vec<(u64, bool)> {
+    let gets: std.sync.Channel<Get> = std.sync.Channel.unbounded()
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
+    let out = answers.sink()
+    let got: Vec<(u64, bool)> = []
+    let _ = gets.try_send(.Symbols)
+    std.sync.Channel.close(gets)
+    provide { http.Client.Stub(http.ClientStubConfig { routes: routes.clone() }) } { download(gets, asks, out) }
+    while answers.try_recv() is .Ok(a) {
+        match a {
+            .Symbols { list, complete } => got.push((list.len(), complete))
+            .Listed => got.push((0, false))
+            _ => {}
+        }
+    }
+    std.sync.Sink.release(move out)
+    std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move gets)
+    got
+}
+
+fn says(url: str, body: str) -> http.StubRoute { http.StubRoute.text(.Get, .Url { url: url.clone() }, 200, body) }
+
+test "the end of a try is always told, and the list is complete only with both kinds" {
+    let pairs = says(charts.market.symbols_at(), "[{\"symbol\":\"BTCUSDT\",\"quoteVolume\":\"9\"}]")
+    let info = says(charts.market.contracts_at(), "{\"symbols\":[{\"symbol\":\"SPYUSDT\",\"contractType\":\"TRADIFI_PERPETUAL\",\"status\":\"TRADING\"}]}")
+    let day = says(charts.market.contracts_day_at(), "[{\"symbol\":\"SPYUSDT\",\"quoteVolume\":\"8\"}]")
+    assert listed([pairs.clone(), info.clone(), day.clone()]) == [(1, false), (2, true), (0, false)]
+    assert listed([pairs.clone()]) == [(1, false), (0, false)]
+    assert listed([info.clone(), day.clone()]) == [(1, false), (0, false)]
+    assert listed([]) == [(0, false)]
+}
+
+test "the program waits longer for news while nothing goes on" {
+    let s = charts.desk.State { chart: charts.desk.Chart { symbol: "BTCUSDT" }, now_ms: 1_000_000 }
+    assert wait_ms(s, false, 0) == IDLE_WAIT_MS && wait_ms(s, true, 0) == BUSY_WAIT_MS
+    assert wait_ms(s, false, s.now_ms - LATELY_MS + 1) == BUSY_WAIT_MS && wait_ms(s, false, s.now_ms - LATELY_MS) == IDLE_WAIT_MS
+    s.warming = true
+    assert wait_ms(s, false, 0) == BUSY_WAIT_MS
+    s.warming = false
+    s.trail = [(1.0, 1.0, s.now_ms)]
+    assert wait_ms(s, false, 0) == BUSY_WAIT_MS
+    s.trail = []
+    s.replay.playing = true
+    assert wait_ms(s, false, 0) == BUSY_WAIT_MS
+}
+
+/// What `work` made of some requests: its answers, what it had downloaded, and what is saved after.
+struct Worked { answers: Vec<Answer> = [], gets: Vec<Get> = [], candles: Option<u64> = .None, symbol: Option<str> = .None }
+
+/// Has `work` answer these. Without `tables` the database can't be used.
+fn worked(tables: bool, all: Vec<Ask>) -> Worked needs { sql.Db, std.sys.Fs } {
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    let gets: std.sync.Channel<Get> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
+    let out = answers.sink()
+    for x in all { let _ = asks.try_send(x.clone()) }
+    std.sync.Channel.close(asks)
+    let did = Worked {}
+    if tables { try { charts.store.prepare()? } catch { _ => {} } }
+    work(asks, gets, out)
+    did.candles = try { .Some(charts.store.load("BTCUSDT", .H1, std.i64.MAX, 1000)?.len()) } catch { _ => .None }
+    did.symbol = try { charts.store.setting("symbol")? } catch { _ => .None }
+    while answers.try_recv() is .Ok(a) { did.answers.push(a) }
+    while gets.try_recv() is .Ok(g) { did.gets.push(g) }
+    std.sync.Sink.release(move out)
+    std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move gets)
+    std.sync.Channel.release(move asks)
+    did
+}
+
+test "clearing deletes the candles, keeps the settings, and older ones are then downloaded" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let before: i64 = 600 * 3_600_000
+        let did = worked(true, [
+            .Save { symbol: "BTCUSDT", tf: .H1, bars: hours(0, 600) }
+            .Set { name: "symbol", value: "BTCUSDT" }
+            .Older { tag: 1, symbol: "BTCUSDT", tf: .H1, before_ms: before }
+            .ClearCandles
+            .Older { tag: 2, symbol: "BTCUSDT", tf: .H1, before_ms: before }
+        ])
+        assert did.candles == .Some(0) && did.symbol == .Some("BTCUSDT")
+        // The first came from disk, the second has to be downloaded.
+        assert did.answers.len() == 2 && did.answers[0] is .Older { tag: 1, .. } && did.answers[1] is .Cleared
+        assert did.gets.len() == 1 && did.gets[0] is .Older { tag: 2, before_ms: 2_160_000_000, .. }
+    }
+}
+
+test "clearing that fails says why, not that it worked" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let did = worked(false, [.ClearCandles])
+        assert did.answers.len() == 1 && did.answers[0] is .Trouble(_)
+    }
+}

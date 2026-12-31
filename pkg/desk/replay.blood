@@ -1,0 +1,84 @@
+/// Replay: past candles shown again one at a time, with a practice account to trade them. Pure.
+namespace charts.desk
+
+/// Speeds of a replay, in candles a second.
+pub const SPEEDS: [i64; 3] = [1, 3, 10]
+
+/// Past candles being shown again one at a time, and a practice account to trade them with.
+pub struct Replay {
+    pub on: bool = false
+    /// The user is choosing the first candle.
+    pub picking: bool = false
+    /// Every candle there is. The chart's `bars` are always the first ones of these, so nothing that
+    /// reads the chart can see ahead.
+    pub all: Vec<charts.core.Bar> = []
+    pub playing: bool = false
+    pub speed: i64 = 1
+    /// When the next candle is due while playing.
+    pub due_ms: i64 = 0
+    pub account: charts.paper.Account = charts.paper.fresh()
+    pub why: str = ""
+}
+
+/// Starts a replay with candle `i` as the last one shown.
+fn State.start_replay(mut s: State, i: u64) {
+    let all = s.chart.bars.clone()
+    // The newest candle may still be changing.
+    if all.len() > 0 && !all[all.len() - 1].closed { all = all[0..all.len() - 1].to_vec() }
+    if i + 1 >= all.len() {
+        s.replay.why = "Pick an earlier candle"
+        return
+    }
+    s.chart.bars = all[0..i + 1].to_vec()
+    s.replay = Replay { on: true, all }
+    s.arrange()
+    s.ticket.why = ""
+    s.sure = false
+    s.placed = []
+    s.chart.rework()
+    s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
+    s.chart.moved()
+}
+
+/// Shows the next candle of a replay and checks the practice orders against it.
+fn State.next_bar(mut s: State) {
+    let n = s.chart.bars.len()
+    if !s.replay.on { return }
+    s.replay.why = ""
+    if n < s.replay.all.len() {
+        let b = s.replay.all[n]
+        s.chart.add(b)
+        for x in s.replay.account.minute(s.chart.symbol, b) { s.fills.push("Replay: $x") }
+    }
+    if s.chart.bars.len() == s.replay.all.len() {
+        s.replay.playing = false
+        s.replay.why = "No more candles"
+    }
+}
+
+/// Moves a playing replay on when it is time. Returns whether it did.
+pub fn State.play(mut s: State) -> bool {
+    if !s.replay.playing { return false }
+    let gap = 1000 / s.replay.speed
+    // A due time further away than one step means the clock was changed.
+    if s.now_ms < s.replay.due_ms && s.replay.due_ms - s.now_ms <= gap { return false }
+    s.replay.due_ms = s.now_ms + gap
+    s.next_bar()
+    true
+}
+
+/// Goes back to the present. A live chart is opened afresh, as it ignored prices in the meantime.
+fn State.leave_replay(mut s: State) {
+    let r = std.mem.replace(mut s.replay, Replay {})
+    s.arrange()
+    s.chart.bars = r.all
+    s.chart.rework()
+    s.chart.cam.right = s.chart.bars.len().to_f64() + 6.0
+    s.chart.moved()
+    s.ticket.why = ""
+    s.sure = false
+    if !s.chart.file { s.chart.want = .Some((s.chart.symbol.clone(), s.chart.tf)) }
+}
+
+/// The end of the newest candle shown, which is "now" in a replay.
+fn State.replay_ms(s: State) -> i64 { charts.core.next_open(s.chart.bars[s.chart.bars.len() - 1].open_ms, s.chart.step_ms) }

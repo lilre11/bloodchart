@@ -1,0 +1,214 @@
+/// Alerts: how they are made and dropped, and the prices and minutes they and paper orders wait for. Pure.
+namespace charts.desk
+
+fn State.alert_index(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.alerts.len() { if s.alerts[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn State.add_alert(mut s: State, price: f64) {
+    let n = s.chart.bars.len()
+    if price <= 0.0 { s.alert_why = "Write a price above 0" }
+    else if s.next_alert() is .Some(id) {
+        // From this minute on, as the pair may still be catching up on older ones. A stock's prices are
+        // late, so that one waits for the newest minute there is.
+        let from = if charts.market.is_stock(s.chart.symbol) { 0 } else { s.now_ms - s.now_ms % 60_000 + 60_000 }
+        s.push_alert(charts.alerts.Alert { id, symbol: s.chart.symbol.clone(), price, above: price >= s.chart.bars[n - 1].close, from_ms: from })
+        s.alert_text = ""
+    }
+}
+
+fn State.push_alert(mut s: State, move a: charts.alerts.Alert) {
+    a.made_ms = s.now_ms
+    s.alerts.push(move a)
+    s.alert_why = ""
+    s.relist = true
+    s.resave = true
+}
+
+/// An id for a new alert on the open pair, or `None` after saying why there can't be one.
+fn State.next_alert(mut s: State) -> Option<u64> {
+    let waiting: u64 = 0
+    let id: u64 = 1
+    for a in s.alerts {
+        if a.fired_ms == 0 { waiting += 1 }
+        id = std.num.max<u64>(id, a.id + 1)
+    }
+    if s.chart.file { s.alert_why = "Alerts need a live pair" }
+    else if s.replay.on { s.alert_why = "Alerts need live prices. Leave the replay first." }
+    else if s.chart.bars.is_empty() { s.alert_why = "Wait for the chart to load" }
+    else if waiting >= MOST_ALERTS { s.alert_why = "That's the most alerts at once: $MOST_ALERTS" }
+    else { return .Some(id) }
+    .None
+}
+
+/// The drawing at a place in the plot, if candles can close above or below it.
+fn State.alertable(s: State, p: (f64, f64)) -> Option<u64> {
+    if s.chart.file || s.replay.on || s.chart.bars.is_empty() || p.0 >= s.chart.plot_w() { return .None }
+    let d = s.drawings[s.seen_at(p)?.0]
+    let _ = d.edge(true, 0, false)?
+    .Some(d.id)
+}
+
+/// Why no alert can wait for the open chart's candles to close past a drawing, or empty. Stocks have
+/// nights without candles: lines cross those in one step, and longer candles don't start on the hour.
+pub fn State.no_close(s: State, drawing: u64) -> str {
+    let i = s.drawing(drawing) ?? return "The drawing is gone"
+    if s.chart.tf == .Mo1 { return "No closing alerts on 1M candles" }
+    if !charts.market.is_stock(s.chart.symbol) { return "" }
+    if s.drawings[i].shape.slopes() { return "No closing alerts on a stock's sloping lines" }
+    if s.chart.tf.ms() > charts.core.Timeframe.M30.ms() { return "For stocks, closing alerts need 30m or less" }
+    ""
+}
+
+/// The waiting alert for the open chart's candles to close above or below a drawing.
+pub fn State.close_alert(s: State, drawing: u64, above: bool) -> Option<u64> {
+    for a in s.alerts { if a.fired_ms == 0 && a.drawing == drawing && a.above == above && a.tf == s.chart.tf.code() { return .Some(a.id) } }
+    .None
+}
+
+fn State.toggle_close_alert(mut s: State, drawing: u64, above: bool) {
+    if s.close_alert(drawing, above) is .Some(id) {
+        let _ = s.react(.DropAlert(id))
+        return
+    }
+    let i = s.drawing(drawing) ?? return
+    if !s.no_close(drawing).is_empty() { return }
+    let .Some(id) = s.next_alert() else { return }
+    // From this minute on. A stock's prices are late, so its newest candle can be over by the clock.
+    let from = s.chart.bars[s.chart.bars.len() - 1].open_ms
+    if !charts.market.is_stock(s.chart.symbol) { from = std.num.max<i64>(from, s.now_ms - s.now_ms % 60_000) }
+    s.push_alert(charts.alerts.Alert {
+        id, symbol: s.chart.symbol.clone(), price: 0.0, above, from_ms: from
+        tf: s.chart.tf.code(), drawing, about: if s.drawings[i].shape == .Zone { "rectangle" } else { "line" }
+    })
+}
+
+/// Where an alert's drawing is at the middle of the candle that opens at `open_ms`, which is where the
+/// chart shows that candle. `None` while the drawing is deleted.
+fn State.level_of(s: State, a: charts.alerts.Alert, open_ms: i64) -> Option<f64> {
+    let tf = charts.core.timeframe(a.tf)?
+    let d = s.drawings[s.drawing(a.drawing)?]
+    if d.symbol != a.symbol { return .None }
+    d.edge(a.above, open_ms + tf.ms() / 2, s.log)
+}
+
+/// Where an alert's drawing is now.
+pub fn State.level_now(s: State, a: charts.alerts.Alert) -> Option<f64> {
+    s.level_of(a, charts.alerts.opening(s.now_ms, charts.core.timeframe(a.tf)?.ms()))
+}
+
+/// Forgets alerts on drawings that were deleted. Until the app closes they are kept, because undo can
+/// bring the drawing back. After that its id can be used again.
+pub fn State.prune_alerts(mut s: State) {
+    if s.unread.contains("drawings") { return }
+    let left: Vec<charts.alerts.Alert> = []
+    for a in s.alerts { if a.tf.is_empty() || a.fired_ms != 0 || s.drawing(a.drawing) is .Some(_) { left.push(a.clone()) } }
+    if left.len() != s.alerts.len() { s.resave = true }
+    s.alerts = move left
+}
+
+/// Asks for a pair's minutes from `from_ms` on, or from earlier when another wait is further behind.
+/// 0 means "from now", so it never is.
+fn since(mut all: Vec<charts.market.Since>, symbol: str, from_ms: i64) {
+    for i in 0..all.len() {
+        if all[i].symbol != symbol { continue }
+        let from = all[i].from_ms
+        if from_ms != 0 && (from == 0 || from_ms < from) { all[i].from_ms = from_ms }
+        return
+    }
+    all.push(charts.market.Since { symbol: symbol.clone(), from_ms })
+}
+
+/// Whether every pair named in a saved paper account can be asked for.
+fn paper_usable(a: charts.paper.Account) -> bool {
+    for o in a.orders { if !charts.market.usable(o.symbol) { return false } }
+    for h in a.holdings { if !charts.market.usable(h.symbol) { return false } }
+    for x in a.shorts { if !charts.market.usable(x.symbol) { return false } }
+    true
+}
+
+/// What the watch connections should carry: a quote for each pair listed or held, and minutes for
+/// each pair with an alert or a paper order waiting, or sold short. No stocks while those are off.
+pub fn State.watch_list(s: State) -> charts.market.Watch {
+    let minutes: Vec<charts.market.Since> = []
+    for a in s.alerts {
+        if a.fired_ms == 0 { since(mut minutes, a.symbol, a.from_ms) }
+    }
+    for o in s.paper.orders { since(mut minutes, o.symbol, o.from_ms) }
+    let symbols = s.watched.clone()
+    for h in s.paper.holdings { if !symbols.contains(h.symbol) { symbols.push(h.symbol.clone()) } }
+    for x in s.paper.shorts {
+        since(mut minutes, x.symbol, x.from_ms)
+        if !symbols.contains(x.symbol) { symbols.push(x.symbol.clone()) }
+    }
+    // Their last prices keep the newest candles of compared pairs up to date.
+    for x in s.chart.other_names() { if !symbols.contains(x) { symbols.push(x.clone()) } }
+    for c in s.beside { for x in c.other_names() { if !symbols.contains(x) { symbols.push(x.clone()) } } }
+    symbols.retain(|x| charts.market.usable(x))
+    minutes.retain(|x| charts.market.usable(x.symbol))
+    if !s.habits.stocks {
+        symbols.retain(|x| !charts.market.is_stock(x))
+        minutes.retain(|x| !charts.market.is_stock(x.symbol))
+    }
+    charts.market.Watch { symbols, minutes }
+}
+
+/// Gives a compared pair its last price.
+fn Chart.quoted(mut c: Chart, q: charts.market.Quote) {
+    for i in 0..c.others.len() {
+        let n = c.others[i].bars.len()
+        if c.others[i].symbol == q.symbol && n > 0 && !c.others[i].bars[n - 1].closed { c.others[i].bars[n - 1].close = q.last }
+    }
+}
+
+pub fn State.quote(mut s: State, q: charts.market.Quote) {
+    s.chart.quoted(q)
+    for i in 0..s.beside.len() { s.beside[i].quoted(q) }
+    for i in 0..s.quotes.len() {
+        if s.quotes[i].symbol == q.symbol {
+            s.quotes[i] = q.clone()
+            return
+        }
+    }
+    s.quotes.push(q.clone())
+}
+
+/// Checks a pair's alerts, paper orders and short against one of its minutes.
+pub fn State.minute(mut s: State, symbol: str, bar: charts.core.Bar) {
+    for i in 0..s.alerts.len() {
+        if s.alerts[i].symbol != symbol || s.alerts[i].fired_ms != 0 { continue }
+        let from = s.alerts[i].from_ms
+        let fired = false
+        if s.alerts[i].tf.is_empty() { fired = s.alerts[i].check(bar) }
+        else {
+            for x in s.alerts[i].finished(bar) {
+                let level = s.level_of(s.alerts[i], x.0) ?? continue
+                if s.alerts[i].settle(x, level) { fired = true }
+            }
+        }
+        if fired || s.alerts[i].from_ms != from { s.resave = true }
+    }
+    for o in s.paper.orders { if o.symbol == symbol && bar.closed && bar.open_ms >= o.from_ms { s.resave = true } }
+    for x in s.paper.shorts { if x.symbol == symbol && bar.closed && bar.open_ms >= x.from_ms { s.resave = true } }
+    let news = s.paper.minute(symbol, bar)
+    if news.is_empty() { return }
+    for x in news { s.fills.push(x.clone()) }
+    s.relist = true
+    s.resave = true
+}
+
+/// How many alerts have gone off and wait to be dismissed.
+pub fn State.fired(s: State) -> u64 {
+    let n: u64 = 0
+    for a in s.alerts { if a.fired_ms != 0 { n += 1 } }
+    n
+}
+
+/// Whether the lists have stocks while those are off.
+pub fn State.stocks_idle(s: State) -> bool {
+    if s.habits.stocks { return false }
+    for x in s.watched { if charts.market.is_stock(x) { return true } }
+    for a in s.alerts { if a.fired_ms == 0 && charts.market.is_stock(a.symbol) { return true } }
+    false
+}

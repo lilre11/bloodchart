@@ -159,6 +159,31 @@ pub fn Phone.type_in(mut p: Phone, what: u32, text: str, now_ms: i64) {
     if p.value_of(id, sheet) is .None { p.writing = .None }
 }
 
+/// The keys that `Phone.key` knows by number. Number 0 stands for any character.
+const KEYS: [ui.KeyIn; 8] = [.Char { ch: 0 }, .Escape, .Delete, .Enter, .Space, .Up, .Down, .Right]
+
+/// A key of a keyboard was pressed outside a box to write in: one of `KEYS`, or with `kind` 0 the character
+/// `ch`. `ctrl` is Ctrl or Cmd. While something is open over the charts only Esc counts, which closes it.
+pub fn Phone.key(mut p: Phone, kind: u32, ch: u32, shift: bool, ctrl: bool, alt: bool, now_ms: i64) {
+    if kind.to_u64() >= KEYS.len { return }
+    p.s.now_ms = now_ms
+    let key = if kind == 0 { ui.KeyIn.Char { ch } } else { KEYS[kind.to_u64()] }
+    if p.s.covered() {
+        if !(key is .Escape) { return }
+        p.give_up()
+    }
+    if key is .Escape { p.writing = .None }
+    // Else Enter and Space would press the button that was tapped last.
+    if p.writing is .None { p.send(false, .Focus { id: ui.Id.none() }) }
+    // The shortcuts are drawn with the screen, which may be older than what a finger just did.
+    p.top.invalidate()
+    p.send(false, .Key { key, mods: ui.Mods { cmd: ctrl, shift, opt: alt } })
+    // What was pressed on a chart ends when a sheet comes over it.
+    if p.s.covered() { p.give_up() }
+    p.settle()
+    p.stale = true
+}
+
 /// Draws the screen again, and the sheet if there is one.
 fn Phone.draw(mut p: Phone) {
     p.stale = false

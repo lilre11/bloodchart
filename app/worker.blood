@@ -58,6 +58,8 @@ pub enum Ask {
     Set { name: str, value: str }
     /// The Lua indicators, read again to see whether they changed.
     ReadLua(LuaPlace)
+    /// Deletes all saved candles.
+    ClearCandles
 }
 
 /// What has to be downloaded.
@@ -81,7 +83,10 @@ pub enum Answer {
     Stored { tag: u64, bars: Vec<charts.core.Bar> }
     Older { tag: u64, bars: Vec<charts.core.Bar> }
     OlderFailed { tag: u64 }
-    Symbols(Vec<charts.market.Symbol>)
+    /// The pairs. `complete` says both lists are in it, the spot pairs and the contracts.
+    Symbols { list: Vec<charts.market.Symbol>, complete: bool }
+    /// All that `Get.Symbols` asked for was tried, and the next try may come.
+    Listed
     /// The stocks found for `text`, or why there are none.
     Stocks { text: str, list: Vec<charts.market.Stock>, why: str }
     /// The order book, or why there is none.
@@ -93,6 +98,8 @@ pub enum Answer {
     Post { id: u64, link: str, note: str }
     /// The Lua indicators as `read_scripts` gives them.
     Lua(Option<charts.desk.Scan>)
+    /// The saved candles are deleted.
+    Cleared
 }
 
 fn trouble(out: std.sync.Sink<Answer>, e: sql.Error) {
@@ -114,8 +121,41 @@ fn ready(saved: [charts.core.Bar], step_ms: i64, now_ms: i64) -> bool {
     near.len >= ENOUGH && near[near.len - 1].open_ms + FRESH * step_ms >= now_ms
 }
 
+/// How long to wait before asking again for lists of pairs that didn't come.
+const LIST_AGAIN_MS: i64 = 30_000
+
+/// When to ask for the lists of pairs. They don't come while there is no connection.
+struct Listing {
+    /// They were asked for, and the answer isn't here yet.
+    asked: bool = false
+    /// Both came.
+    complete: bool = false
+    /// When the last try ended, or 0 before the first.
+    tried_ms: i64 = 0
+    /// The search was open the last time.
+    searching: bool = false
+}
+
+/// Whether to ask now: at the start, and until both came each time the search opens and once in a while.
+fn Listing.due(mut l: Listing, searching: bool, now_ms: i64) -> bool {
+    let opened = searching && !l.searching
+    l.searching = searching
+    if l.complete || l.asked { return false }
+    if !opened && l.tried_ms != 0 && (now_ms - l.tried_ms).abs() < LIST_AGAIN_MS { return false }
+    l.asked = true
+    true
+}
+
+fn Listing.tried(mut l: Listing, now_ms: i64) {
+    l.asked = false
+    l.tried_ms = now_ms
+}
+
 /// Downloads what is asked for, one after another, until `gets` closes. Candles go to `asks` to be saved.
 pub fn download(gets: std.sync.Channel<Get>, asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { http.Client } {
+    // Kept, so that another try only asks for the list that didn't come.
+    let pairs: Vec<charts.market.Symbol> = []
+    let more: Vec<charts.market.Symbol> = []
     loop {
         let next: Option<Get> = try { .Some(gets.recv()?) } catch { _ => .None }
         let .Some(get) = move next else { return }
@@ -156,10 +196,15 @@ pub fn download(gets: std.sync.Channel<Get>, asks: std.sync.Channel<Ask>, out: s
             }
             .Symbols => {
                 // The contracts take longer, and either list is useful without the other.
-                let pairs: Vec<charts.market.Symbol> = try { charts.feed.symbols()? } catch { _ => [] }
-                if !pairs.is_empty() { let _ = out.try_send(.Symbols(charts.market.busiest_first(pairs, []))) }
-                let more: Vec<charts.market.Symbol> = try { charts.feed.contracts()? } catch { _ => [] }
-                if !more.is_empty() { let _ = out.try_send(.Symbols(charts.market.busiest_first(pairs, more))) }
+                if pairs.is_empty() {
+                    pairs = try { charts.feed.symbols()? } catch { _ => [] }
+                    if !pairs.is_empty() { let _ = out.try_send(.Symbols { list: charts.market.busiest_first(pairs, more), complete: !more.is_empty() }) }
+                }
+                if more.is_empty() {
+                    more = try { charts.feed.contracts()? } catch { _ => [] }
+                    if !more.is_empty() { let _ = out.try_send(.Symbols { list: charts.market.busiest_first(pairs, more), complete: !pairs.is_empty() }) }
+                }
+                let _ = out.try_send(.Listed)
             }
         }
     }
@@ -196,6 +241,12 @@ pub fn work(asks: std.sync.Channel<Ask>, gets: std.sync.Channel<Get>, out: std.s
             }
             .Set { name, value } => {
                 try { charts.store.set_setting(name, value)? } catch { e => trouble(out, e) }
+            }
+            .ClearCandles => {
+                try {
+                    charts.store.clear_candles()?
+                    let _ = out.try_send(.Cleared)
+                } catch { e => trouble(out, e) }
             }
             .ReadLua(place) => { let _ = out.try_send(.Lua(read_scripts(place))) }
         }

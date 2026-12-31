@@ -14,6 +14,16 @@ const flat = (price) => ({ a_ms: 0, a: price, b_ms: 1, b: price, log: false });
 const make = (more) => readAlerts({ alerts: [{ id: 1, symbol: "BTCUSDT", price: 100, above: true, ...more }] })[0];
 const closing = (tf, more) => make({ id: 3, price: 0, tf, about: "line", line: flat(100), ...more });
 
+// The cases in pkg/alerts/cases_tests.blood, which the app's own rules are tested with too.
+const shared = readFileSync(new URL("../pkg/alerts/cases_tests.blood", import.meta.url), "utf8");
+for (const c of JSON.parse(/r#"([^]*?)"#/.exec(shared)[1])) test(`shared case: ${c.name}`, () => {
+  const more = { above: c.above, from_ms: c.from * MINUTE };
+  const a = c.tf ? closing(c.tf, { ...more, line: flat(c.level) }) : make({ ...more, price: c.level });
+  const fires = c.minutes.flatMap((m, i) => (check(a, bar(m.at, m.low, m.high, m.close, m.closed)) ? [i] : []));
+  assert.deepEqual([fires, a.fired_ms], [c.fires, c.fired * MINUTE]);
+  if (fires.length > 0) assert.equal(a.price, c.level);
+});
+
 // The same cases as pkg/alerts/alerts_tests.blood.
 test("a high from before the alert was made doesn't count", () => {
   const a = make();
@@ -111,6 +121,8 @@ async function fake() {
     if (req.method === "POST") {
       let t = "";
       for await (const p of req) t += p;
+      // Some servers read the message as plain text without this.
+      if (req.headers["content-type"] !== "application/json") { res.writeHead(415); return res.end(); }
       if (f.failPush > 0) { f.failPush--; res.writeHead(500); return res.end(); }
       f.sent.push(JSON.parse(t));
       return res.end("{}");
@@ -150,18 +162,18 @@ async function until(what, why) {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const KEY = "k".repeat(16);
 
-async function rig(t) {
+async function rig(t, more = {}) {
   const f = await fake();
   const dir = mkdtempSync(path.join(os.tmpdir(), "alarms-"));
   const where = { rest: `http://${f.base}`, live: `ws://${f.base}` };
-  writeFileSync(path.join(dir, "config.json"), JSON.stringify({ key: KEY, topic: "t", port: 0, ntfy: `http://${f.base}`, spot: where, contracts: where, retryMs: 20, staleMs: 400 }));
+  writeFileSync(path.join(dir, "config.json"), JSON.stringify({ key: KEY, topic: "t", port: 0, ntfy: `http://${f.base}`, spot: where, contracts: where, retryMs: 20, staleMs: 400, ...more }));
   let app = await start(dir);
   t.after(async () => { await app.stop(); f.close(); rmSync(dir, { recursive: true, force: true }); });
   const ask = async (method, url, body, key = KEY) => {
     const r = await fetch(`http://127.0.0.1:${app.port}${url}`, { method, headers: { authorization: `Bearer ${key}` }, body: body && JSON.stringify(body) });
-    return { code: r.status, open: r.headers.get("access-control-allow-origin"), ...(r.status === 204 ? {} : await r.json()) };
+    return { code: r.status, open: r.headers.get("access-control-allow-origin"), retry: r.headers.get("retry-after"), ...(r.status === 204 ? {} : await r.json()) };
   };
-  return { f, dir, ask,
+  return { f, dir, ask, server: app.server, saved: () => JSON.parse(readFileSync(path.join(dir, "state.json"), "utf8")),
     /** Sends a list until the server isn't busy any more, as the app does. */
     async put(alerts, name = "pc") {
       for (;;) { const r = await ask("PUT", `/alerts/${name}`, { alerts }); if (!r.busy) return r; await pause(10); }
@@ -299,11 +311,10 @@ test("contracts use their own names", async (t) => {
 });
 
 test("alerts and unsent messages survive a restart", async (t) => {
-  const { f, dir, put, restart } = await rig(t);
+  const { f, saved, put, restart } = await rig(t);
   await put([make(), make({ id: 2, price: 500 })]);
   f.failPush = Infinity;
   f.live("BTCUSDT", now(), 90, 101, 101);
-  const saved = () => JSON.parse(readFileSync(path.join(dir, "state.json"), "utf8"));
   await until(() => saved().outbox.length === 1, "queued message");
   assert.match((await put([make(), make({ id: 2, price: 500 })])).why, /can't send messages/);
   await restart(() => { f.failPush = 0; });
@@ -334,6 +345,85 @@ test("a test message says whether it left", async (t) => {
   assert.equal(f.sent[0].title, "Blood Charts");
   f.failPush = Infinity;
   assert.match((await ask("POST", "/test")).why, /ntfy answered 500/);
+});
+
+test("a test message that fails isn't kept", async (t) => {
+  const { f, ask, saved, restart } = await rig(t);
+  f.failPush = 1;
+  assert.match((await ask("POST", "/test")).why, /ntfy answered 500/);
+  assert.deepEqual(saved().outbox, []);
+  await restart();
+  await pause(100);
+  assert.deepEqual([saved().outbox, f.sent], [[], []]);
+});
+
+test("a test message that leaves takes stuck ones along", async (t) => {
+  const { f, ask, put, saved } = await rig(t, { retryMs: 60_000 });
+  await put([make()]);
+  f.failPush = 1;
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  await until(() => f.failPush === 0, "failed try");
+  await pause(100);
+  assert.equal(saved().outbox.length, 1);
+  assert.equal((await ask("POST", "/test")).why, "");
+  await until(() => f.sent.length === 2, "stuck message");
+  assert.deepEqual(f.sent.map((x) => x.title), ["Blood Charts", "BTCUSDT rose to 100"]);
+});
+
+test("the app isn't told to wait for an alert that already went off here", async (t) => {
+  const { f, ask, put } = await rig(t);
+  await put([make()]);
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length === 1, "message");
+  // With nothing left to watch, the feed doesn't connect again.
+  f.drop();
+  await pause(150);
+  assert.equal(f.conns.size, 0);
+  const r = await ask("PUT", "/alerts/pc", { alerts: [make()] });
+  assert.deepEqual([r.code, r.why, r.busy], [200, "", undefined]);
+});
+
+test("a device may have the name of something every object has", async (t) => {
+  const { ask, put, saved } = await rig(t);
+  assert.deepEqual([(await put([], "constructor")).code, (await put([make()], "constructor")).why], [200, ""]);
+  assert.deepEqual(Object.keys(saved().lists), ["constructor"]);
+  assert.equal((await ask("DELETE", "/alerts/constructor")).code, 200);
+  assert.deepEqual(Object.keys(saved().lists), []);
+});
+
+test("a new alert only reconnects the feed it is on", async (t) => {
+  const { f, put } = await rig(t, { staleMs: 10_000 });
+  const spot = make(), contract = make({ id: 2, symbol: "SPYUSDT.P" });
+  // How often each of them connected.
+  const count = () => {
+    const all = f.paths.filter((p) => p.includes("/stream"));
+    const contracts = all.filter((p) => p.includes("spyusdt")).length;
+    return [all.length - contracts, contracts];
+  };
+  await put([spot, contract]);
+  assert.deepEqual(count(), [1, 1]);
+  await put([{ ...spot, price: 200 }, contract]);
+  assert.deepEqual(count(), [2, 1]);
+  await put([{ ...spot, price: 200 }, { ...contract, price: 200 }]);
+  assert.deepEqual(count(), [2, 2]);
+});
+
+test("it listens where it is told to, and doesn't wait forever for a request", async (t) => {
+  const { server } = await rig(t, { host: "127.0.0.1" });
+  assert.equal(server.address().address, "127.0.0.1");
+  assert.equal(server.requestTimeout, 30_000);
+  assert.match((await rig(t)).server.address().address, /^(::|0\.0\.0\.0)$/);
+});
+
+test("guessing keys is slowed down, but the right key always gets in", async (t) => {
+  const { ask } = await rig(t);
+  const guess = () => ask("PUT", "/alerts/pc", { alerts: [] }, "x".repeat(16));
+  for (let i = 0; i < 20; i++) assert.equal((await guess()).code, 401);
+  const no = await guess();
+  assert.deepEqual([no.code, no.error, no.open], [429, "too many tries", "*"]);
+  assert(+no.retry > 0 && +no.retry <= 60);
+  assert.equal((await ask("PUT", "/alerts/pc", { alerts: [] })).code, 200);
+  assert.equal((await guess()).code, 429);
 });
 
 test("the first run makes up a key and a topic, and a weak key is refused", async (t) => {

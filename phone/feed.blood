@@ -45,6 +45,8 @@ enum Job {
     Book(str)
     Post { id: u64, link: str }
     Quotes(bool)
+    /// The price of one pair, after Binance refused the question about all of them.
+    QuoteOne(str)
     /// Minutes that an alert or a paper order missed.
     Minutes { contracts: bool, symbol: str }
     StockQuotes
@@ -81,6 +83,8 @@ struct Side {
     /// Pairs whose missed minutes aren't all here yet, and the live ones that wait for them.
     missing: Vec<str> = []
     held: Vec<(str, charts.core.Bar)> = []
+    /// Pairs that Binance doesn't know. The others go on without them.
+    unknown: Vec<str> = []
     again_ms: i64 = 0
     wait_ms: i64 = WAIT_MS
     /// The streams the page was last told.
@@ -226,7 +230,7 @@ fn Phone.tune(mut p: Phone) {
         p.net.sides[i].streams = names.clone()
         if names.is_empty() {
             p.net.sides[i].up = false
-            if contracts { p.s.contracts_down = "" } else { p.s.watch_down = "" }
+            p.side_says(contracts, "")
         }
         p.net.asks.push(Ask { what: "streams", id: i, url: "${charts.market.live(contracts)}/stream", list: names })
     }
@@ -254,6 +258,11 @@ fn Phone.refresh(mut p: Phone, contracts: bool) {
     // What the state knows now, because minutes came in since the last list was made.
     p.net.sides[i].list = p.s.watch_list().part(contracts)
     let list = copy(p.net.sides[i].list)
+    // Who is unknown is found out again.
+    let told = charts.market.unknown(p.net.sides[i].unknown)
+    p.net.sides[i].unknown = []
+    if (if contracts { p.s.contracts_down } else { p.s.watch_down }) == told { p.side_says(contracts, "") }
+    p.net.waiting.retain(|w| w.job != .Quotes(contracts) && (contracts || !(w.job is .QuoteOne(_))))
     if !list.symbols.is_empty() { p.net.get(.Quotes(contracts), charts.market.quotes_at(list.symbols, contracts), 0) }
     let behind: Vec<str> = []
     for m in list.minutes { if m.from_ms != 0 { behind.push(m.symbol.clone()) } }
@@ -262,24 +271,38 @@ fn Phone.refresh(mut p: Phone, contracts: bool) {
     for m in list.minutes {
         if m.from_ms == 0 || p.net.loading(contracts, m.symbol) { continue }
         if !p.net.sides[i].missing.contains(m.symbol) { p.net.sides[i].missing.push(m.symbol.clone()) }
-        p.net.get(.Minutes { contracts, symbol: m.symbol.clone() }, charts.market.minutes_at(m.symbol, m.from_ms), 0)
+        p.net.get(.Minutes { contracts, symbol: m.symbol.clone() }, charts.market.minutes_at(m.symbol, m.recent(p.s.now_ms)), 0)
     }
 }
 
 /// Whether missed minutes of a pair were asked for and aren't here yet.
 fn Net.loading(n: Net, contracts: bool, symbol: str) -> bool {
-    let job: Job = .Minutes { contracts, symbol: symbol.clone() }
+    n.asking(.Minutes { contracts, symbol: symbol.clone() })
+}
+
+fn Net.asking(n: Net, job: Job) -> bool {
     for x in n.waiting { if x.job == job { return true } }
     false
 }
 
 fn copy(w: charts.market.Watch) -> charts.market.Watch { charts.market.Watch { symbols: w.symbols.clone(), minutes: w.minutes.clone() } }
 
+/// Says why the lists aren't up to date, or with an empty text that they are.
+fn Phone.side_says(mut p: Phone, contracts: bool, text: str) { if contracts { p.s.contracts_down = text.clone() } else { p.s.watch_down = text.clone() } }
+
+/// Goes on without a pair that Binance doesn't know, and says so.
+fn Phone.side_lacks(mut p: Phone, contracts: bool, symbol: str) {
+    let i = index(contracts)
+    if !p.net.sides[i].unknown.contains(symbol) { p.net.sides[i].unknown.push(symbol.clone()) }
+    p.net.sides[i].missing.retain(|x| x != symbol)
+    p.net.sides[i].held.retain(|x| x.0 != symbol)
+    p.side_works(contracts)
+}
+
 /// Says that the lists can't be brought up to date, and tries again later.
 fn Phone.side_failed(mut p: Phone, contracts: bool, status: u32) {
     let i = index(contracts)
-    let text = why(status, "Binance")
-    if contracts { p.s.contracts_down = text } else { p.s.watch_down = text }
+    p.side_says(contracts, why(status, "Binance"))
     let wait = if status == 429 || status == 418 { REST_MS } else { p.net.sides[i].wait_ms }
     p.net.sides[i].again_ms = p.s.now_ms + wait
     p.net.sides[i].wait_ms = std.num.min<i64>(p.net.sides[i].wait_ms * 2, WAIT_MOST_MS)
@@ -290,7 +313,7 @@ fn Phone.side_works(mut p: Phone, contracts: bool) {
     if p.net.sides[index(contracts)].again_ms != 0 { return }
     p.net.sides[index(contracts)].wait_ms = WAIT_MS
     if !p.net.sides[index(contracts)].up { return }
-    if contracts { p.s.contracts_down = "" } else { p.s.watch_down = "" }
+    p.side_says(contracts, charts.market.unknown(p.net.sides[index(contracts)].unknown))
 }
 
 /// Takes in one minute of a pair with an alert or a paper order.
@@ -312,7 +335,7 @@ pub fn Phone.stream(mut p: Phone, contracts: bool, up: bool, now_ms: i64) {
     let i = index(contracts)
     p.net.sides[i].up = up
     let text = "no connection to Binance"
-    if !up { if contracts { p.s.contracts_down = text.clone() } else { p.s.watch_down = text.clone() } }
+    if !up { p.side_says(contracts, text) }
     for feed in 0..2u64 {
         let f = p.net.follows[feed].clone()
         if f.symbol.is_empty() || charts.market.is_stock(f.symbol) || charts.market.is_contract(f.symbol) != contracts { continue }
@@ -322,7 +345,7 @@ pub fn Phone.stream(mut p: Phone, contracts: bool, up: bool, now_ms: i64) {
         else { p.load(feed) }
     }
     if up {
-        if contracts { p.s.contracts_down = "" } else { p.s.watch_down = "" }
+        p.side_says(contracts, "")
         // Minutes asked for before the break may end before it, so all are asked for again.
         for x in p.net.sides[i].missing {
             let job: Job = .Minutes { contracts, symbol: x.clone() }
@@ -351,8 +374,6 @@ pub fn Phone.live(mut p: Phone, contracts: bool, text: str, now_ms: i64) {
             p.stale = true
         }
         .Minute { symbol, bar } => {
-            // A chart's own candles come the same way, and those of longer timeframes aren't minutes.
-            if !text.contains("@kline_1m\"") { return }
             for m in p.net.sides[index(contracts)].list.minutes {
                 if m.symbol != symbol { continue }
                 p.minute(contracts, symbol, bar)
@@ -550,13 +571,35 @@ pub fn Phone.answer(mut p: Phone, id: u64, status: u32, text: str, now_ms: i64) 
         .Book(symbol) => p.s.book(symbol, if fine { text } else { "" }, if fine { "" } else { why(status, "Binance") })
         .Post { id, link } => p.s.posted(id, link, if fine { charts.market.said(text) ?? "X post\nCan't be shown: X gave no answer that can be read" } else { "X post\nCan't be shown: ${why(status, "X")}" })
         .Quotes(contracts) => {
+            if status == 400 && !contracts {
+                // One wrong name spoils the whole question, so each is asked for alone.
+                let names = p.net.sides[0].list.symbols.clone()
+                if names.len() == 1 { p.side_lacks(false, names[0]) }
+                else { for x in names { if !p.net.asking(.QuoteOne(x.clone())) { p.net.get(.QuoteOne(x.clone()), charts.market.quotes_at([x.clone()], false), 0) } } }
+                return
+            }
             let list: Option<Vec<charts.market.Quote>> = if fine { try { .Some(charts.market.parse_quotes(text, contracts)?) } catch { _ => .None } } else { .None }
             if list is .Some(quotes) {
                 for q in quotes { if p.net.sides[index(contracts)].list.symbols.contains(q.symbol) { p.s.quote(q) } }
                 p.side_works(contracts)
             } else { p.side_failed(contracts, status) }
         }
+        .QuoteOne(symbol) => {
+            if !p.net.sides[0].list.symbols.contains(symbol) { return }
+            let list: Option<Vec<charts.market.Quote>> = if fine { try { .Some(charts.market.parse_quotes(text, false)?) } catch { _ => .None } } else { .None }
+            if status == 400 { p.side_lacks(false, symbol) }
+            else if list is .Some(quotes) {
+                for q in quotes { p.s.quote(q) }
+                p.side_works(false)
+            }
+            // The first failure has all of them asked for again.
+            else if p.net.sides[0].again_ms == 0 { p.side_failed(false, status) }
+        }
         .Minutes { contracts, symbol } => {
+            if status == 400 {
+                if p.net.sides[index(contracts)].missing.contains(symbol) { p.side_lacks(contracts, symbol) }
+                return
+            }
             let page: Option<Vec<charts.core.Bar>> = if fine { bars_in(text, false) } else { .None }
             if page is .Some(bars) { p.minutes_came(contracts, symbol, bars) } else { p.side_failed(contracts, status) }
         }
@@ -615,10 +658,10 @@ fn Phone.minutes_came(mut p: Phone, contracts: bool, symbol: str, bars: [charts.
     if !p.net.sides[i].missing.contains(symbol) { return }
     let next: i64 = 0
     for k in 0..bars.len {
-        // A page that isn't full ends at the present, so its last minute can still change.
-        let open = bars.len < charts.market.PAGE && k + 1 == bars.len
+        // A page that isn't full ends at the present, so its last minute can still change. A full one can end there too.
+        let open = k + 1 == bars.len && (bars.len < charts.market.PAGE || bars[k].open_ms + 60_000 > p.s.now_ms)
         p.s.minute(symbol, charts.core.Bar { closed: !open, ..bars[k] })
-        next = bars[k].open_ms + 60_000
+        next = bars[k].open_ms + if open { 0 } else { 60_000 }
     }
     if bars.len == charts.market.PAGE {
         p.net.get(.Minutes { contracts, symbol: symbol.clone() }, charts.market.minutes_at(symbol, next), 0)

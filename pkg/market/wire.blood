@@ -84,7 +84,7 @@ const CONTRACT: str = ".P"
 pub fn is_contract(name: str) -> bool { name.ends_with(CONTRACT) }
 
 /// The name Binance uses.
-pub fn wire_name(name: str) -> str { if is_stock(name) { yahoo_name(name) } else if is_contract(name) { name.replace(CONTRACT, "") } else { name.clone() } }
+pub fn wire_name(name: str) -> str { if is_stock(name) { yahoo_name(name) } else if is_contract(name) { name[0..name.len() - CONTRACT.len()].clone() } else { name.clone() } }
 
 /// The name this app uses for what Binance calls `name`.
 fn app_name(name: str, contracts: bool) -> str { if contracts { "$name$CONTRACT" } else { name.clone() } }

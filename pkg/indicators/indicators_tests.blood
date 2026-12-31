@@ -58,6 +58,37 @@ test "one candle at a time gives exactly the full result" {
     }
 }
 
+fn exact(a: Series, b: Series) -> bool {
+    if a.at.len() != b.at.len() { return false }
+    for i in 0..a.at.len() { for k in 0u64..3 { if a.at[i][k].to_bits() != b.at[i][k].to_bits() { return false } } }
+    true
+}
+
+test "a run worked out at once is the same to the last bit as one candle at a time" {
+    let bars = wander(403, 7)
+    for kind in KINDS {
+        for n in [0u64, 1, 2, 60, 400] {
+            let full = Series.new(usual(kind), bars[0..n])
+            let live = Series.new(usual(kind), [])
+            for i in 0..n { live.tick(bars[0..i + 1]) }
+            assert full.at.len() == n && exact(full, live)
+            // The last candle changes, and then others follow.
+            for m in std.num.max<u64>(n, 1)..n + 4 {
+                let now = bars[0..m].to_vec()
+                now[m - 1].close += 2.0
+                now[m - 1].high += 4.0
+                now[m - 1].volume += 9.0
+                full.tick(now)
+                live.tick(now)
+                assert full.at.len() == m && exact(full, live)
+                full.tick(bars[0..m])
+                live.tick(bars[0..m])
+                assert exact(full, live) && exact(full, Series.new(usual(kind), bars[0..m]))
+            }
+        }
+    }
+}
+
 test "averages worked out by hand" {
     let bars = closes([1.0f64, 2.0, 3.0, 4.0, 8.0])
     let sma = Series.new(Spec { kind: .Sma, a: 3 }, bars)

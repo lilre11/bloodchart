@@ -11,6 +11,8 @@ import { MINUTE, check, isContract, merge, message, readAlerts, wireName } from 
 /** What config.json can change. The key and the topic are made up on the first run. */
 const DEFAULTS = {
   port: 8787,
+  /** Empty listens on every address of this computer, which Docker needs. */
+  host: "",
   ntfy: "https://ntfy.sh",
   ntfy_token: "",
   spot: { rest: "https://api.binance.com/api/v3", live: "wss://stream.binance.com:9443" },
@@ -25,10 +27,12 @@ const MOST_BACK_MS = 20_000 * MINUTE;
 const MOST_BODY = 200_000;
 /** Most devices whose alerts are kept. */
 const MOST_LISTS = 10;
+/** Most wrong keys from one address in a minute, and most addresses that are counted. */
+const MOST_WRONG = 20;
+const MOST_ADDRESSES = 1000;
 const CONNECTING = "connecting";
 
 const log = (...x) => console.log(new Date().toISOString(), ...x);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const why = (e) => e?.cause?.code ?? e?.message ?? String(e);
 
 /** Replaces a file in one step, so a crash or power cut leaves the old one or the new one. */
@@ -200,6 +204,18 @@ export async function start(dir) {
     }
   }
 
+  /** Sends one phone message, or throws saying why it didn't leave. */
+  async function push(what, ms) {
+    const r = await fetch(cfg.ntfy, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cfg.ntfy_token ? { authorization: `Bearer ${cfg.ntfy_token}` } : {}) },
+      body: JSON.stringify({ topic: cfg.topic, priority: 5, tags: ["bell"], ...what }),
+      signal: AbortSignal.timeout(ms),
+    });
+    await r.body?.cancel();
+    if (!r.ok) throw new Error(`ntfy answered ${r.status}`);
+  }
+
   // Phone messages are saved before they are sent and removed after, so none is lost in between.
   let sending = null, hurry = () => {};
   function send() {
@@ -213,14 +229,7 @@ export async function start(dir) {
     let wait = cfg.retryMs;
     while (s.outbox.length > 0 && !done) {
       try {
-        const r = await fetch(cfg.ntfy, {
-          method: "POST",
-          headers: cfg.ntfy_token ? { authorization: `Bearer ${cfg.ntfy_token}` } : {},
-          body: JSON.stringify({ topic: cfg.topic, priority: 5, tags: ["bell"], ...s.outbox[0] }),
-          signal: AbortSignal.timeout(20_000),
-        });
-        await r.body?.cancel();
-        if (!r.ok) throw new Error(`ntfy answered ${r.status}`);
+        await push(s.outbox[0], 20_000);
         s.outbox.shift();
         save();
         trouble = "";
@@ -272,16 +281,17 @@ export async function start(dir) {
   /** Takes a device's list, or forgets the device when that is empty. */
   function take(name, sent) {
     const mine = Object.hasOwn(s.lists, name) ? s.lists[name] : [];
-    const watched = () => JSON.stringify(waiting().map((a) => [a.id, a.made_ms, a.symbol, a.price, a.above, a.tf]));
-    const before = watched();
+    const watched = (f) => JSON.stringify(waiting().filter((a) => isContract(a.symbol) === f.contracts).map((a) => [a.id, a.made_ms, a.symbol, a.price, a.above, a.tf]));
+    const before = feeds.map(watched);
     // An alert that has seen no price yet counts from the minute it was made in, not from the first price
     // that comes: that may be an old one that another alert missed. A device's clock may be ahead.
     for (const a of sent) if (a.from_ms === 0) a.from_ms = Math.floor(Math.min(a.made_ms || Infinity, Date.now()) / MINUTE) * MINUTE + MINUTE;
     const { alerts, news } = merge(mine, sent);
     if (alerts.length > 0) s.lists[name] = alerts; else delete s.lists[name];
     tell(news.map((a) => message(a, Date.now())));
-    if (watched() === before) return;
-    for (const f of feeds) f.refresh();
+    const changed = feeds.filter((f, i) => watched(f) !== before[i]);
+    if (changed.length === 0) return;
+    for (const f of changed) f.refresh();
     log("new alerts:", waiting().length, "waiting");
   }
 
@@ -290,6 +300,19 @@ export async function start(dir) {
     const got = Buffer.from(req.headers.authorization ?? "");
     return got.length === key.length && timingSafeEqual(got, key);
   };
+  /** The wrong keys of each address: how many, and when its minute ends. The oldest is first. */
+  const tries = new Map();
+  /** Counts a wrong key. Returns how many seconds that address has to wait, or 0. */
+  function wrong(address) {
+    const now = performance.now();
+    for (const [a, t] of tries) { if (t.until > now) break; tries.delete(a); }
+    let t = tries.get(address);
+    if (!t) {
+      if (tries.size >= MOST_ADDRESSES) tries.delete(tries.keys().next().value);
+      tries.set(address, t = { count: 0, until: now + MINUTE });
+    }
+    return ++t.count > MOST_WRONG ? Math.ceil((t.until - now) / 1000) : 0;
+  }
   async function body(req) {
     const parts = [];
     let size = 0;
@@ -304,9 +327,9 @@ export async function start(dir) {
   async function handle(req, res) {
     // Any page may ask, because only the key opens anything, and a browser never sends that by itself.
     const open = { "access-control-allow-origin": "*", "cache-control": "no-store", "x-content-type-options": "nosniff" };
-    const answer = (code, value) => {
+    const answer = (code, value, more = {}) => {
       // The rest of a request that is refused isn't read.
-      res.writeHead(code, { ...open, "content-type": "application/json", ...(req.complete ? {} : { connection: "close" }) });
+      res.writeHead(code, { ...open, "content-type": "application/json", ...(req.complete ? {} : { connection: "close" }), ...more });
       res.end(JSON.stringify(value));
     };
     if (req.method === "OPTIONS") {
@@ -314,12 +337,19 @@ export async function start(dir) {
       return res.end();
     }
     if (req.method === "GET" && req.url === "/") return answer(200, { name: "Blood Charts alarm server" });
-    if (!allowed(req)) return answer(401, { error: "the key is wrong" });
+    // The right key always gets in: behind a web server everyone may seem to have the same address.
+    if (!allowed(req)) {
+      const wait = wrong(req.socket.remoteAddress || "");
+      return wait > 0 ? answer(429, { error: "too many tries" }, { "retry-after": `${wait}` }) : answer(401, { error: "the key is wrong" });
+    }
     if (req.method === "POST" && req.url === "/test") {
-      tell([{ title: "Blood Charts", message: "This is a test. Your alerts will arrive like this one." }]);
-      // The app waits 10 seconds, and wants to know whether the message left.
-      for (let i = 0; i < 70 && s.outbox.length > 0 && !(trouble && i > 20); i++) await sleep(100);
-      return answer(200, { why: s.outbox.length === 0 ? "" : `it can't send messages (${trouble || "ntfy doesn't answer"})` });
+      // It is tried once and not kept, so it can't arrive later. The app waits 10 seconds for the answer.
+      try {
+        await push({ title: "Blood Charts", message: "This is a test. Your alerts will arrive like this one." }, 7000);
+      } catch (e) { return answer(200, { why: `it can't send messages (${why(e)})` }); }
+      // Messages that got stuck can leave now too.
+      if (s.outbox.length > 0) send();
+      return answer(200, { why: "" });
     }
     const name = /^\/alerts\/([a-z0-9-]{1,40})$/.exec(req.url)?.[1];
     if (name && req.method === "DELETE") {
@@ -332,7 +362,8 @@ export async function start(dir) {
       if (sent.length > 0 && !Object.hasOwn(s.lists, name) && Object.keys(s.lists).length >= MOST_LISTS) return answer(409, { error: `it already has ${MOST_LISTS} devices` });
       take(name, sent);
       // Connecting takes a few seconds. The app asks again then, because it may be about to close now.
-      const text = uncovered(sent);
+      // What went off here isn't watched any more, even if the app doesn't know that yet.
+      const text = uncovered(Object.hasOwn(s.lists, name) ? s.lists[name] : []);
       return answer(200, text === CONNECTING ? { why: "", busy: true } : { why: text });
     }
     answer(404, { error: "it doesn't know that question" });
@@ -346,13 +377,18 @@ export async function start(dir) {
       if (res.headersSent) res.destroy(); else res.writeHead(500, { "access-control-allow-origin": "*" }).end();
     });
   });
-  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(cfg.port, resolve); });
+  server.requestTimeout = 30_000;
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    if (cfg.host) server.listen(cfg.port, cfg.host, resolve); else server.listen(cfg.port, resolve);
+  });
   log("started on port", server.address().port, "with", waiting().length, "alerts waiting");
   if (first) console.log(help(cfg));
 
   const runs = feeds.map((f) => f.run());
   if (s.outbox.length > 0) send();
   return {
+    server,
     port: server.address().port,
     async stop() {
       done = true;

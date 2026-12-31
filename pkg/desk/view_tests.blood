@@ -94,6 +94,27 @@ test "where the picture went is told for a few seconds" {
     assert s.fade() && s.said.is_empty() && !s.fade()
 }
 
+test "the button that clears the saved candles is only in the big window" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 900.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let button = ui.key("root").child("main").child("body").child("side").child("clear")
+    let _ = w.step_with(s, mut sh, text, paint)
+    click(mut s, mut w, mut sh, text, button)
+    assert s.sure_clear && !s.clear_candles
+    click(mut s, mut w, mut sh, text, button)
+    assert !s.sure_clear && s.clear_candles
+    // The panel is the same on a phone, but for this.
+    for small in [false, true] {
+        s.small = small
+        let panel = ui.Scene.open<Msg>(4096, 390.0, 900.0)
+        let _ = panel.step_with(s, mut sh, text, { s, mut v => draw_side(s, mut v) })
+        assert panel.rect_of(ui.key("side").child("server")) is .Some(_)
+        assert panel.rect_of(ui.key("side").child("clear")) is .Some(_) == !small
+    }
+}
+
 test "the Log button changes the price scale through the real view" {
     let s = shown(0, 300)
     let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
@@ -949,4 +970,76 @@ test "on a phone two charts stand over each other, or beside each other when it 
             assert on.0 == right && on.1 == 30.0 && on.2 == 40.0
         }
     }
+}
+
+/// Where rectangles of this colour were last painted on a chart, and how big.
+fn painted(w: ui.Scene<Msg>, ink: ui.Color) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for x in w.slab.v.decl.paints { if x.mark.fill == ink { out.push(x.mark.at) } }
+    out
+}
+
+/// Whether exactly this text was last painted on a chart.
+fn written(w: ui.Scene<Msg>, text: str) -> bool {
+    let d = w.slab.v.decl
+    for x in d.paint_texts { if (try { std.text.from_utf8_slice(d.bytes[x.byte_off.to_u64()..(x.byte_off + x.byte_len).to_u64()])? } catch { _ => "" }) == text { return true } }
+    false
+}
+
+test "an alert on a close has a mark where its drawing is, and no line at 0" {
+    let s = drawn_on_15m(.Zone)
+    let id = s.drawings[0].id
+    let _ = s.on(.AlertClose { drawing: id, above: true })
+    // The scale goes down past 0.
+    s.chart.prices = .Some((150.0, -50.0))
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    assert s.alerts.len() == 1 && sc.y(0.0) > 0.0 && sc.y(0.0) < s.chart.plot_h()
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let y = sc.y(s.level_now(s.alerts[0]) ?? fail std.Malformed { at: 0 }).round().to_f32()
+    let marks = painted(w, AMBER)
+    assert painted(w, AMBER_LINE).is_empty() && marks.len() == 2
+    for m in marks { assert m.y <= y && m.y + m.h > y && m.w <= 12.0 && m.x >= s.chart.plot_w().to_f32() - 12.0 }
+    // It hides with the drawings, and goes when the alert went off.
+    s.habits.hidden = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert painted(w, AMBER).is_empty()
+    s.habits.hidden = false
+    s.alerts[0].fired_ms = 1
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert painted(w, AMBER).is_empty()
+    // An alert at a price keeps its line.
+    s.add_alert(100.0)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert painted(w, AMBER_LINE).len() == 2 && painted(w, AMBER).is_empty()
+}
+
+test "the crosshair in Stochastic's pane shows two decimals, however many the prices have" {
+    let s = shown(0, 300)
+    s.chart.bars = waves(300, 300, 5)
+    s.chart.decimals = 6
+    let _ = s.on(.AddIndicator(.Stochastic))
+    let p = panes(s.chart)[0].pane
+    let y = (p.top + 30.0).to_f32()
+    press(mut s, false, .Move { x: 300.0, y })
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let value = p.scale.price(y.to_f64() - p.top)
+    assert s.chart.decimals == 6 && written(w, charts.chart.show_price(value, 2)) && !written(w, charts.chart.show_price(value, 6))
+}
+
+test "a Lua indicator that fails on the second chart says so" {
+    let s = two()
+    assert lua_trouble(s) is .None
+    s.beside[0].scripts = [Script { file: "b.lua", name: "b", why: "no luck" }]
+    assert lua_trouble(s) == .Some("b.lua: no luck")
+    // The active chart's own trouble comes first.
+    s.chart.scripts = [Script { file: "a.lua", name: "a", why: "bad" }]
+    assert lua_trouble(s) == .Some("a.lua: bad")
 }
