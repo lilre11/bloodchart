@@ -1559,7 +1559,10 @@ fn State.add_alert(mut s: State, price: f64) {
     let n = s.chart.bars.len()
     if price <= 0.0 { s.alert_why = "Write a price above 0" }
     else if s.next_alert() is .Some(id) {
-        s.push_alert(charts.alerts.Alert { id, symbol: s.chart.symbol.clone(), price, above: price >= s.chart.bars[n - 1].close })
+        // From this minute on, as the pair may still be catching up on older ones. A stock's prices are
+        // late, so that one waits for the newest minute there is.
+        let from = if charts.market.is_stock(s.chart.symbol) { 0 } else { s.now_ms - s.now_ms % 60_000 + 60_000 }
+        s.push_alert(charts.alerts.Alert { id, symbol: s.chart.symbol.clone(), price, above: price >= s.chart.bars[n - 1].close, from_ms: from })
         s.alert_text = ""
     }
 }

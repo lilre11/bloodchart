@@ -742,6 +742,7 @@ Alerts only went off while the app was open. Now users can run a small server th
 - **Closing alerts** go with their line as two points, and the server works out its price at each candle.
 - **Closing the app** waits for the last request, but not for a server that doesn't answer. Cancelling one task cancels its whole scope in Blood, so the request has to be over before the feeds are stopped.
 - **The page's rule on connections** (`connect-src`) now allows every `https` address, because the user's server can be anywhere. Scripts still only come from the page itself.
+- **False alerts:** a new price alert could go off for prices from before it was made, while the app was still catching up on that pair for another alert. It now counts from the minute it is made, like a paper order, and one on a stock from the newest minute there is.
 - **Left out:** stocks, which would mean asking Yahoo from the server, and showing on the phone what went off on the PC.
 
 | Check | Result |

@@ -82,6 +82,7 @@ fn at_price(high: f64, close: f64, hour_minute: i64) -> charts.core.Bar {
 
 test "an alert waits on the side the price is on, then goes off once" {
     let s = shown(0, 10)
+    s.now_ms = 60_000
     let _ = s.on(.AlertText(" 5.5 "))
     let _ = s.on(.AlertEnter)
     let _ = s.on(.AlertText("1"))
@@ -95,6 +96,22 @@ test "an alert waits on the side the price is on, then goes off once" {
     assert s.fired() == 1 && s.alerts[0].fired_ms == 120_000
     let _ = s.on(.DropAlert(s.alerts[0].id))
     assert s.alerts.len() == 1 && s.fired() == 0
+}
+
+test "a new alert doesn't go off for minutes from before it was made" {
+    let s = shown(0, 10)
+    s.now_ms = 100 * 60_000 + 5_000
+    // This one waited while the app was closed, so the pair catches up from there.
+    s.alerts = [charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 50.0, above: true, from_ms: 10 * 60_000 }]
+    let _ = s.on(.AlertText("5.5"))
+    let _ = s.on(.AlertEnter)
+    for m in 10..100i64 { s.minute("BTCUSDT", at_price(9.0, 9.0, m)) }
+    // As the phone page hands on what it held back: not closed, and old.
+    s.minute("BTCUSDT", charts.core.Bar { closed: false, ..at_price(9.0, 9.0, 98) })
+    s.minute("BTCUSDT", at_price(9.0, 2.0, 100))
+    assert s.fired() == 0 && s.watch_list().minutes == [charts.market.Since { symbol: "BTCUSDT", from_ms: 101 * 60_000 }]
+    s.minute("BTCUSDT", at_price(6.0, 2.0, 101))
+    assert s.fired() == 1 && s.alerts[1].fired_ms == 101 * 60_000
 }
 
 test "a bad alert price is explained, not added" {

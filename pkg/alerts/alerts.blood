@@ -16,7 +16,7 @@ pub struct Alert {
     pub price: f64
     /// True waits for a rise to `price` or a close above the drawing, false for the opposite.
     pub above: bool
-    /// The first minute not fully checked yet; 0 until the first candle arrives.
+    /// The first minute not fully checked yet; 0 until the current minute arrives.
     pub from_ms: i64 = 0
     /// The minute it went off, or the end of the candle that set it off, or 0.
     pub fired_ms: i64 = 0
@@ -32,12 +32,16 @@ pub struct Alert {
 }
 
 /// The highest and lowest price that count in one 1-minute candle, or `None` for one already checked.
-/// `from_ms` is the first minute not fully checked yet; 0 means none has been seen.
+/// `from_ms` is the first minute not fully checked yet; 0 waits for the current minute, the one that
+/// isn't closed, because the closed ones can be older than the wait.
 ///
 /// A whole minute counts by its high and low, so a spike between two updates isn't missed. The
 /// minute the wait began in counts by its last price only: its high may be older than the wait.
 pub fn reach(mut from_ms: i64, minute: charts.core.Bar) -> Option<(f64, f64)> {
-    if from_ms == 0 { from_ms = minute.open_ms + MINUTE }
+    if from_ms == 0 {
+        if minute.closed { return .None }
+        from_ms = minute.open_ms + MINUTE
+    }
     if minute.open_ms < from_ms - MINUTE { return .None }
     if minute.open_ms < from_ms { return .Some((minute.close, minute.close)) }
     if minute.closed { from_ms = minute.open_ms + MINUTE }

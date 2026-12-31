@@ -18,7 +18,10 @@ export const wireName = (name) => (isContract(name) ? name.slice(0, -CONTRACT.le
 
 /** The highest and lowest price that count in a 1-minute candle, or null for one already checked. */
 function reach(a, m) {
-  if (a.from_ms === 0) a.from_ms = m.open_ms + MINUTE;
+  if (a.from_ms === 0) {
+    if (m.closed) return null;
+    a.from_ms = m.open_ms + MINUTE;
+  }
   if (m.open_ms < a.from_ms - MINUTE) return null;
   // The minute the wait began in counts by its last price only: its high may be older than the wait.
   if (m.open_ms < a.from_ms) return [m.close, m.close];

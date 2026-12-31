@@ -1,10 +1,8 @@
 # Alarm server
 
-Watches your Blood Charts alerts while the app is closed, and sends a message to your phone when one goes off. It is optional: without it, alerts go off while the app is open.
+Watches your Blood Charts alerts while the app is closed, and sends a message to your phone when one goes off. It is optional: without it, alerts go off while the app is open. It needs Blood Charts 1.4.0 or newer.
 
 You run it yourself, on anything that stays on: an old PC, a Raspberry Pi, a home server or a rented one. Nobody else is involved except Binance, for the prices, and [ntfy](https://ntfy.sh), which brings the messages.
-
-> Blood Charts 1.3.0 can't connect to it yet. Until the next release, [build the app](../README.md#build-it) yourself.
 
 ## Set it up
 
