@@ -98,7 +98,7 @@ pub fn draw_sheet(s: State, mut v: ui.View<Msg>) {
 /// The drawing tools and what helps with them, as icons with their names.
 fn draw_tiles(s: State, mut v: ui.View<Msg>) {
     let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), pressed_bg: .Some(HOVER), radius: 8.0 })
-    let on = s.themed(mut v, ui.Style { bg: .Some(DRAWN), radius: 8.0 })
+    let on = s.themed(mut v, ui.Style { bg: .Some(ACCENT), radius: 8.0 })
     v.col("tiles", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         for row in 0..rows_of(BUTTONS.len) {
             v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: TILE_H.to_f32() }, gap: 4.0 }) { mut v =>
@@ -123,15 +123,13 @@ fn draw_tiles(s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw_frames(s: State, mut v: ui.View<Msg>) {
-    let off = s.themed(mut v, ui.Style { bg: .Some(PANEL), pressed_bg: .Some(HOVER), radius: 8.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let on = s.themed(mut v, ui.Style { bg: .Some(DRAWN), radius: 8.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
     for row in 0..rows_of(charts.core.TIMEFRAMES.len) {
         v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: FRAME_H.to_f32() }, gap: 4.0 }) { mut v =>
             for i in row * ACROSS..(row + 1) * ACROSS {
                 if i >= charts.core.TIMEFRAMES.len { v.spacer("none $i", .Fill, .Fixed { pt: 1.0 }) }
                 else {
                     let tf = charts.core.TIMEFRAMES[i]
-                    v.button_box(tf.code(), tf.code(), .Fill, .Fixed { pt: FRAME_H.to_f32() }, if tf == s.chart.tf { on } else { off }, .Frame(tf))
+                    full_button(tf.code(), tf.code(), if tf == s.chart.tf { .Primary } else { .Secondary }, .Frame(tf), mut v)
                 }
             }
         }
@@ -144,9 +142,9 @@ fn draw_more(s: State, mut v: ui.View<Msg>) {
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
     v.col("items", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         draw_looks(s, look, mut v)
-        draw_item("log", "Log scale", s.log, look, .ToggleLog, mut v)
-        if s.beside.len() > 0 || s.roomy() { draw_item("split", "Two charts", s.beside.len() > 0, look, .Split, mut v) }
-        if s.beside.len() > 0 { draw_item("link", "The same pair on both charts", s.habits.linked, look, .ToggleLink, mut v) }
+        draw_switch("log", "Log scale", s.log, .ToggleLog, mut v)
+        if s.beside.len() > 0 || s.roomy() { draw_switch("split", "Two charts", s.beside.len() > 0, .Split, mut v) }
+        if s.beside.len() > 0 { draw_switch("link", "The same pair on both charts", s.habits.linked, .ToggleLink, mut v) }
         if !s.replay.on { draw_item("replay", "Replay past candles", s.replay.picking, look, .PickReplay, mut v) }
         draw_item("picture", "Save a picture", false, look, .Picture, mut v)
         draw_item("candles file", "Open a CSV file with candles", false, look, .ChooseFile(.Candles), mut v)
@@ -160,22 +158,23 @@ fn draw_more(s: State, mut v: ui.View<Msg>) {
 /// The pair, the timeframe or the replay, and how the prices are doing.
 fn draw_small_head(s: State, mut v: ui.View<Msg>) {
     let bar = s.themed(mut v, ui.Style { bg: .Some(BG) })
-    let name = s.themed(mut v, ui.Style { bg: .Some(PANEL), pressed_bg: .Some(HOVER), radius: 8.0, color: .Some(WHITE), font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD) })
-    let off = s.themed(mut v, ui.Style { pad: ui.Insets.xy(4.0, 0.0), bg: .Some(PANEL), pressed_bg: .Some(HOVER), radius: 8.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let on = s.themed(mut v, ui.Style { pad: ui.Insets.xy(4.0, 0.0), bg: .Some(DRAWN), radius: 8.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
     let note = small_note(s)
     let word = s.themed(mut v, ui.Style { color: .Some(if note.1 { charts.chart.DOWN } else { DIM }), font: ui.Font.aligned(11.5, ui.FACE_REGULAR, .Right) })
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: bar }) { mut v =>
         if s.replay.on {
-            v.button_box("next", "Next", .Fixed { pt: 54.0 }, .Fixed { pt: 36.0 }, off, .NextBar)
-            v.button_box("play", if s.replay.playing { "Pause" } else { "Play" }, .Fixed { pt: 58.0 }, .Fixed { pt: 36.0 }, off, .PlayPause)
-            for n in SPEEDS { v.button_box("speed $n", "$n×", .Fixed { pt: 38.0 }, .Fixed { pt: 36.0 }, if s.replay.speed == n { on } else { off }, .Speed(n)) }
-            v.button_box("leave", "Leave", .Fixed { pt: 56.0 }, .Fixed { pt: 36.0 }, off, .LeaveReplay)
+            push_button("next", "Next", false, .NextBar, mut v)
+            push_button("play", if s.replay.playing { "Pause" } else { "Play" }, false, .PlayPause, mut v)
+            draw_speeds(s, mut v)
+            push_button("leave", "Leave", false, .LeaveReplay, mut v)
         } else {
-            v.button_box("symbol", s.chart.symbol, .Fixed { pt: 136.0 }, .Fixed { pt: 36.0 }, name, .OpenFind)
-            if !s.chart.file { v.button_box("frame", s.chart.tf.code(), .Fixed { pt: 48.0 }, .Fixed { pt: 36.0 }, off, .Sheet(.Frames)) }
+            let big = ui.kit.ButtonStyle { size: .Lg, fill: true }
+            v.row("pair", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug }) { mut v => ui.kit.button(mut v, "symbol", s.chart.symbol, big, .Dark, .OpenFind) }
+            if !s.chart.file { ui.kit.button(mut v, "frame", s.chart.tf.code(), ui.kit.ButtonStyle { size: .Lg }, .Dark, .Sheet(.Frames)) }
         }
-        v.text_box("note", note.0, .Fill, .Hug, word)
+        if note.0 == "Live" {
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            draw_note(note.0, word, mut v)
+        } else { v.text_box("note", note.0, .Fill, .Hug, word) }
     }
 }
 
@@ -184,7 +183,7 @@ fn small_note(s: State) -> (str, bool) {
     if !s.said.is_empty() { return (s.said.clone(), false) }
     if !s.trouble.is_empty() { return (s.trouble.clone(), true) }
     if lua_trouble(s) is .Some(why) { return ("Lua: $why", true) }
-    if s.replay.on { return (if s.replay.why.is_empty() { "${s.replay.all.len() - s.chart.bars.len()} to go" } else { s.replay.why.clone() }, false) }
+    if s.replay.on { return (if s.replay.why.is_empty() { "${s.replay.all.len() - s.chart.bars.len()}${if s.w < 350.0 { "" } else { " to go" }}" } else { s.replay.why.clone() }, false) }
     (s.chart.note.clone(), s.chart.note.starts_with("Reconnecting"))
 }
 
@@ -289,9 +288,9 @@ fn draw_small_charts(s: State, mut v: ui.View<Msg>) {
 
 /// The box to write a drawing's text in, at the top, where the keyboard doesn't cover it.
 fn draw_small_words(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
-    let panel = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 8.0, border_w: 1.0, border: .Some(LINE) })
-    let input = s.themed(mut v, ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
-    let item = s.themed(mut v, ui.Style { pad: ui.Insets.xy(4.0, 0.0), bg: .Some(DRAWN), radius: 8.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let panel = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 8.0, border_w: 1.0, border: .Some(EDGE) })
+    let input = typed(mut v, 16.0)
+    let item = s.themed(mut v, ui.Style { pad: ui.Insets.xy(4.0, 0.0), bg: .Some(ACCENT), radius: 8.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
     let wide = std.num.min<f64>(s.w - 12.0, 420.0).to_f32()
     v.row("words", ui.Box { w: .Fixed { pt: wide + 6.0 }, h: .Fixed { pt: HEADER + 56.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, right: 6.0, top: HEADER + 6.0, bottom: 6.0 }, style: panel }) { mut v =>
         v.field("text", asks_for(d.shape), d.text, ui.FieldSpec { h: .Fixed { pt: 38.0 }, style: input }) { move t => .Words(t) }

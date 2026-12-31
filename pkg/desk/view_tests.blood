@@ -9,6 +9,9 @@ fn react(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 /// The x of a place in the plot, as the window counts it.
 fn over(x: f32) -> f32 { TOOLS.to_f32() + x }
 
+/// Something in the dialog of the indicators or layouts.
+fn in_menu(key: str) -> ui.Id { ui.key("root").child("menu").child("center").child("middle").child("panel").child("all").child(key) }
+
 /// Presses the middle of what has this id, as the window last showed it.
 fn click(mut s: State, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, text: ui.OutlineText, id: ui.Id) {
     let at = w.rect_of(id) ?? ui.Rect { x: -9.0, y: -9.0, w: 0.0, h: 0.0 }
@@ -165,7 +168,7 @@ test "the Lua line is added from the indicators menu through the real view" {
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.menu == .Indicators
-    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua 0")) ?? fail std.Malformed { at: 0 }
+    let row = w.rect_of(in_menu("lua 0")) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
@@ -189,7 +192,7 @@ test "a Lua file read again shows its name in the open menu through the real vie
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     assert s.menu == .Indicators
-    let row_key = ui.key("root").child("menu").child("panel").child("lua 0")
+    let row_key = in_menu("lua 0")
     // No script yet, so no row; it turns up once a file is read.
     assert w.rect_of(row_key) is .None
     assert s.reload_lua(one("name = \"Mid\" function bar(o, h, l, c) return (h + l) / 2 end"))
@@ -222,7 +225,7 @@ test "a broken Lua file keeps the row's last name in the open menu through the r
     w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let row_key = ui.key("root").child("menu").child("panel").child("lua 0")
+    let row_key = in_menu("lua 0")
     let row = w.rect_of(row_key) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
@@ -293,7 +296,7 @@ test "the Lua legend follows the mouse over the chart through the real view" {
     w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua 0")) ?? fail std.Malformed { at: 0 }
+    let row = w.rect_of(in_menu("lua 0")) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
@@ -404,7 +407,7 @@ test "the Lua pane follows the mouse through the real view" {
     w.input_with(mut s, ui.Input.Down { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: menu.x + menu.w / 2.0, y: menu.y + menu.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
-    let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua 0")) ?? fail std.Malformed { at: 0 }
+    let row = w.rect_of(in_menu("lua 0")) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
@@ -432,7 +435,7 @@ test "each Lua script has its own menu row, pane, colour and legend" {
     for i in 0..3u64 {
         w.invalidate()
         let _ = w.step_with(s, mut sh, text, paint)
-        let row = w.rect_of(ui.key("root").child("menu").child("panel").child("lua $i")) ?? fail std.Malformed { at: i }
+        let row = w.rect_of(in_menu("lua $i")) ?? fail std.Malformed { at: i }
         w.input_with(mut s, ui.Input.Down { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
         w.input_with(mut s, ui.Input.Up { x: row.x + row.w / 2.0, y: row.y + row.h / 2.0 }, paint, react)
         assert s.chart.lua_on.len() == i + 1 && s.chart.lua_shown(i)
@@ -493,7 +496,7 @@ test "two charts take the mouse and the tools through the real view" {
     w.input_with(mut s, ui.Input.Up { x: left.x + 220.0, y: 160.0 }, paint, react)
     let _ = w.step_with(s, mut sh, text, paint)
     assert !s.measuring && s.chart.measure is .Some(_) && s.beside[0].measure is .None
-    let split = w.rect_of(body.child("tools").child("split")) ?? fail std.Malformed { at: 0 }
+    let split = w.rect_of(tool_id("split")) ?? fail std.Malformed { at: 0 }
     w.input_with(mut s, ui.Input.Move { x: split.x + 5.0, y: split.y + 5.0 }, paint, react)
     w.input_with(mut s, ui.Input.Down { x: split.x + 5.0, y: split.y + 5.0 }, paint, react)
     w.input_with(mut s, ui.Input.Up { x: split.x + 5.0, y: split.y + 5.0 }, paint, react)
@@ -796,13 +799,16 @@ test "Supertrend, Stochastic and Ichimoku draw their own lines, cloud and legend
     assert clouds(s, s.chart, sc).is_empty()
 }
 
-test "the Blood theme has no blue left in the window, and is remembered" {
+test "the window has the colours of Blood's own widgets" {
+    let t = ui.Theme.dark()
+    for x in [(BG, t.bg), (PANEL, t.surface), (LINE, t.border), (TEXT, t.text), (DIM, t.muted), (ACCENT, t.accent)] {
+        for d in [x.0.r - x.1.r, x.0.g - x.1.g, x.0.b - x.1.b, x.0.a - x.1.a] { assert d.abs() < 0.001 }
+    }
+}
+
+test "the Blood theme is remembered" {
     let s = shown(0, 300)
     let _ = s.on(.ToggleTheme)
-    for c in [BG, PANEL, LINE, HOVER, TEXT, DIM, CROSS] {
-        let now = s.habits.theme.button(c)
-        assert now.r == now.g && now.g == now.b && now.a == c.a
-    }
     for x in s.saves() { if x.0 == "tools" { assert (read<Habits>(x.1) ?? Habits {}).theme == .Blood } }
     // Settings from before there were themes.
     assert (read<Habits>("{\"magnet\":false}") ?? Habits { theme: .Blood }).theme == .Dark

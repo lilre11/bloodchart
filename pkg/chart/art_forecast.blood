@@ -125,7 +125,7 @@ fn trade(mut o: Art, d: Drawing, bars: [charts.core.Bar], e: Eye) {
     for i in 0..size.len() { o.word(size[i], x, at.1 + 2.0 + i.to_f64() * 16.0, 300.0, align: .Left) }
 }
 
-const TEXT_INK: ui.Color = ui.Color.srgb(209, 212, 220, 1.0)
+const TEXT_INK: ui.Color = ui.Color.srgb(244, 244, 245, 1.0)
 
 /// Whether the price got to a forecast's target in time, once that is known.
 pub fn come_true(d: Drawing, bars: [charts.core.Bar], e: Eye) -> Option<bool> {

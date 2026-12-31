@@ -1,37 +1,25 @@
 /// The colours a chart can come in. Everything is laid out in the dark theme's colours, and the last
-/// step before painting swaps them, so nothing else has to know which theme shows.
+/// step before painting swaps them, so nothing else has to know which theme shows. Buttons, panels and
+/// the ground are in the colours of Blood's own widgets in every theme.
 namespace charts.chart
 
-/// `Blood` looks like the language's logo and website: blood red on near-black, without any blue.
+/// `Blood` has white candles for rising prices and red ones for falling prices.
 @derive(Copy, Eq, Show, std.Json)
 pub enum Theme { Dark, Blood }
 
-/// What `Blood` puts in place of the dark theme's colours. How see-through one is stays the same.
-const BLOOD: [(ui.Color, ui.Color); 10] = [
-    // Rising and falling: bone and blood, which also differ much in brightness.
-    (UP, ui.Color.srgb(242, 242, 242, 1.0)), (DOWN, ui.Color.srgb(232, 50, 76, 1.0)),
-    // The ground, the grid, panels, lines, and what is under the mouse.
-    (ui.Color.srgb(19, 23, 34, 1.0), GROUND), (GRID, ui.Color.srgb(25, 25, 25, 1.0)), (ui.Color.srgb(30, 34, 45, 1.0), ui.Color.srgb(22, 22, 22, 1.0)),
-    (ui.Color.srgb(42, 46, 57, 1.0), ui.Color.srgb(38, 38, 38, 1.0)), (ui.Color.srgb(50, 55, 70, 1.0), ui.Color.srgb(48, 48, 48, 1.0)),
-    // Words, fainter words, and the crosshair.
-    (ui.Color.srgb(209, 212, 220, 1.0), ui.Color.srgb(214, 214, 214, 1.0)), (FAINT, ui.Color.srgb(146, 146, 146, 1.0)), (SIDE_INK, ui.Color.srgb(160, 160, 160, 1.0)),
-]
-const GROUND: ui.Color = ui.Color.srgb(10, 10, 10, 1.0)
-
-/// Of buttons and menus only: what is on, and the ground of notices. Drawings are blue in every
-/// theme, because red says that a price fell.
-const BLOOD_BUTTONS: [(ui.Color, ui.Color); 2] = [(DRAWN, ui.Color.srgb(220, 31, 58, 1.0)), (ui.Color.srgb(45, 92, 190, 1.0), ui.Color.srgb(143, 21, 41, 1.0))]
+/// What `Blood` puts in place of the dark theme's colours: bone and blood, which also differ much in
+/// brightness. How see-through one is stays the same.
+const BLOOD: [(ui.Color, ui.Color); 2] = [(UP, ui.Color.srgb(242, 242, 242, 1.0)), (DOWN, ui.Color.srgb(232, 50, 76, 1.0))]
+/// The ground of a chart.
+const GROUND: ui.Color = ui.Color.srgb(17, 17, 19, 1.0)
 
 fn swapped(c: ui.Color, by: [(ui.Color, ui.Color)]) -> ui.Color {
     for x in by { if same(c, x.0) { return ui.Color { a: c.a, ..x.1 } } }
     c
 }
 
-/// The colour that shows for `c` on a chart.
+/// The colour that shows for `c`.
 pub fn Theme.ink(t: Theme, c: ui.Color) -> ui.Color { if t == .Blood { swapped(c, BLOOD) } else { c } }
-
-/// The colour that shows for `c` on a button or in a menu.
-pub fn Theme.button(t: Theme, c: ui.Color) -> ui.Color { if t == .Blood { swapped(t.ink(c), BLOOD_BUTTONS) } else { c } }
 
 /// The colour of words on a ground of `UP` or `DOWN`: white, unless that is too bright for it.
 pub fn Theme.over(t: Theme, ground: ui.Color) -> ui.Color { if t == .Blood && same(ground, UP) { GROUND } else { PLAIN } }

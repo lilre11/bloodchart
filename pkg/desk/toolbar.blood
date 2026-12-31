@@ -25,8 +25,10 @@ const GROUPS: [u64; 3] = [4, 6, 8]
 /// The lowest window that has room for the whole bar.
 const TOOLS_FROM: f64 = 576.0
 /// Sizes in the menus: their width, a line, a heading, and an icon to choose.
-const FLY_W: f64 = 262.0
+const FLY_W: f64 = 290.0
 const LINE_H: f64 = 28.0
+/// Height of a switch of `ui.kit`.
+const SWITCH_H: f64 = 42.0
 const TITLE_H: f64 = 22.0
 const PICK: f64 = 31.0
 /// The menu of icons, emojis and stickers.
@@ -57,7 +59,7 @@ fn tools_id() -> ui.Id { ui.key("root").child("main").child("body").child("tools
 /// The button with this key.
 pub fn tool_id(key: str) -> ui.Id {
     for i in 0..BUTTONS.len { if BUTTONS[i].0 == key { return tools_id().child("row ${i / 2}").child(key) } }
-    tools_id().child(key)
+    tools_id().child("rest").child(key)
 }
 
 /// The box to write in on the chart, for keyboard focus.
@@ -236,14 +238,12 @@ fn draw_tools(s: State, mut v: ui.View<Msg>) {
 
 fn draw_buttons(s: State, mut v: ui.View<Msg>) {
     let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let on = s.themed(mut v, ui.Style { bg: .Some(DRAWN), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-    let line = s.themed(mut v, ui.Style { bg: .Some(LINE) })
-    let wide = TOOLS.to_f32() - 8.0
+    let on = s.themed(mut v, ui.Style { bg: .Some(ACCENT), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
     for row in 0..tool_rows() {
         for g in GROUPS {
             if g != row { continue }
             v.col("divide $row", ui.Box { w: .Fill, h: .Fixed { pt: DIVIDE.to_f32() }, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
-                v.col("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line }) { mut _v => }
+                ui.kit.divider_h(mut v, "line", .Dark)
             }
         }
         v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: ROW.to_f32() }, gap: 2.0 }) { mut v =>
@@ -277,25 +277,32 @@ fn draw_buttons(s: State, mut v: ui.View<Msg>) {
         }
     }
     if low(s) { v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 }) } else { v.spacer("gap", .Fixed { pt: 1.0 }, .Fill) }
-    if s.beside.len() > 0 || s.roomy() { v.button_box("split", "Split", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.beside.len() > 0 { on } else { off }, .Split) }
-    v.spacer("gap 2", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
-    if s.beside.len() > 0 { v.button_box("link", "Link", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.habits.linked { on } else { off }, .ToggleLink) }
-    v.button_box("look", "Chart", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.fly == .Look { on } else { off }, .Open(.Look))
-    v.button_box("log", "Log", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.log { on } else { off }, .ToggleLog)
-    v.button_box("picture", "Picture", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, off, .Picture)
-    if !s.replay.on { v.button_box("replay", "Replay", .Fixed { pt: wide }, .Fixed { pt: 28.0 }, if s.replay.picking { on } else { off }, .PickReplay) }
+    v.col("rest", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        if s.beside.len() > 0 || s.roomy() { small_button("split", "Split", s.beside.len() > 0, .Split, mut v) }
+        if s.beside.len() > 0 { small_button("link", "Link", s.habits.linked, .ToggleLink, mut v) }
+        small_button("look", "Chart", s.fly == .Look, .Open(.Look), mut v)
+        small_button("log", "Log", s.log, .ToggleLog, mut v)
+        small_button("picture", "Picture", false, .Picture, mut v)
+        if !s.replay.on { small_button("replay", "Replay", s.replay.picking, .PickReplay, mut v) }
+    }
+}
+
+/// One of Blood's small buttons, as wide as there is room, in red while it is on.
+fn small_button(key: str, text: str, on: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    ui.kit.button(mut v, key, text, ui.kit.ButtonStyle { kind: if on { .Primary } else { .Secondary }, size: .Sm, fill: true }, .Dark, move msg)
 }
 
 /// The styles of what floats beside the bar.
 struct Flying { panel: ui.StyleId, item: ui.StyleId, on: ui.StyleId, title: ui.StyleId, text: ui.StyleId }
 
+/// As in the menus of `ui.kit`, which have no icons, stars or lines of several kinds.
 fn flying(s: State, mut v: ui.View<Msg>) -> Flying {
     Flying {
-        panel: s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 6.0, border_w: 1.0, border: .Some(LINE) })
-        item: s.themed(mut v, ui.Style { pad: ui.Insets.xy(9.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, color: .Some(TEXT), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-        on: s.themed(mut v, ui.Style { pad: ui.Insets.xy(9.0, 0.0), bg: .Some(DRAWN), radius: 5.0, color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-        title: s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
-        text: s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        panel: s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 6.0, border_w: 1.0, border: .Some(EDGE), shadow_blur: 10.0, shadow_dy: 4.0, shadow_alpha: 0.22 })
+        item: s.themed(mut v, ui.Style { pad: ui.Insets.xy(8.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(LINE), radius: 4.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        on: s.themed(mut v, ui.Style { pad: ui.Insets.xy(8.0, 0.0), bg: .Some(LINE), radius: 4.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+        title: s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
+        text: s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     }
 }
 
@@ -326,10 +333,12 @@ fn fly_tall(s: State) -> f64 {
             let (some, more) = (!s.habits.locked && !s.showing().is_empty(), s.indicators() > 0)
             if some && more { 3.0 * LINE_H } else { LINE_H }
         }
-        .Look => (5 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * LINE_H
-        .Magnet | .Sync => 3.0 * LINE_H
+        .Look => 2.0 * SWITCH_H + (3 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * LINE_H
+        .Magnet => 2.0 * LINE_H + SWITCH_H
+        .Hide => 4.0 * SWITCH_H
+        .Sync => 3.0 * LINE_H
         .Alert { drawing, .. } => if drawing == 0 { LINE_H } else if s.no_close(drawing).is_empty() { 3.0 * LINE_H } else { 2.0 * LINE_H }
-        _ => 4.0 * LINE_H
+        .Shut => 0.0
     }
 }
 
@@ -362,7 +371,7 @@ fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
         if low(s) || !v.is_hovered(tool_id(BUTTONS[i].0)) { continue }
         let top = HEADER.to_f64() + row_top(i / 2)
         v.col("beside ${BUTTONS[i].0}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: TOOLS.to_f32() + 6.0, right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>
-            v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: look.panel }) { mut v => v.text("text", tip_of(s, i), look.text) }
+            ui.kit.tooltip_with(mut v, "tip", true, tip_of(s, i), .Dark, ui.kit.TooltipConfig { max_width: 320.0, side: .Right })
         }
     }
 }
@@ -373,6 +382,9 @@ fn draw_item(key: str, text: str, on: bool, look: Flying, move msg: Msg, mut v: 
     v.on_click(move msg)
     v.describe_click_label(text)
 }
+
+/// A line that is on or off.
+fn draw_switch(key: str, text: str, on: bool, move msg: Msg, mut v: ui.View<Msg>) { ui.kit.switch_compact(mut v, key, text, on, move msg, .Dark) }
 
 /// A line with an icon before its name.
 fn draw_pictured(key: str, icon: str, text: str, on: bool, look: Flying, move msg: Msg, mut v: ui.View<Msg>) {
@@ -390,13 +402,13 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
         .Magnet => {
             draw_item("weak", "Weak magnet: when near", s.habits.magnet && !s.habits.strong, look, .Pull { strong: false }, mut v)
             draw_item("strong", "Strong magnet: always", s.habits.magnet && s.habits.strong, look, .Pull { strong: true }, mut v)
-            draw_item("lines", "Snap to indicators", s.habits.lines, look, .ToggleSnapLines, mut v)
+            draw_switch("lines", "Snap to indicators", s.habits.lines, .ToggleSnapLines, mut v)
         }
         .Hide => {
-            draw_item("drawings", "Hide drawings", s.habits.hidden, look, .Hide(.Drawings), mut v)
-            draw_item("indicators", "Hide indicators", s.habits.bare, look, .Hide(.Indicators), mut v)
-            draw_item("orders", "Hide positions and orders", s.habits.calm, look, .Hide(.Orders), mut v)
-            draw_item("everything", "Hide all of them", s.habits.hidden && s.habits.bare && s.habits.calm, look, .Hide(.All), mut v)
+            draw_switch("drawings", "Hide drawings", s.habits.hidden, .Hide(.Drawings), mut v)
+            draw_switch("indicators", "Hide indicators", s.habits.bare, .Hide(.Indicators), mut v)
+            draw_switch("orders", "Hide positions and orders", s.habits.calm, .Hide(.Orders), mut v)
+            draw_switch("everything", "Hide all of them", s.habits.hidden && s.habits.bare && s.habits.calm, .Hide(.All), mut v)
         }
         .Sync => {
             let named = !s.shelf.layout.is_empty()
@@ -432,8 +444,8 @@ fn draw_looks(s: State, look: Flying, mut v: ui.View<Msg>) {
     draw_item("candles", "Candles", s.habits.look == .Candles, look, .Look(.Candles), mut v)
     draw_item("heikin ashi", "Heikin Ashi (averages)", s.habits.look == .HeikinAshi, look, .Look(.HeikinAshi), mut v)
     draw_item("line", "Line", s.habits.look == .Line, look, .Look(.Line), mut v)
-    draw_item("percent", "Percentages instead of prices", s.percent, look, .TogglePercent, mut v)
-    draw_item("blood", "Blood colours", s.habits.theme == .Blood, look, .ToggleTheme, mut v)
+    draw_switch("percent", "Percentages instead of prices", s.percent, .TogglePercent, mut v)
+    draw_switch("blood", "White and red candles", s.habits.theme == .Blood, .ToggleTheme, mut v)
     for i in 0..s.chart.others.len() { draw_item("other $i", "Stop comparing with ${s.chart.others[i].symbol}", false, look, .DropOther(i), mut v) }
     if comparable(s) { draw_item("compare", "Compare with another pair", false, look, .OpenCompare, mut v) }
 }
@@ -457,12 +469,8 @@ fn draw_kinds(s: State, group: u64, look: Flying, mut v: ui.View<Msg>) {
 
 /// The icons, emojis and stickers to put on the chart.
 fn draw_icons(s: State, look: Flying, mut v: ui.View<Msg>) {
-    let tab = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let tab_on = s.themed(mut v, ui.Style { bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
     let mark = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 5.0, text_align: .Some(.Center), color: .Some(TEXT), font: ui.Font.sized(17.0, ui.FACE_REGULAR) })
-    v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() + 6.0 }, gap: 3.0 }) { mut v =>
-        for i in 0u64..3 { v.button_box(["icons", "emojis", "stickers"][i], ["Icons", "Emojis", "Stickers"][i], .Fill, .Fixed { pt: LINE_H.to_f32() }, if s.icon_tab == i { tab_on } else { tab }, .IconTab(i)) }
-    }
+    v.col("tabs", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H.to_f32() + 6.0 } }) { mut v => ui.kit.segments(mut v, "kinds", ["Icons", "Emojis", "Stickers"], s.icon_tab, FLY_W.to_f32() - 12.0, .Dark, { i => Msg.IconTab(i) }) }
     if s.icon_tab == 2 {
         for row in 0..charts.chart.STICKERS.len / 2 {
             v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: PICK.to_f32() }, gap: 4.0 }) { mut v =>
@@ -495,7 +503,7 @@ fn draw_stars(s: State, mut v: ui.View<Msg>) {
 fn draw_star_bar(s: State, tall: f32, most: f32, mut v: ui.View<Msg>) {
     let look = flying(s, mut v)
     let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0 })
-    let on = s.themed(mut v, ui.Style { bg: .Some(DRAWN), radius: 6.0 })
+    let on = s.themed(mut v, ui.Style { bg: .Some(ACCENT), radius: 6.0 })
     let each: f32 = if s.small { 36.0 } else { ICON.to_f32() }
     // On a phone what doesn't fit goes on a second line.
     let fit = if s.small { std.num.max<u64>(((most - 8.0) / (each + 2.0)).to_u64(), 1) } else { s.shelf.stars.len() }
@@ -535,8 +543,8 @@ fn draw_words(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
     let .Some(e) = s.eye() else { return }
     let c = s.chart
     let f = d.frame(c.bars, e)
-    let input = s.themed(mut v, ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-    let panel = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 8.0, border_w: 1.0, border: .Some(LINE) })
+    let input = typed(mut v, 13.0)
+    let panel = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 8.0, border_w: 1.0, border: .Some(EDGE) })
     let left = TOOLS + std.num.clamp<f64>(f.0, 4.0, std.num.max<f64>(c.plot_w() - 280.0, 4.0)) + if s.split() && s.on_right { c.w + 1.0 } else { 0.0 }
     let top = HEADER.to_f64() + std.num.clamp<f64>(f.1 + 24.0, 4.0, std.num.max<f64>(c.plot_h() - 44.0, 4.0)) + if s.split() { STRIP.to_f64() } else { 0.0 }
     v.col("words", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>

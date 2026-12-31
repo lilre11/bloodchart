@@ -5,7 +5,7 @@ pub const UP: ui.Color = ui.Color.srgb(38, 166, 154, 1.0)
 pub const DOWN: ui.Color = ui.Color.srgb(239, 83, 80, 1.0)
 const UP_SOFT: ui.Color = ui.Color.srgb(38, 166, 154, 0.35)
 const DOWN_SOFT: ui.Color = ui.Color.srgb(239, 83, 80, 0.35)
-const GRID: ui.Color = ui.Color.srgb(36, 41, 54, 1.0)
+const GRID: ui.Color = ui.Color.srgb(32, 32, 35, 1.0)
 
 /// Share of the plot's height that volume may use.
 const VOLUME_SHARE: f64 = 0.18

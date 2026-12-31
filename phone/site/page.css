@@ -1,15 +1,15 @@
 :root { color-scheme: dark }
 * { box-sizing: border-box; margin: 0 }
-html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: #131722; color: #d1d4dc; font: 15px/1.35 system-ui, sans-serif }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: #111113; color: #f4f4f5; font: 15px/1.35 system-ui, sans-serif }
 body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none }
 #room { position: relative; width: 100%; height: 100% }
 #screen { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none }
 /* Lies exactly over the box that the program draws, whose words show through while it is empty. Under 16 pixels phones zoom in on it. */
-#field { position: absolute; border: 0; outline: 0; border-radius: 6px; padding: 0 10px; background: transparent; color: #fff; font: 16px system-ui, sans-serif; -webkit-user-select: text; user-select: text }
+#field { position: absolute; border: 1px solid rgb(113 113 122 / .35); outline: 0; border-radius: 6px; padding: 0 9px; background: transparent; color: #fff; font: 16px system-ui, sans-serif; -webkit-user-select: text; user-select: text }
 #note { position: absolute; inset: 40% 24px auto; text-align: center }
 #note:empty { display: none }
 [hidden] { display: none !important }
 #picture { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 16px; background: rgb(0 0 0 / .85) }
 #picture img { max-width: 100%; max-height: calc(100% - 76px); object-fit: contain }
 #picture p { display: flex; gap: 10px }
-#picture button, #picture a { min-width: 84px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; background: #2a2e39; color: #fff; font: inherit; text-decoration: none; display: grid; place-items: center }
+#picture button, #picture a { min-width: 84px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; background: #27272a; color: #fff; font: inherit; text-decoration: none; display: grid; place-items: center }

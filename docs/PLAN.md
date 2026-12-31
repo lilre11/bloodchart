@@ -643,6 +643,11 @@ It also works on a real phone. Not tested one by one there: Safari, adding it to
 
 A second set of colours, like the logo and website of the language: crimson on near-black, with greys that have no blue in them. The dark theme stays the usual one.
 
+**Changed the same day:** the whole program now has the look of Blood's own widgets, `ui.kit` with `ui.Theme.dark()`, on Windows and on the page. This theme only swaps the candle colours, and is called **White and red candles**.
+
+- **Widgets:** buttons, switches, tabs, dialogs, badges and tooltips are the kit's. Text fields, the timeframe strip on Windows and lists are our own, in the same look, because the kit's fields keep their own text and its segments cut "15m" short.
+- **Colours:** the constants in `pkg/desk/view.blood` must equal the kit's dark theme, and a test checks that. The page's own colours are in `phone/site/page.css`.
+
 - **One table** in `pkg/chart/theme.blood`. Everything is still laid out in the dark theme's colours, and the last step before painting swaps them. New code uses the same constants as before, and `State.themed`, `State.rect`, `say` and `block` do the rest.
 - **Rising is bone white and falling is red.** They differ 3.8 to 1 in brightness, against 1.2 to 1 for the usual green and red, so they can be told apart without seeing colours. Words on the white are dark.
 - **Drawings stay blue**, and chosen colours stay as chosen, because on this theme red says that a price fell. Only buttons that are on are crimson.

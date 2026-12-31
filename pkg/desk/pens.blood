@@ -68,7 +68,6 @@ fn State.stake(mut s: State, account: Option<str>, risk: Option<str>) {
 
 fn draw_pens(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
     let look = flying(s, mut v)
-    let rule = s.themed(mut v, ui.Style { bg: .Some(LINE) })
     let (inked, lined) = (d.shape.inked(), d.shape.lined())
     let wide: f64 = if d.shape.trade() { 292.0 } else { 52.0 + 26.0 * charts.chart.PENS.len.to_f64() + if lined { 13.0 + 30.0 * charts.chart.WIDTHS.len.to_f64() } else { 0.0 } }
     let left = TOOLS + std.num.max<f64>((s.w - s.side() - TOOLS - AXIS_W.to_f64() - wide) / 2.0, 4.0)
@@ -79,7 +78,7 @@ fn draw_pens(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
             if d.shape.trade() { draw_stake(s, d, mut v) }
             if inked { draw_inks(s, d, 24.0, look, mut v) }
             if lined {
-                v.row("divide", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 20.0 }, justify: .Center, pad: ui.Insets.xy(0.0, 0.0) }) { mut v => v.col("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule }) { mut _v => } }
+                v.row("divide", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 20.0 }, justify: .Center, pad: ui.Insets.xy(0.0, 0.0) }) { mut v => ui.kit.divider_v(mut v, "line", .Dark) }
                 draw_widths(s, d, 28.0, mut v)
             }
         }
@@ -89,7 +88,7 @@ fn draw_pens(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
 /// The account of a planned trade, and how much of it to risk.
 fn draw_stake(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let input = s.themed(mut v, ui.Style { bg: .Some(BG), radius: 6.0, color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let input = typed(mut v, 13.0)
     v.spacer("start", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
     v.text("account name", "Account", dim)
     v.spacer("gap", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
