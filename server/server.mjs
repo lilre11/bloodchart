@@ -336,7 +336,7 @@ export async function start(dir) {
       res.writeHead(204, { ...open, "access-control-allow-methods": "PUT, POST, DELETE", "access-control-allow-headers": "authorization, content-type", "access-control-allow-private-network": "true", "access-control-max-age": "600" });
       return res.end();
     }
-    if (req.method === "GET" && req.url === "/") return answer(200, { name: "Blood Charts alarm server" });
+    if (req.method === "GET" && req.url === "/") return answer(200, { name: "Blood Charts alarm server", license: "AGPL-3.0-only", source: "https://github.com/lilre11/bloodchart" });
     // The right key always gets in: behind a web server everyone may seem to have the same address.
     if (!allowed(req)) {
       const wait = wrong(req.socket.remoteAddress || "");

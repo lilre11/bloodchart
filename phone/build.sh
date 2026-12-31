@@ -16,4 +16,5 @@ sed -i "s/charts-dev/charts-$version/" dist/phone/sw.js
 grep -q "charts-$version" dist/phone/sw.js
 # The chart contains parts of Blood, so its license notices go with it.
 (cd "$BLOOD_DIR" && cat LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt) > dist/phone/THIRD-PARTY-LICENSES.txt
+cp LICENSE dist/phone/LICENSE.txt
 ls -l dist/phone

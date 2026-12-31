@@ -224,4 +224,10 @@ The details are in [the plan](docs/PLAN.md).
 
 ## Licence
 
-[MIT](LICENSE). The download also contains parts of Blood; their licences are in `THIRD-PARTY-LICENSES.txt` in each release. Not affiliated with Binance, Yahoo or TradingView. Their data comes under their own terms.
+Copyright © 2026 Emre Yılmaz. Blood Charts is free software under the [GNU Affero General Public License, version 3 only](LICENSE) (AGPL-3.0-only), without any warranty. You may use, change and share it. If you share a changed version, or let others use one over a network, you must offer them its source under the same licence.
+
+- **Commercial licence:** to use the code in a product without those terms, ask for a separate licence by [opening an issue](https://github.com/lilre11/bloodchart/issues).
+- **Older versions:** everything published up to and including 1.6.0 stays under the MIT License it came with.
+- **Contributions:** ideas and bug reports are welcome. Code from others can't be accepted yet, because it first needs an agreement that allows both licences.
+
+The download also contains parts of Blood; their licences are in `THIRD-PARTY-LICENSES.txt` in each release. Not affiliated with Binance, Yahoo or TradingView. Their data comes under their own terms.

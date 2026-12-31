@@ -28,6 +28,7 @@ if grep -qi vcruntime <<<"$about" || ! grep -q IMAGE_SUBSYSTEM_WINDOWS_GUI <<<"$
 fi
 # The program contains parts of Blood, so its license notices go with it.
 (cd "$BLOOD_DIR" && cat LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt) > dist/THIRD-PARTY-LICENSES.txt
+cp LICENSE dist/LICENSE.txt
 cd dist
 # No `*` before the name, which is how Windows' sha256sum marks a binary file.
 sha256sum "$app" | sed 's/ \*/  /' > SHA256SUMS.txt
