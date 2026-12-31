@@ -70,7 +70,7 @@ fn draw_pens(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
     let look = flying(s, mut v)
     let (inked, lined) = (d.shape.inked(), d.shape.lined())
     let wide: f64 = if d.shape.trade() { 292.0 } else { 52.0 + 26.0 * charts.chart.PENS.len.to_f64() + if lined { 13.0 + 30.0 * charts.chart.WIDTHS.len.to_f64() } else { 0.0 } }
-    let left = TOOLS + std.num.max<f64>((s.w - s.side() - TOOLS - AXIS_W.to_f64() - wide) / 2.0, 4.0)
+    let left = s.rail() + std.num.max<f64>((s.w - s.side() - s.rail() - AXIS_W.to_f64() - wide) / 2.0, 4.0)
     // Above the bar of favourites, if that shows.
     let up = if s.shelf.shown && !s.shelf.stars.is_empty() { 88.0 } else { 46.0 }
     v.col("pens", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: (s.h - AXIS_H.to_f64() - up).to_f32(), bottom: 0.0 } }) { mut v =>

@@ -650,7 +650,17 @@ A second set of colours, like the logo and website of the language: crimson on n
 
 - **One table** in `pkg/chart/theme.blood`. Everything is still laid out in the dark theme's colours, and the last step before painting swaps them. New code uses the same constants as before, and `State.themed`, `State.rect`, `say` and `block` do the rest.
 - **Rising is bone white and falling is red.** They differ 3.8 to 1 in brightness, against 1.2 to 1 for the usual green and red, so they can be told apart without seeing colours. Words on the white are dark.
-- **Drawings stay blue**, and chosen colours stay as chosen, because on this theme red says that a price fell. Only buttons that are on are crimson.
+- **Drawings stay blue**, and chosen colours stay as chosen, because on this theme red says that a price fell. Buttons that are on are grey.
+
+## A calmer look (31 December 2026)
+
+After looking at [Bleed](https://github.com/anomalyco/bleed), a design program in Blood. Only its look was a model; none of its code is used.
+
+- **Red says that a price fell.** Tools, tabs and timeframes that are on are grey. Red also stays on Blood's own switches and main buttons.
+- **The chart's own buttons** (two charts, candles, log, picture, replay) are icons at the right of the header, in `VIEWS`. Under 1,000 points wide they go under the drawing tools.
+- **The tools are in one column.** A window under 684 points high or 1,000 wide gets two, so that every tool still shows. `State.rail` is how wide the bar is; don't use `TOOLS` for that.
+- **Small arrows and the crosses in lists** show under the mouse only. They can be clicked all the same, and on a phone the crosses always show.
+- **Words on a button** need room above them that leaves about one line, or Blood puts them at the top left (`LABEL`).
 
 ## Alerts on drawings (31 December 2026)
 

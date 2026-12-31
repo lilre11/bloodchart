@@ -919,7 +919,7 @@ test "a second chart opens beside the first, and each gets its own candles" {
     let asked = s.wanted()
     assert asked.len() == 1 && asked[0].0 == s.beside[0].tag && asked[0].0 != s.chart.tag && asked[0].1 == "BTCUSDT" && asked[0].2 == .D1
     assert s.wanted().is_empty()
-    assert s.chart.w == s.beside[0].w && s.chart.w * 2.0 + 1.0 <= s.w - s.side() - TOOLS
+    assert s.chart.w == s.beside[0].w && s.chart.w * 2.0 + 1.0 <= s.w - s.side() - s.rail()
     s.page(s.beside[0].tag, hours(0, 200))
     s.noted(s.beside[0].tag, "Live")
     assert s.beside[0].bars.len() == 200 && s.chart.bars.len() == 300 && s.beside[0].note == "Live"
@@ -961,7 +961,7 @@ test "closing the second chart stops its feed, and it comes back as it was" {
     let feed = s.beside[0].feed
     let _ = s.on(.Split)
     assert s.beside.is_empty() && s.hush == .Some(feed) && !s.split() && s.chart.tf == .H1
-    assert s.chart.w == s.w - s.side() - TOOLS
+    assert s.chart.w == s.w - s.side() - s.rail()
     let _ = s.on(.Split)
     assert s.beside[0].tf == .D1 && s.beside[0].series.len() == 1 && s.beside[0].feed == feed
 }
@@ -985,7 +985,7 @@ test "two charts are saved and read again, with the active one on its side" {
 
 test "a replay hides the second chart, and a narrow window shows only the active one" {
     let s = two()
-    let whole = s.w - s.side() - TOOLS
+    let whole = s.w - s.side() - s.rail()
     let _ = s.on(.PickReplay)
     press(mut s, false, .Grab { x: 200.0, y: 100.0, clicks: 1, shift: false })
     assert s.replay.on && !s.split() && s.chart.w == whole
@@ -995,7 +995,7 @@ test "a replay hides the second chart, and a narrow window shows only the active
     assert s.split()
     s.w = 600.0
     s.arrange()
-    assert !s.split() && s.beside.len() == 1 && s.chart.w == 600.0 - TOOLS
+    assert !s.split() && s.beside.len() == 1 && s.chart.w == 600.0 - s.rail()
 }
 
 test "the open pair's other timeframes load ahead first, one at a time" {

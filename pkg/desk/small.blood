@@ -98,7 +98,7 @@ pub fn draw_sheet(s: State, mut v: ui.View<Msg>) {
 /// The drawing tools and what helps with them, as icons with their names.
 fn draw_tiles(s: State, mut v: ui.View<Msg>) {
     let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), pressed_bg: .Some(HOVER), radius: 8.0 })
-    let on = s.themed(mut v, ui.Style { bg: .Some(ACCENT), radius: 8.0 })
+    let on = s.themed(mut v, ui.Style { bg: .Some(HOVER), radius: 8.0 })
     v.col("tiles", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         for row in 0..rows_of(BUTTONS.len) {
             v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: TILE_H.to_f32() }, gap: 4.0 }) { mut v =>
@@ -129,7 +129,7 @@ fn draw_frames(s: State, mut v: ui.View<Msg>) {
                 if i >= charts.core.TIMEFRAMES.len { v.spacer("none $i", .Fill, .Fixed { pt: 1.0 }) }
                 else {
                     let tf = charts.core.TIMEFRAMES[i]
-                    full_button(tf.code(), tf.code(), if tf == s.chart.tf { .Primary } else { .Secondary }, .Frame(tf), mut v)
+                    soft_button(tf.code(), tf.code(), tf == s.chart.tf, .Fill, 32.0, .Frame(tf), mut v)
                 }
             }
         }
@@ -162,14 +162,13 @@ fn draw_small_head(s: State, mut v: ui.View<Msg>) {
     let word = s.themed(mut v, ui.Style { color: .Some(if note.1 { charts.chart.DOWN } else { DIM }), font: ui.Font.aligned(11.5, ui.FACE_REGULAR, .Right) })
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: bar }) { mut v =>
         if s.replay.on {
-            push_button("next", "Next", false, .NextBar, mut v)
-            push_button("play", if s.replay.playing { "Pause" } else { "Play" }, false, .PlayPause, mut v)
+            soft_button("next", "Next", false, .Hug, 32.0, .NextBar, mut v)
+            soft_button("play", if s.replay.playing { "Pause" } else { "Play" }, false, .Hug, 32.0, .PlayPause, mut v)
             draw_speeds(s, mut v)
-            push_button("leave", "Leave", false, .LeaveReplay, mut v)
+            soft_button("leave", "Leave", false, .Hug, 32.0, .LeaveReplay, mut v)
         } else {
-            let big = ui.kit.ButtonStyle { size: .Lg, fill: true }
-            v.row("pair", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug }) { mut v => ui.kit.button(mut v, "symbol", s.chart.symbol, big, .Dark, .OpenFind) }
-            if !s.chart.file { ui.kit.button(mut v, "frame", s.chart.tf.code(), ui.kit.ButtonStyle { size: .Lg }, .Dark, .Sheet(.Frames)) }
+            v.row("pair", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug }) { mut v => soft_button("symbol", s.chart.symbol, false, .Fill, 38.0, .OpenFind, mut v) }
+            if !s.chart.file { soft_button("frame", s.chart.tf.code(), false, .Hug, 38.0, .Sheet(.Frames), mut v) }
         }
         if note.0 == "Live" {
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })

@@ -7,8 +7,13 @@ pub const AXIS_H: f32 = 26.0
 /// Width of the watchlist and alerts panel. Hidden when the window is narrower than `SIDE_FROM`.
 pub const SIDE: f64 = 256.0
 const SIDE_FROM: f64 = 720.0
-/// Width of the drawing tools on the left.
-pub const TOOLS: f64 = 64.0
+/// Width of the drawing tools on the left: in one column, and in two where there is less room.
+pub const TOOLS: f64 = 38.0
+pub const TOOLS_TWO: f64 = 64.0
+/// The lowest window that has room for one column.
+const TOOLS_FROM: f64 = 684.0
+/// The narrowest window whose header has room for the chart's own buttons. Else they are under the tools.
+const VIEWS_FROM: f64 = 1000.0
 pub const MOST_INDICATORS: u64 = 8
 /// Most drawings on one pair.
 pub const MOST_DRAWINGS: u64 = 60
@@ -406,7 +411,13 @@ pub struct State {
 pub fn State.side(s: State) -> f64 { if s.small || s.w < SIDE_FROM { 0.0 } else { SIDE } }
 
 /// Room for the drawing tools beside the charts. A small screen has them in a sheet.
-fn State.rail(s: State) -> f64 { if s.small { 0.0 } else { TOOLS } }
+fn State.rail(s: State) -> f64 { if s.small { 0.0 } else if s.across() == 1 { TOOLS } else { TOOLS_TWO } }
+
+/// Whether the chart's own buttons are in the header.
+fn State.wide(s: State) -> bool { s.w >= VIEWS_FROM }
+
+/// How many drawing tools are beside each other.
+fn State.across(s: State) -> u64 { if s.wide() && s.h >= TOOLS_FROM { 1 } else { 2 } }
 
 /// Whether two charts go one above the other.
 pub fn State.stacked(s: State) -> bool { s.small && s.w < s.h }

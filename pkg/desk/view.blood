@@ -6,9 +6,9 @@ const PANEL: ui.Color = ui.Color.srgb(24, 24, 27, 1.0)
 const LINE: ui.Color = ui.Color.srgb(39, 39, 42, 1.0)
 const TEXT: ui.Color = ui.Color.srgb(244, 244, 245, 1.0)
 const DIM: ui.Color = ui.Color.srgb(161, 161, 170, 1.0)
-/// What is on.
+/// The one button that matters most. What is on is in `HOVER`, so that red on a chart says that a price fell.
 const ACCENT: ui.Color = ui.Color.srgb(220, 38, 38, 1.0)
-/// What is under the mouse, a step lighter than `LINE`.
+/// What is on, or under the mouse: a step lighter than `LINE`.
 const HOVER: ui.Color = ui.Color.srgb(52, 52, 56, 1.0)
 /// The edge of what floats, and of boxes to write in.
 const EDGE: ui.Color = ui.Color.srgb(113, 113, 122, 0.35)
@@ -48,9 +48,27 @@ fn typed(mut v: ui.View<Msg>, size: f32) -> ui.StyleId {
     v.style(ui.Style { pad: ui.Insets.xy(10.0, 4.0), bg: .Some(BG), radius: 6.0, border_w: 1.0, border: .Some(EDGE), color: .Some(TEXT), font: ui.Font.sized(size, ui.FACE_REGULAR) })
 }
 
-/// One of Blood's buttons, in red while it is on.
-fn push_button(key: str, text: str, on: bool, move msg: Msg, mut v: ui.View<Msg>) {
-    ui.kit.button(mut v, key, text, ui.kit.ButtonStyle { kind: if on { .Primary } else { .Secondary } }, .Dark, move msg)
+/// Height of the words on the buttons below. Without room above them they would stand at the top.
+const LABEL: f32 = 18.0
+
+/// A button without an edge, lighter while it is on.
+fn soft_button(key: str, text: str, on: bool, w: ui.Sizing, h: f32, move msg: Msg, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { pad: ui.Insets.xy(12.0, (h - LABEL) / 2.0), bg: .Some(if on { HOVER } else { PANEL }), hover_bg: .Some(if on { HOVER } else { LINE }), radius: 6.0, color: .Some(TEXT), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) })
+    v.button_box(key, text, w, .Fixed { pt: h }, look, move msg)
+}
+
+/// One of the choices in a row, of which one is on. The others are only words.
+fn choice_button(key: str, text: str, on: bool, w: ui.Sizing, move msg: Msg, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { pad: ui.Insets.xy(10.0, (30.0 - LABEL) / 2.0), bg: .Some(if on { LINE } else { CLEAR }), hover_bg: .Some(if on { LINE } else { PANEL }), radius: 6.0, color: .Some(if on { TEXT } else { DIM }), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) })
+    v.button_box(key, text, w, .Fixed { pt: 30.0 }, look, move msg)
+}
+
+/// The cross that takes a line off a list. It shows while the mouse is on the line called `line`, but a
+/// finger has no such place, so on a phone it always does.
+fn draw_cross(s: State, line: ui.Id, move msg: Msg, mut v: ui.View<Msg>) {
+    let seen = s.small || v.hover_within(line)
+    let look = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(if seen { DIM } else { CLEAR }), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.button_box("remove", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, look, move msg)
 }
 
 /// One of Blood's buttons, as wide as there is room.
@@ -106,33 +124,43 @@ fn axis_price(s: State, c: Chart, price: f64) -> str {
     if c.base(s.percent) is .Some(base) { charts.chart.show_percent(charts.chart.percent_of(price, base), 2) } else { charts.chart.show_price(price, c.decimals) }
 }
 
+/// Room at the ends of the header.
+const HEAD_PAD: f64 = 10.0
+
 fn draw_head(s: State, mut v: ui.View<Msg>) {
     // A narrow window still has to show the status on the right.
     let narrow = s.side() == 0.0
     let bar = s.themed(mut v, ui.Style { bg: .Some(BG) })
-    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let size: ui.kit.ButtonSize = if narrow { .Sm } else { .Md }
-    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: if narrow { 3.0 } else { 6.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
-        v.row("pair", ui.Box { w: .Fixed { pt: if narrow { 104.0 } else { 128.0 } }, h: .Hug }) { mut v => full_button("symbol", s.chart.symbol, .Secondary, .OpenFind, mut v) }
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    let wrong = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEADER }, gap: if narrow { 3.0 } else { 6.0 }, align: .Center, pad: ui.Insets.xy(HEAD_PAD.to_f32(), 0.0), style: bar }) { mut v =>
+        v.row("pair", ui.Box { w: .Fixed { pt: if narrow { 104.0 } else { 128.0 } }, h: .Hug }) { mut v => soft_button("symbol", s.chart.symbol, false, .Fill, 30.0, .OpenFind, mut v) }
         if s.replay.on {
-            push_button("next", "Next", false, .NextBar, mut v)
-            push_button("play", if s.replay.playing { "Pause" } else { "Play" }, false, .PlayPause, mut v)
+            soft_button("next", "Next", false, .Hug, 30.0, .NextBar, mut v)
+            soft_button("play", if s.replay.playing { "Pause" } else { "Play" }, false, .Hug, 30.0, .PlayPause, mut v)
             draw_speeds(s, mut v)
-            push_button("leave", "Leave replay", false, .LeaveReplay, mut v)
+            soft_button("leave", "Leave replay", false, .Hug, 30.0, .LeaveReplay, mut v)
         } else if !s.chart.file {
-            draw_strip(if s.w < 860.0 { 28.0 } else { 35.0 }, s.chart.tf, mut v)
+            draw_strip(if s.w < 860.0 || (s.wide() && s.w < 1100.0) { 28.0 } else { 35.0 }, s.chart.tf, mut v)
         }
-        for x in [(Menu.Indicators, "indicators", "Indicators"), (Menu.Layouts, "layouts", "Layouts")] {
-            ui.kit.button(mut v, x.1, x.2, ui.kit.ButtonStyle { kind: if s.menu == x.0 { .Primary } else { .Secondary }, size }, .Dark, .Menu(x.0))
-        }
-        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-        if !s.said.is_empty() { v.text("said", s.said, dim) }
-        else if !s.trouble.is_empty() { v.text("trouble", s.trouble, bad) }
-        else if lua_trouble(s) is .Some(why) { v.text("trouble", "Lua: $why", bad) }
-        else if s.replay.on { v.text("replay", if s.replay.why.is_empty() { "Replay: ${s.replay.all.len() - s.chart.bars.len()} candles to go" } else { s.replay.why }, dim) }
-        else { draw_note(s.chart.note, dim, mut v) }
+        for x in [(Menu.Indicators, "indicators", "Indicators"), (Menu.Layouts, "layouts", "Layouts")] { choice_button(x.1, x.2, s.menu == x.0, .Hug, .Menu(x.0), mut v) }
+        // What it says ends beside the chart's own buttons, and never pushes them out.
+        let (said, bad) = head_note(s)
+        if said == "Live" || said.starts_with("Reconnecting") {
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            draw_note(said, dim, mut v)
+        } else { v.text_box("said", said, .Fill, .Hug, if bad { wrong } else { dim }) }
+        if s.wide() { draw_views(s, mut v) }
     }
+}
+
+/// What the header says, and whether it is trouble.
+fn head_note(s: State) -> (str, bool) {
+    if !s.said.is_empty() { return (s.said.clone(), false) }
+    if !s.trouble.is_empty() { return (s.trouble.clone(), true) }
+    if lua_trouble(s) is .Some(why) { return ("Lua: $why", true) }
+    if s.replay.on { return (if s.replay.why.is_empty() { "Replay: ${s.replay.all.len() - s.chart.bars.len()} candles to go" } else { s.replay.why.clone() }, false) }
+    (s.chart.note.clone(), false)
 }
 
 /// The timeframes, each `each` wide. They look like `ui.kit.segments`, which leaves room beside the words
@@ -738,7 +766,7 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
         // What the replay will hide.
         if cross is .Some((x, _, _)) { block(s, mut v, x + c.cam.per_bar / 2.0, 0.0, std.num.max<f64>(w - x - c.cam.per_bar / 2.0, 0.0), full, ui.Color.srgb(19, 23, 34, 0.7)) }
         let wide = std.num.min<f64>(w - 8.0, 340.0)
-        block(s, mut v, (w - wide) / 2.0, h - 40.0, wide, 26.0, ACCENT)
+        block(s, mut v, (w - wide) / 2.0, h - 40.0, wide, 26.0, HOVER)
     }
     for a in s.alerts {
         let y = sc.y(a.price)
@@ -1062,7 +1090,6 @@ fn draw_paper(s: State, mut v: ui.View<Msg>) {
     let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let buy = s.themed(mut v, ui.Style { bg: .Some(charts.chart.UP), radius: 6.0, text_align: .Some(.Center), color: .Some(s.habits.theme.over(charts.chart.UP)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let sell = s.themed(mut v, ui.Style { bg: .Some(charts.chart.DOWN), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     let input = typed(mut v, 13.0)
     let a = s.account()
     let held = positions(s, a)
@@ -1118,13 +1145,14 @@ fn draw_paper(s: State, mut v: ui.View<Msg>) {
         heading("orders title", "Waiting orders", mut v)
     }
     for o in a.orders {
+        let line = v.scope_id().child("order ${o.id}")
         v.row("order ${o.id}", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: row }) { mut v =>
             v.col("what", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                 v.text("name", o.symbol, name)
                 v.text("kind", "${doing(o.side)} ${o.kind.word()}", if o.side.buys() { dim } else { bad })
             }
             v.text_box("price", "${o.price.normalize()}", .Fixed { pt: 90.0 }, .Hug, price)
-            v.button_box("cancel", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, cross, .CancelOrder(o.id))
+            draw_cross(s, line, .CancelOrder(o.id), mut v)
         }
         v.on_click(.OpenPair(o.symbol.clone()))
     }
@@ -1169,11 +1197,15 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
     let price = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let up = s.themed(mut v, ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     let input = typed(mut v, 13.0)
     v.scroll("side", ui.Box { w: .Fixed { pt: SIDE.to_f32() }, h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0, 8.0), style: side }) { mut v =>
-        ui.kit.tabs(mut v, "tabs", ["Watchlist", "Paper"], if s.tab == .Watch { 0 } else { 1 }, .Underline, .Dark, { i => Msg.Tab(if i == 0 { .Watch } else { .Paper }) })
-        v.spacer("under tabs", .Fill, .Fixed { pt: 4.0 })
+        v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            for x in [(Tab.Watch, "Watchlist"), (Tab.Paper, "Paper")] {
+                choice_button(x.1, x.1, s.tab == x.0, .Fill, .Tab(x.0), mut v)
+                v.describe(if s.tab == x.0 { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+        v.spacer("under tabs", .Fill, .Fixed { pt: 6.0 })
         if s.tab == .Paper {
             draw_paper(s, mut v)
             return
@@ -1181,18 +1213,19 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
         if !s.watch_down.is_empty() { ui.kit.callout(mut v, "down", .Warn, "Not updating", s.watch_down, .Dark) }
         if !s.contracts_down.is_empty() { ui.kit.callout(mut v, "contracts down", .Warn, "Contracts not updating", s.contracts_down, .Dark) }
         if !s.stocks_down.is_empty() { ui.kit.callout(mut v, "stocks down", .Warn, "Stocks not updating", s.stocks_down, .Dark) }
-        if s.stocks_idle() { v.text_box("stocks off", "Stocks are off, so theirs aren't updated. Turn them on in the search.", .Fill, .Hug, dim) }
+        if s.stocks_idle() { aside("stocks off", "Stocks are off, so theirs aren't updated. Turn them on in the search.", dim, mut v) }
         for i in 0..s.watched.len() {
             let symbol = s.watched[i]
+            let line = v.scope_id().child("pair $symbol")
             v.row("pair $symbol", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: if symbol == s.chart.symbol && !s.chart.file { here } else { row } }) { mut v =>
                 v.button_box("name", symbol, .Fill, .Fixed { pt: 18.0 }, pair, .OpenWatched(i))
                 for q in s.quotes {
                     if q.symbol != symbol { continue }
                     let change = if q.before > 0.0 { (q.last - q.before) / q.before * 100.0 } else { 0.0 }
-                    v.text_box("last", show_short(q.last), .Fixed { pt: 62.0 }, .Hug, price)
-                    v.text_box("change", "${if change >= 0.0 { "+" } else { "" }}${charts.chart.show_price(change, 1)}%", .Fixed { pt: 46.0 }, .Hug, if change >= 0.0 { up } else { down })
+                    v.text_box("last", show_listed(q.last), .Fixed { pt: 70.0 }, .Hug, price)
+                    v.text_box("change", "${if change >= 0.0 { "+" } else { "" }}${charts.chart.show_price(change, 1)}%", .Fixed { pt: 50.0 }, .Hug, if change >= 0.0 { up } else { down })
                 }
-                v.button_box("remove", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, cross, .Unwatch(i))
+                draw_cross(s, line, .Unwatch(i), mut v)
             }
             v.on_click(.OpenWatched(i))
         }
@@ -1206,23 +1239,40 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
             v.field("price", "Price for ${s.chart.symbol}", s.alert_text, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: input }) { move t => .AlertText(t) }
             v.on_key(.Enter, ui.Mods {}, .AlertEnter)
             stay(mut v)
-            if !s.alert_why.is_empty() { v.text_box("why", s.alert_why, .Fill, .Hug, bad) }
+            if !s.alert_why.is_empty() { aside("why", s.alert_why, bad, mut v) }
         }
         let waiting = false
         for a in s.alerts {
             if a.fired_ms != 0 { continue }
             waiting = true
+            let line = v.scope_id().child("alert ${a.id}")
             v.row("alert ${a.id}", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: row }) { mut v =>
                 v.button_box("name", a.symbol, .Fill, .Fixed { pt: 18.0 }, pair, .OpenAlert(a.id))
                 let arrow = if a.above { "↑" } else { "↓" }
                 let at = if a.tf.is_empty() { "$arrow ${show_short(a.price)}" } else if s.level_now(a) is .Some(level) { "${a.tf} $arrow ${show_short(level)}" } else { "${a.about} deleted" }
                 v.text_box("price", at, .Fixed { pt: if a.tf.is_empty() { 90.0 } else { 118.0 } }, .Hug, price)
-                v.button_box("remove", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, cross, .DropAlert(a.id))
+                draw_cross(s, line, .DropAlert(a.id), mut v)
             }
             v.on_click(.OpenAlert(a.id))
         }
-        if !waiting { v.text_box("hint", if s.small { "Write a price, or hold a finger on the chart or on a drawing." } else { "Type a price and press Enter, or right-click the chart or a drawing." }, .Fill, .Hug, dim) }
+        if !waiting { aside("hint", if s.small { "Write a price, or hold a finger on the chart or on a drawing." } else { "Type a price and press Enter, or right-click the chart or a drawing." }, dim, mut v) }
     }
+}
+
+/// Some words in the panel, as far from its edge as the lists.
+fn aside(key: str, text: str, look: ui.StyleId, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 3.0) }) { mut v => v.text_box("text", text, .Fill, .Hug, look) }
+}
+
+/// A price in the watchlist. It keeps its zeros, so that prices of one size line up and don't jump about.
+fn show_listed(p: f64) -> str {
+    let places: u64 = if p >= 10.0 { 2 } else { 4 }
+    let x = p
+    while x > 0.0 && x < 0.1 && places < 8 {
+        x *= 10.0
+        places += 1
+    }
+    charts.chart.show_price(p, places)
 }
 
 /// A price of any size in few characters, without losing the digits that matter.
@@ -1245,7 +1295,7 @@ fn draw_fired(s: State, mut v: ui.View<Msg>) {
     for x in s.chart.series { if x.spec.kind.over_price() { over += 17.0 } }
     for i in 0..s.chart.others.len() { if s.chart.other(i) { over += 17.0 } }
     let left = s.rail().to_f32() + if s.small { 6.0 } else { 12.0 }
-    let wide = if s.small { std.num.min<f32>(s.w.to_f32() - 6.0, 440.0) } else { 440.0 + TOOLS.to_f32() }
+    let wide = if s.small { std.num.min<f32>(s.w.to_f32() - 6.0, 440.0) } else { 440.0 + s.rail().to_f32() }
     v.col("fired", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 6.0, pad: ui.Insets { left, right: 0.0, top: HEADER + 32.0 + over + if s.split() { STRIP } else { 0.0 }, bottom: 0.0 } }) { mut v =>
         let shown: u64 = 0
         let i = s.alerts.len()

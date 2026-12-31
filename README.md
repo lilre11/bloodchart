@@ -31,20 +31,22 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 
 ## Use it
 
+Every icon says what it is for when the mouse is on it. In a window narrower than 1,000 points, the ones at the top right are under the drawing tools instead.
+
 | To do this | Do this |
 |---|---|
 | Open another pair | Press `/`, or click the pair's name at the top left. Type, choose with ↑ and ↓, and press Enter. |
 | Zoom, move | Scroll the mouse wheel, drag the chart |
-| Show equal percentages at equal heights | **Log** at the bottom left. Charts with prices of 0 or less stay as they are. |
-| Show percentages instead of prices | **Chart** at the bottom left, then **Percentages instead of prices**. They count from the first candle on screen. |
-| Compare with other pairs or stocks | **Chart** at the bottom left, then **Compare with another pair**. All lines start at 0% at the first candle on screen, and move with the chart. The same menu removes them. |
+| Show equal percentages at equal heights | **log** at the top right. Charts with prices of 0 or less stay as they are. |
+| Show percentages instead of prices | The candles at the top right, then **Percentages instead of prices**. They count from the first candle on screen. |
+| Compare with other pairs or stocks | The candles at the top right, then **Compare with another pair**. All lines start at 0% at the first candle on screen, and move with the chart. The same menu removes them. |
 | Stretch or squeeze the prices | Drag the prices at the right up or down, or scroll or pinch on them. Double-click them, or click **Auto** under them, to fit the candles again. |
-| Show Heikin Ashi candles or a line | **Chart** at the bottom left. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
-| Use Blood's candle colours | **Chart** at the bottom left, then **White and red candles**: white ones rise, red ones fall. Click it again for the usual ones. On a phone it is under **More**. |
+| Show Heikin Ashi candles or a line | The candles at the top right. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
+| Use Blood's candle colours | The candles at the top right, then **White and red candles**: white ones rise, red ones fall. Click it again for the usual ones. On a phone it is under **More**. |
 | Go back to the newest candle | Double-click the chart |
 | Add an indicator or change its settings | **Indicators** at the top |
 | See at which prices the most was traded | **Vol. profile** in the indicators, or **Profile** on a phone. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
-| Draw | The buttons on the left hold the tool last used of their kind. The small arrow at their side opens the others. Then click the chart once for every point the tool needs, or drag if it needs two. Drag for the brushes. A path goes on until a double click, Enter or the right mouse button, which gives up any other tool. Alt+T is a trendline, Alt+H a level, Alt+J a horizontal ray, Alt+V a vertical line, Alt+C a cross line, Alt+F Fibonacci levels and Alt+Shift+R a rectangle. Shift keeps a line straight and a rectangle square. |
+| Draw | The buttons on the left hold the tool last used of their kind. The small arrow at their side, which shows under the mouse, opens the others. Then click the chart once for every point the tool needs, or drag if it needs two. Drag for the brushes. A path goes on until a double click, Enter or the right mouse button, which gives up any other tool. Alt+T is a trendline, Alt+H a level, Alt+J a horizontal ray, Alt+V a vertical line, Alt+C a cross line, Alt+F Fibonacci levels and Alt+Shift+R a rectangle. Shift keeps a line straight and a rectangle square. |
 | Change a drawing's colour or line width | Click the drawing and choose on the bar under the chart. New drawings from the same tool start the same. **Auto** brings the usual colours back. |
 | See how much to buy or sell | Click a planned trade (the long or short tool) and write your account and the percentage to risk. The chart then shows the size that loses that much at the stop, without fees. |
 | Keep favourite tools at hand | The star beside a tool in its menu puts it on a bar at the bottom of the chart. The star button on the left hides the bar. |
@@ -60,11 +62,11 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Change the timeframe | The buttons, from 1 minute to 1 month (`1M`). 1 to 8 are 1m, 5m, 15m, 30m, 1h, 4h, 1d and 1w. |
 | Change or remove a drawing | Drag it or one of its handles. With Shift it moves in one direction only, and with Ctrl you drag a copy. Click it and press Delete to remove it. The bin on the left removes the picked one, or with none picked offers to remove all drawings, all indicators, or both. |
 | Measure a move | The ruler on the left, or hold Shift, then click two places or drag. The next click clears it. |
-| Show two charts | **Split** at the bottom left. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. **Split** again closes the other one. The crosshair shows the same moment on both, and **Link** makes both show the same pair. |
-| Save the chart as a picture | **Picture** at the bottom left, or Ctrl+Alt+S. It saves what the charts show, without the buttons, in `Pictures\Blood Charts`. |
+| Show two charts | The button with two halves at the top right. Click a chart to make it the active one, which the buttons, drawing and paper trading are about. The button again closes the other one. The crosshair shows the same moment on both, and the chain beside the button makes both show the same pair. |
+| Save the chart as a picture | The camera at the top right, or Ctrl+Alt+S. It saves what the charts show, without the buttons, in `Pictures\Blood Charts`. |
 | Set an alert | Right-click the chart at a price, or type a price under **Alerts** and press Enter |
 | Be alerted when a candle closes past a drawing | Choose the timeframe, such as 15m. Right-click a line or rectangle, then **Alert when 15m closes above** or **below**. Choose it again to take it away. |
-| Replay the past | **Replay** at the bottom left, then click a candle. → shows the next candle, and Space plays and pauses. |
+| Replay the past | The two arrows at the top right, then click a candle. → shows the next candle, and Space plays and pauses. |
 | Close a menu or put a tool down | Esc |
 
 An alert that goes off shows in the window, and in its title in the taskbar. There are no Windows notifications or sounds.
@@ -186,7 +188,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 25 short trades over three days of real candles, one closed by force | Every fill, fee and gain matches a separate calculation |
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
-| Automated tests | 303 pass |
+| Automated tests | 308 pass |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 
