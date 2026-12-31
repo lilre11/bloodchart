@@ -1,9 +1,10 @@
-/// Public market data: symbols, history and live candles from Binance, and stocks from Yahoo. No keys, no orders.
+/// Downloads public market data: symbols, history and live candles from Binance, and stocks from Yahoo. No keys, no orders.
 Package {
     name: "charts.feed"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "charts.core", caps: [] }
+        Dep { name: "charts.market", caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

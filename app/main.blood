@@ -7,15 +7,18 @@ namespace charts
 /// How often the Lua indicators' files are read again, in milliseconds.
 const LUA_POLL_MS: i64 = 1000
 
-fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+fn draw(_id: ui.app.Main, s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw(s, mut v) }
+fn draw_picture(_id: ui.app.Main, s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw_picture(s, mut v) }
+
+fn shell(s: charts.desk.State, mut sh: ui.app.Shell<ui.app.Main, charts.desk.Msg>) {
     // The title shows in the taskbar, so an alert can be noticed from another program.
     let fired = s.fired()
     let mark = if fired > 0 { "($fired alert${if fired > 1 { "s" } else { "" }}) " } else { "" }
     sh.window_with(ui.app.MAIN, if s.chart.file { "$mark${s.chart.symbol} - Blood Charts" } else { "$mark${s.chart.symbol} ${s.chart.tf.code()}${if s.replay.on { " replay" } else { "" }} - Blood Charts" }, ui.app.WindowSpec.standard(1200.0, 720.0))
 }
 
-fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if s.on(move msg) { cmds.focus(if s.words is .Some(_) { words_id() } else { find_id() }) }
+fn update(mut s: charts.desk.State, move msg: charts.desk.Msg, mut cmds: ui.Cmds<charts.desk.Msg>) {
+    if s.on(move msg) { cmds.focus(if s.words is .Some(_) { charts.desk.words_id() } else { charts.desk.find_id() }) }
 }
 
 /// Where the user's pictures are, or `.None` when that isn't known.
@@ -32,14 +35,14 @@ fn pictures_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 
 /// Draws the charts without buttons and mouse in a window that never shows, and saves that as a
 /// picture at `path`. Returns whether that worked.
-fn save_picture(mut s: State, path: str) -> bool needs { ui.WindowHost } {
+fn save_picture(mut s: charts.desk.State, path: str) -> bool needs { ui.WindowHost } {
     let (at, picked) = (s.chart.at, s.picked)
     s.chart.at = .None
     s.picked = .None
-    let size = picture_size(s)
+    let size = charts.desk.picture_size(s)
     let saved = false
     let turns: u64 = 0
-    let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+    let r = ui.app.Runner.open_headless<ui.app.Main, charts.desk.Msg>()
     r.set_idle_wait_ms(0)
     while turns < 3 && r.next(mut s, { _s, mut sh => sh.window_with(ui.app.MAIN, "Picture", ui.app.WindowSpec.standard(size.0, size.1)) }, draw_picture, update) {
         turns += 1
@@ -54,13 +57,13 @@ fn save_picture(mut s: State, path: str) -> bool needs { ui.WindowHost } {
 }
 
 /// Saves the picture that was asked for, and says where it is.
-fn snap(mut s: State) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+fn snap(mut s: charts.desk.State) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
     s.said_ms = s.now_ms
     s.said = "Can't save the picture"
     if pictures_dir() is .Some(home) {
         let dir = "$home\\Blood Charts"
         try { std.sys.Fs.create_dir(dir)? } catch { _ => {} }
-        let when = charts.chart.show_time(s.now_ms + offset_ms(s.now_ms), "%Y-%m-%d %H.%M.%S")
+        let when = charts.chart.show_time(charts.chart.local(s.clocks, s.now_ms), "%Y-%m-%d %H.%M.%S")
         if save_picture(mut s, "$dir\\${s.chart.title()} $when.png") { s.said = "Picture saved in Pictures\\Blood Charts" }
     }
     s.snap = false
@@ -68,7 +71,7 @@ fn snap(mut s: State) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
 
 /// Applies everything the feed and the worker sent. Returns whether the picture changed.
 /// `lua_asked` goes down once the Lua files that were asked for have been read.
-fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, targets_b: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>, mut lua_asked: bool) -> bool {
+fn drain(mut s: charts.desk.State, events: std.sync.Channel<charts.feed.Event>, answers: std.sync.Channel<Answer>, targets: std.sync.Channel<charts.feed.Target>, targets_b: std.sync.Channel<charts.feed.Target>, asks: std.sync.Channel<Ask>, mut lua_asked: bool) -> bool {
     let changed = false
     while answers.try_recv() is .Ok(a) {
         // Reading the Lua files every second changes the picture only when one of them changed.
@@ -108,7 +111,7 @@ fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std
                 s.page(e.tag, bars)
                 let _ = asks.try_send(.Save { symbol: of.0.clone(), tf: of.1, bars })
             }
-            .Up => s.noted(e.tag, on_air(of.0))
+            .Up => s.noted(e.tag, charts.desk.on_air(of.0))
             .Live(b) => {
                 s.tick(e.tag, b)
                 if b.closed { let _ = asks.try_send(.Save { symbol: of.0.clone(), tf: of.1, bars: [b] }) }
@@ -120,7 +123,7 @@ fn drain(mut s: State, events: std.sync.Channel<charts.feed.Event>, answers: std
 }
 
 /// Applies new quotes and minutes. Returns whether the picture changed.
-fn drain_watch(mut s: State, prices: std.sync.Channel<charts.feed.WatchNews>) -> bool {
+fn drain_watch(mut s: charts.desk.State, prices: std.sync.Channel<charts.market.WatchNews>) -> bool {
     let changed = false
     while prices.try_recv() is .Ok(news) {
         changed = true
@@ -136,70 +139,23 @@ fn drain_watch(mut s: State, prices: std.sync.Channel<charts.feed.WatchNews>) ->
     changed
 }
 
-/// Reads saved text, or gives `None` when it is damaged.
-fn read<T: std.Json>(text: str) -> Option<T> {
-    try { .Some(std.json.decode<T>(text)?) } catch { _ => .None }
+/// The clock changes here from 1970 until a year after `now_ms`.
+fn clocks(now_ms: i64) -> Vec<charts.chart.Shift> {
+    charts.chart.shifts(0, now_ms + 366 * charts.desk.DAY_MS, { t => try { std.sys.win_zone_offset(std.time.Timestamp { ns: t * 1_000_000 })? * 1000 } catch { _ => 0 } })
 }
 
 /// Opens the window and runs until it closes. `opened` turns true once the database works.
 /// `lua` is what was found at `place`, which is read again every `LUA_POLL_MS`.
-fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened: bool)
+fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, place: LuaPlace, mut opened: bool)
     needs { sql.Db, http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.tasks.Tasks, ui.WindowHost } fails { sql.Error } {
     charts.store.prepare()?
-    let symbol = charts.store.setting("symbol")? ?? "BTCUSDT"
-    let tf = charts.core.timeframe(charts.store.setting("timeframe")? ?? "1h") ?? .H1
-    let watched = charts.store.setting("watchlist")? ?? "BTCUSDT,ETHUSDT,SOLUSDT"
-    let alerts = charts.store.setting("alerts")? ?? "[]"
-    let indicators = charts.store.setting("indicators")? ?? "[]"
-    let drawings = charts.store.setting("drawings")? ?? "[]"
-    let layouts = charts.store.setting("layouts")? ?? "[]"
-    let paper = charts.store.setting("paper")? ?? ""
-    let lua_on = charts.store.setting("lua")? ?? "[]"
-    let log = charts.store.setting("log")? ?? "false"
-    let beside = charts.store.setting("beside")? ?? "null"
-    let percent = charts.store.setting("percent")? ?? "false"
-    let compare = charts.store.setting("compare")? ?? "[]"
-    let tools = charts.store.setting("tools")? ?? "{}"
-    let shelf = charts.store.setting("shelf")? ?? "{}"
+    let saved: Vec<(str, str)> = []
+    for name in charts.desk.SAVED { if charts.store.setting(name)? is .Some(text) { saved.push((name.clone(), text)) } }
     opened = true
-    let s = file ?? State { chart: Chart { symbol: "" } }
-    if read<Vec<str>>(lua_on) is .Some(list) { s.chart.lua_on = list }
-    else { s.cannot_read("lua") }
-    if read<bool>(log) is .Some(yes) { s.log = yes }
-    else { s.cannot_read("log") }
-    if read<bool>(percent) is .Some(yes) { s.percent = yes }
-    else { s.cannot_read("percent") }
-    if read<Vec<str>>(compare) is .Some(names) { s.chart.compare_with(names) }
-    else { s.cannot_read("compare") }
-    if read<Habits>(tools) is .Some(habits) { s.habits = habits }
-    else { s.cannot_read("tools") }
-    // The eraser isn't left in hand from last time.
-    if s.habits.cursor == .Eraser { s.habits.cursor = .Cross }
-    if read<Shelf>(shelf) is .Some(x) { s.shelf = x }
-    else { s.cannot_read("shelf") }
-    let _ = s.reload_lua(lua)
+    let s = file ?? charts.desk.State { chart: charts.desk.Chart { symbol: "" } }
+    s.clocks = clocks(std.sys.Clock.wall().ns / 1_000_000)
+    s.restore(saved, lua)
     if !trouble.is_empty() { s.trouble = trouble.clone() }
-    if !s.chart.file { s.chart.want = .Some((symbol, tf)) }
-    for name in watched.split(",") { if charts.feed.usable(name) { s.watched.push(name.clone()) } }
-    if charts.alerts.read(alerts) is .Some(list) { s.alerts = list }
-    else { s.cannot_read("alerts") }
-    if read<Vec<charts.indicators.Spec>>(indicators) is .Some(list) { s.chart.use_indicators(list) }
-    else { s.cannot_read("indicators") }
-    if read<Vec<charts.chart.Drawing>>(drawings) is .Some(list) { s.drawings = list }
-    else { s.cannot_read("drawings") }
-    s.prune_alerts()
-    if read<Vec<Layout>>(layouts) is .Some(list) { s.layouts = list }
-    else { s.cannot_read("layouts") }
-    if !paper.is_empty() {
-        if read<charts.paper.Account>(paper) is .Some(a) { s.paper = a }
-        else { s.cannot_read("paper") }
-    }
-    if read<Option<Beside>>(beside) is .Some(b) {
-        if b is .Some(two) && two.on { s.put_beside(two) }
-        s.put_by = b
-    } else { s.cannot_read("beside") }
-    s.keep_off_stocks()
-    s.relist = true
     let events: std.sync.Channel<charts.feed.Event> = std.sync.Channel.unbounded()
     let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
     let targets: std.sync.Channel<charts.feed.Target> = std.sync.Channel.unbounded()
@@ -207,10 +163,10 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
     let targets_b: std.sync.Channel<charts.feed.Target> = std.sync.Channel.unbounded()
     let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
     let gets: std.sync.Channel<Get> = std.sync.Channel.unbounded()
-    let lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
-    let contract_lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
-    let stock_lists: std.sync.Channel<charts.feed.Watch> = std.sync.Channel.unbounded()
-    let prices: std.sync.Channel<charts.feed.WatchNews> = std.sync.Channel.unbounded()
+    let lists: std.sync.Channel<charts.market.Watch> = std.sync.Channel.unbounded()
+    let contract_lists: std.sync.Channel<charts.market.Watch> = std.sync.Channel.unbounded()
+    let stock_lists: std.sync.Channel<charts.market.Watch> = std.sync.Channel.unbounded()
+    let prices: std.sync.Channel<charts.market.WatchNews> = std.sync.Channel.unbounded()
     let quotes = prices.sink()
     let news = events.sink()
     let replies = answers.sink()
@@ -222,7 +178,7 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
         let watch = fork { charts.feed.watch(false, lists, quotes) }
         let contracts = fork { charts.feed.watch(true, contract_lists, quotes) }
         let stocks = fork { charts.feed.watch_stocks(stock_lists, quotes) }
-        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        let r = ui.app.Runner.open<ui.app.Main, charts.desk.Msg>()
         r.set_idle_wait_ms(16)
         let listed = false
         // One read of the Lua files at a time, so they don't pile up behind other work.
@@ -317,12 +273,12 @@ fn run(file: Option<State>, lua: Scan, trouble: str, place: LuaPlace, mut opened
 }
 
 /// Reads a CSV file into a chart, or says why it can't.
-fn open_file(path: str) -> State needs { std.sys.Fs } fails { charts.core.CsvError } {
+fn open_file(path: str) -> charts.desk.State needs { std.sys.Fs } fails { charts.core.CsvError } {
     let data = try { std.sys.Fs.read_regular_bounded(path, 268_435_456)? } catch { _ => fail charts.core.CsvError { line: 0, why: "the file can't be opened" } }
     let bars = charts.core.parse_csv(data.view_of())?
-    let step: i64 = if bars.len() > 1 { bars[1].open_ms - bars[0].open_ms } else { DAY_MS }
+    let step: i64 = if bars.len() > 1 { bars[1].open_ms - bars[0].open_ms } else { charts.desk.DAY_MS }
     for i in 1..bars.len() { step = std.num.min<i64>(step, bars[i].open_ms - bars[i - 1].open_ms) }
-    let s = State { chart: Chart { symbol: try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() }, file: true, step_ms: step, note: "${bars.len()} candles from a file" } }
+    let s = charts.desk.State { chart: charts.desk.Chart { symbol: try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() }, file: true, step_ms: step, note: "${bars.len()} candles from a file" } }
     s.take(bars)
     s
 }
@@ -332,7 +288,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let data = ""
         let lua_files: Vec<str> = []
-        let file: Option<State> = .None
+        let file: Option<charts.desk.State> = .None
         let i: u64 = 0
         while i < args.len() {
             // A flag with nothing after it would otherwise be taken for a CSV file.
@@ -367,8 +323,8 @@ pub fn main() -> u8 {
             try { std.sys.Fs.create_dir(dir)? } catch { _ => {} }
             data = "$dir\\charts.db"
         }
-        if lua_files.len() > MOST_SCRIPTS {
-            std.sys.Stdio.eprintln("--lua: at most $MOST_SCRIPTS files")
+        if lua_files.len() > charts.desk.MOST_SCRIPTS {
+            std.sys.Stdio.eprintln("--lua: at most ${charts.desk.MOST_SCRIPTS} files")
             return 1
         }
         for path in lua_files {
@@ -379,7 +335,7 @@ pub fn main() -> u8 {
             }
         }
         let place = LuaPlace { dir, files: lua_files }
-        let lua = read_scripts(place) ?? Scan {}
+        let lua = read_scripts(place) ?? charts.desk.Scan {}
         let opened = false
         let why = ""
         try {

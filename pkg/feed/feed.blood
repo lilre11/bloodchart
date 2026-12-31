@@ -1,24 +1,5 @@
 namespace charts.feed
 
-const REST: str = "https://api.binance.com/api/v3"
-const LIVE: str = "wss://stream.binance.com:9443"
-
-/// The same for futures, where Binance lists stocks, ETFs, commodities and currencies.
-const CONTRACTS_REST: str = "https://fapi.binance.com/fapi/v1"
-const CONTRACTS_LIVE: str = "wss://fstream.binance.com/market"
-
-fn rest(contracts: bool) -> str { if contracts { CONTRACTS_REST } else { REST } }
-fn live(contracts: bool) -> str { if contracts { CONTRACTS_LIVE } else { LIVE } }
-
-/// Candles per page; Binance's maximum.
-const PAGE: u64 = 1000
-
-/// Longest gap to fill when a chart opens, in pages.
-const MAX_PAGES: u64 = 20
-
-/// Longest gap to fill, in candles. After a longer one, drop what you hold and load it by scrolling.
-pub const MAX_GAP: u64 = PAGE * MAX_PAGES
-
 /// A stream that says nothing for this long is dead. Binance pings every 20 s, but only every few
 /// minutes on futures, so after `ASK_MS` of silence we ping it, and it must answer.
 const STALE_MS: u64 = 45_000
@@ -47,31 +28,30 @@ fn get(url: str) -> str needs { http.Client } fails { FeedError } {
 /// The newest candles, or those that open before `before_ms`. Empty when there are none. All there is
 /// of a stock comes at once.
 pub fn history(symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>) -> Vec<charts.core.Bar> needs { http.Client } fails { FeedError } {
-    if is_stock(symbol) { return if before_ms is .None { stock_candles(symbol, tf, true)? } else { [] } }
-    page(symbol, tf, before_ms, PAGE)?
+    if charts.market.is_stock(symbol) { return if before_ms is .None { stock_candles(symbol, tf, true)? } else { [] } }
+    page(symbol, tf, before_ms, charts.market.PAGE)?
 }
 
 fn page(symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>, most: u64) -> Vec<charts.core.Bar> needs { http.Client } fails { FeedError } {
-    let end = if before_ms is .Some(t) { "&endTime=${t - 1}" } else { "" }
-    let text = get("${rest(is_contract(symbol))}/klines?symbol=${wire_name(symbol)}&interval=${tf.code()}&limit=$most$end")?
-    try { parse_history(text, before_ms is .None)? } catch { _ => fail FeedError { why: "Binance sent candles that can't be read" } }
+    let text = get(charts.market.candles_at(symbol, tf, before_ms, most))?
+    try { charts.market.parse_history(text, before_ms is .None)? } catch { _ => fail FeedError { why: "Binance sent candles that can't be read" } }
 }
 
 /// Every spot pair that trades now.
-pub fn symbols() -> Vec<Symbol> needs { http.Client } fails { FeedError } {
-    let text = get("$REST/ticker/24hr?type=MINI&symbolStatus=TRADING")?
-    try { parse_symbols(text)? } catch { _ => fail FeedError { why: "Binance sent a symbol list that can't be read" } }
+pub fn symbols() -> Vec<charts.market.Symbol> needs { http.Client } fails { FeedError } {
+    let text = get(charts.market.symbols_at())?
+    try { charts.market.parse_symbols(text)? } catch { _ => fail FeedError { why: "Binance sent a symbol list that can't be read" } }
 }
 
 /// Every contract on a stock, an ETF, a commodity or a currency that trades now.
-pub fn contracts() -> Vec<Symbol> needs { http.Client } fails { FeedError } {
-    let info = get("$CONTRACTS_REST/exchangeInfo")?
-    let day = get("$CONTRACTS_REST/ticker/24hr")?
-    try { parse_contracts(info, day)? } catch { _ => fail FeedError { why: "Binance sent a contract list that can't be read" } }
+pub fn contracts() -> Vec<charts.market.Symbol> needs { http.Client } fails { FeedError } {
+    let info = get(charts.market.contracts_at())?
+    let day = get(charts.market.contracts_day_at())?
+    try { charts.market.parse_contracts(info, day)? } catch { _ => fail FeedError { why: "Binance sent a contract list that can't be read" } }
 }
 
 /// The order book as Binance sends it: the best 1,000 offers on each side.
-pub fn depth(symbol: str) -> str needs { http.Client } fails { FeedError } { get("${rest(is_contract(symbol))}/depth?symbol=${wire_name(symbol)}&limit=1000")? }
+pub fn depth(symbol: str) -> str needs { http.Client } fails { FeedError } { get(charts.market.depth_at(symbol))? }
 
 /// How often a waiting stream looks for a new target.
 const LOOK_MS: u64 = 50
@@ -94,11 +74,6 @@ pub enum News { Page(Vec<charts.core.Bar>), Up, Live(charts.core.Bar), Down(str)
 
 pub struct Event { pub tag: u64, pub news: News }
 
-/// Whether `b` can follow a chart that ends with `last` without a download in between.
-fn follows(last: charts.core.Bar, b: charts.core.Bar, step_ms: i64) -> bool {
-    b.open_ms == last.open_ms || (last.closed && b.open_ms == charts.core.next_open(last.open_ms, step_ms))
-}
-
 /// Downloads the newest page, then older ones until they meet `t.have_ms`. Returns the last candle.
 fn catch_up(t: Target, out: std.sync.Sink<Event>) -> charts.core.Bar needs { http.Client } fails { FeedError } {
     let page = history(t.symbol, t.tf, .None)?
@@ -108,7 +83,7 @@ fn catch_up(t: Target, out: std.sync.Sink<Event>) -> charts.core.Bar needs { htt
     let _ = out.try_send(Event { tag: t.tag, news: .Page(move page) })
     if t.have_ms is .Some(have) {
         let pages: u64 = 1
-        while first > charts.core.next_open(have, t.tf.ms()) && pages < MAX_PAGES {
+        while first > charts.core.next_open(have, t.tf.ms()) && pages < charts.market.MAX_PAGES {
             let older = history(t.symbol, t.tf, .Some(first))?
             if older.is_empty() { break }
             first = older[0].open_ms
@@ -130,9 +105,6 @@ fn broken(e: http.WsConnError) -> FeedError {
     FeedError { why }
 }
 
-/// The name of a target's stream.
-fn stream(t: Target) -> str { "${std.text.ascii_lower_str(wire_name(t.symbol))}@kline_${t.tf.code()}" }
-
 /// Asks for streams, or for no more of them, on an open connection.
 fn ask(mut conn: http.WsConn, what: str, streams: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { FeedError } {
     let text = "{\"method\":\"$what\",\"params\":[\"${std.text.join(streams, "\",\"")}\"],\"id\":1}"
@@ -144,7 +116,7 @@ fn ask(mut conn: http.WsConn, what: str, streams: Vec<str>) needs { std.sys.Net,
 /// futures have their own, or none, as for a stock. Otherwise it only ends by failing.
 fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<Event>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } fails { FeedError } {
-    if is_stock(t.symbol) {
+    if charts.market.is_stock(t.symbol) {
         stock_session(mut t, targets, out)?
         return
     }
@@ -152,8 +124,8 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
     let last = catch_up(t, out)?
     t.have_ms = .Some(last.open_ms)
     if newer(mut t, targets) is .Some(_) { return }
-    let contracts = is_contract(t.symbol)
-    let conn = try { http.WsConn.connect("${live(contracts)}/ws/${stream(t)}", [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
+    let contracts = charts.market.is_contract(t.symbol)
+    let conn = try { http.WsConn.connect("${charts.market.live(contracts)}/ws/${charts.market.stream(t.symbol, t.tf)}", [], .None, http.WsDialConfig {})? } catch { e => fail broken(e) }
     defer conn.abort()
     // Streams this connection still sends, of charts that were left.
     let left: Vec<str> = []
@@ -162,9 +134,9 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
     let opened = true
     loop {
         if newer(mut t, targets) is .Some(before) {
-            if t.symbol.is_empty() || is_stock(t.symbol) || is_contract(t.symbol) != contracts { return }
+            if t.symbol.is_empty() || charts.market.is_stock(t.symbol) || charts.market.is_contract(t.symbol) != contracts { return }
             if !left.contains(before) { left.push(before) }
-            let now = stream(t)
+            let now = charts.market.stream(t.symbol, t.tf)
             left.retain(|x| x != now)
             ask(mut conn, "SUBSCRIBE", [now])?
             // The stream is asked for first and buffers, so nothing is missed while history loads.
@@ -205,9 +177,9 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
         quiet = 0
         match event {
             .Some(.Message(.Text(text))) => {
-                let .Some(b) = parse_live(text, wire_name(t.symbol), t.tf) else { continue }
+                let .Some(b) = charts.market.parse_live(text, charts.market.wire_name(t.symbol), t.tf) else { continue }
                 // A quiet minute sends nothing, not even its close. Download what was skipped.
-                if b.open_ms > last.open_ms && !follows(last, b, t.tf.ms()) { last = catch_up(t, out)? }
+                if b.open_ms > last.open_ms && !charts.market.follows(last, b, t.tf.ms()) { last = catch_up(t, out)? }
                 if b.open_ms < last.open_ms { continue }
                 last = b
                 t.have_ms = .Some(last.open_ms)
@@ -224,7 +196,7 @@ fn session(mut t: Target, targets: std.sync.Channel<Target>, out: std.sync.Sink<
 fn newer(mut t: Target, targets: std.sync.Channel<Target>) -> Option<str> {
     let before: Option<str> = .None
     while targets.try_recv() is .Ok(next) {
-        if before is .None { before = .Some(stream(t)) }
+        if before is .None { before = .Some(charts.market.stream(t.symbol, t.tf)) }
         t = next.clone()
     }
     before

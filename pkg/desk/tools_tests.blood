@@ -1,4 +1,4 @@
-namespace charts
+namespace charts.desk
 
 fn tap(mut s: State, x: f32, y: f32) {
     press(mut s, s.on_right, .Grab { x, y, clicks: 1, shift: false })

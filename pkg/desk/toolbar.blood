@@ -1,6 +1,6 @@
 /// The bar on the left: a grid of icons for the cursors, the menus of drawing tools and what helps with
 /// them, and what floats next to it. The favourites have a bar of their own over the chart.
-namespace charts
+namespace charts.desk
 
 /// The buttons, two to a row: a key, and what it says when the mouse is on it. The menus of drawing
 /// tools say what tool they hold instead.

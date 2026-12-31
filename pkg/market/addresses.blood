@@ -1,0 +1,79 @@
+/// Where everything is: the web addresses to ask, and the names of live streams.
+namespace charts.market
+
+const REST: str = "https://api.binance.com/api/v3"
+const LIVE: str = "wss://stream.binance.com:9443"
+
+/// The same for futures, where Binance lists stocks, ETFs, commodities and currencies.
+const CONTRACTS_REST: str = "https://fapi.binance.com/fapi/v1"
+const CONTRACTS_LIVE: str = "wss://fstream.binance.com/market"
+
+fn rest(contracts: bool) -> str { if contracts { CONTRACTS_REST } else { REST } }
+pub fn live(contracts: bool) -> str { if contracts { CONTRACTS_LIVE } else { LIVE } }
+
+/// Candles per page; Binance's maximum.
+pub const PAGE: u64 = 1000
+
+/// Longest gap to fill when a chart opens, in pages.
+pub const MAX_PAGES: u64 = 20
+
+/// Longest gap to fill, in candles. After a longer one, drop what you hold and load it by scrolling.
+pub const MAX_GAP: u64 = PAGE * MAX_PAGES
+
+/// The newest `most` candles, or those that open before `before_ms`.
+pub fn candles_at(symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>, most: u64) -> str {
+    let end = if before_ms is .Some(t) { "&endTime=${t - 1}" } else { "" }
+    "${rest(is_contract(symbol))}/klines?symbol=${wire_name(symbol)}&interval=${tf.code()}&limit=$most$end"
+}
+
+/// A page of minutes from `from_ms` on.
+pub fn minutes_at(symbol: str, from_ms: i64) -> str { "${rest(is_contract(symbol))}/klines?symbol=${wire_name(symbol)}&interval=1m&limit=$PAGE&startTime=$from_ms" }
+
+/// Every spot pair that trades now.
+pub fn symbols_at() -> str { "$REST/ticker/24hr?type=MINI&symbolStatus=TRADING" }
+
+/// The contracts, and what they traded for in a day.
+pub fn contracts_at() -> str { "$CONTRACTS_REST/exchangeInfo" }
+pub fn contracts_day_at() -> str { "$CONTRACTS_REST/ticker/24hr" }
+
+/// The best 1,000 offers on each side.
+pub fn depth_at(symbol: str) -> str { "${rest(is_contract(symbol))}/depth?symbol=${wire_name(symbol)}&limit=1000" }
+
+/// The last prices of some pairs, by this app's names. Futures can't be asked for a few, only for one
+/// or for all.
+pub fn quotes_at(symbols: [str], contracts: bool) -> str {
+    if contracts { return contracts_day_at() }
+    let names = ""
+    for s in symbols {
+        if !names.is_empty() { names.push(",") }
+        names.push("%22$s%22")
+    }
+    "$REST/ticker/24hr?type=MINI&symbols=%5B$names%5D"
+}
+
+/// Every candle Yahoo has of a stock, or with `whole` off the newest few.
+pub fn stock_at(symbol: str, tf: charts.core.Timeframe, whole: bool) -> str { "$YAHOO/v8/finance/chart/${yahoo_name(symbol)}?${question(tf, whole)}" }
+
+/// The last prices of at most `TOGETHER` stocks.
+pub fn stock_quotes_at(symbols: [str]) -> str {
+    let names: Vec<str> = []
+    for s in symbols { names.push(yahoo_name(s)) }
+    "$YAHOO/v7/finance/spark?symbols=${std.text.join(names, ",")}&range=1d&interval=1d"
+}
+
+/// Most stocks in one question about prices.
+pub const TOGETHER: u64 = 20
+
+/// Stocks with this in their name or their company's.
+pub fn stock_search_at(text: str) -> str { "$YAHOO/v1/finance/search?q=${escaped(text)}&quotesCount=20&newsCount=0" }
+
+/// What a post on X says. `name` and `number` come from its link.
+pub fn post_at(name: str, number: str) -> str { "https://publish.x.com/oembed?url=https%3A%2F%2Fx.com%2F$name%2Fstatus%2F$number&omit_script=1&dnt=true" }
+
+/// The name of a chart's live stream.
+pub fn stream(symbol: str, tf: charts.core.Timeframe) -> str { "${std.text.ascii_lower_str(wire_name(symbol))}@kline_${tf.code()}" }
+
+/// Whether `b` can follow a chart that ends with `last` without a download in between.
+pub fn follows(last: charts.core.Bar, b: charts.core.Bar, step_ms: i64) -> bool {
+    b.open_ms == last.open_ms || (last.closed && b.open_ms == charts.core.next_open(last.open_ms, step_ms))
+}

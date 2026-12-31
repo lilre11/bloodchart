@@ -1,5 +1,5 @@
 /// The drawing tools: what they make, how drawings are moved, and undo. Pure.
-namespace charts
+namespace charts.desk
 
 /// How near a price of the candle under the mouse must be for the weak magnet, in points. The strong
 /// one takes the nearest price however far it is.

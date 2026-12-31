@@ -1,39 +1,8 @@
 /// Posts on X, for the ones put on a chart. X is only asked about a post whose link the user gave.
 namespace charts.feed
 
-/// X's answer about a post: who wrote it, and the post as a small piece of a web page.
-@derive(std.Json)
-struct Embed { author_name: str = "", html: str = "" }
-
 /// Who wrote a post, and on the lines after what it says. `name` and `number` come from its link.
 pub fn post(name: str, number: str) -> str needs { http.Client } fails { FeedError } {
-    let page = get("https://publish.x.com/oembed?url=https%3A%2F%2Fx.com%2F$name%2Fstatus%2F$number&omit_script=1&dnt=true")?
-    said(page) ?? fail FeedError { why: "X gave no answer that can be read" }
-}
-
-/// Finds the writer and the words in X's answer.
-fn said(page: str) -> Option<str> {
-    let e: Embed = try { std.json.decode<Embed>(page)? } catch { _ => return .None }
-    if e.author_name.is_empty() || e.html.is_empty() { return .None }
-    // The words are in the first paragraph. After it come the name again and the date.
-    let from = try { e.html.find("<p")? } catch { std.NotFound { .. } => return .None }
-    let rest = e.html[from..e.html.len()].clone()
-    let end = try { rest.find("</p>")? } catch { std.NotFound { .. } => rest.len() }
-    .Some("${e.author_name}\n${untagged(rest[0..end])}")
-}
-
-/// Text without its tags, and with the characters that are written as names in web pages.
-fn untagged(html: str) -> str {
-    let out = ""
-    let parts = std.text.split(html.replace("<br>", " "), "<")
-    for i in 0..parts.len() {
-        let text = parts[i].clone()
-        if i > 0 {
-            let at = try { text.find(">")? + 1 } catch { std.NotFound { .. } => 0 }
-            text = text[at..text.len()].clone()
-        }
-        out.push(text)
-    }
-    for x in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&mdash;", "—"), ("&nbsp;", " "), ("&amp;", "&")] { out = out.replace(x.0, x.1) }
-    out.replace("\n", " ").trim().clone()
+    let page = get(charts.market.post_at(name, number))?
+    charts.market.said(page) ?? fail FeedError { why: "X gave no answer that can be read" }
 }

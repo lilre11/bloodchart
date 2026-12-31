@@ -1,7 +1,7 @@
 /// One chart: its candles, what part of them shows, and its indicators. Pure.
-namespace charts
+namespace charts.desk
 
-const DAY_MS: i64 = 86_400_000
+pub const DAY_MS: i64 = 86_400_000
 
 /// Whether older candles can be loaded.
 @derive(Copy, Eq, Show)
@@ -56,7 +56,6 @@ pub struct Chart {
     pub step_ms: i64 = 3_600_000
     pub bars: Vec<charts.core.Bar> = []
     pub decimals: u64 = 2
-    pub zone: Vec<charts.chart.Shift> = []
     pub cam: charts.chart.Camera = charts.chart.Camera { right: 0.0 }
     /// Its room, with the axes.
     pub w: f64 = 0.0
@@ -95,7 +94,7 @@ pub struct Chart {
 }
 
 /// What a chart says while its prices are kept up to date.
-fn on_air(symbol: str) -> str { if charts.feed.is_stock(symbol) { "Yahoo, up to 15 minutes late" } else { "Live" } }
+pub fn on_air(symbol: str) -> str { if charts.market.is_stock(symbol) { "Yahoo, up to 15 minutes late" } else { "Live" } }
 
 /// Its pair and timeframe, or the name of its file.
 pub fn Chart.title(c: Chart) -> str { if c.file { c.symbol.clone() } else { "${c.symbol} ${c.tf.code()}" } }
@@ -163,7 +162,7 @@ pub fn Chart.base(c: Chart, percent: bool) -> Option<f64> {
 pub fn Chart.compare_with(mut c: Chart, names: [str]) {
     let all: Vec<Other> = []
     for name in names {
-        if all.len() == MOST_OTHERS || !charts.feed.usable(name) { continue }
+        if all.len() == MOST_OTHERS || !charts.market.usable(name) { continue }
         let new = Other { symbol: name.clone() }
         for x in c.others { if x.symbol == name { new = Other { symbol: name.clone(), bars: x.bars.clone(), asked: x.asked, upto_ms: x.upto_ms, whole: x.whole, why: x.why.clone(), again_ms: x.again_ms } } }
         all.push(move new)
@@ -179,7 +178,7 @@ pub fn Chart.other_names(c: Chart) -> Vec<str> {
 
 /// What to load of the compared pairs: a name, and what the candles must come before, or `.None` for
 /// the newest ones. Those are asked for again with every new candle of the chart.
-fn Chart.others_wanted(mut c: Chart, now_ms: i64) -> Vec<(str, Option<i64>)> {
+pub fn Chart.others_wanted(mut c: Chart, now_ms: i64) -> Vec<(str, Option<i64>)> {
     let out: Vec<(str, Option<i64>)> = []
     let (lo, hi) = c.cam.span(c.plot_w(), c.bars.len())
     if lo >= hi { return out }
@@ -198,7 +197,7 @@ fn Chart.others_wanted(mut c: Chart, now_ms: i64) -> Vec<(str, Option<i64>)> {
 }
 
 /// Takes in candles of a compared pair, or why they didn't come.
-fn Chart.other_came(mut c: Chart, symbol: str, before: Option<i64>, bars: [charts.core.Bar], why: str, now_ms: i64) {
+pub fn Chart.other_came(mut c: Chart, symbol: str, before: Option<i64>, bars: [charts.core.Bar], why: str, now_ms: i64) {
     for i in 0..c.others.len() {
         if c.others[i].symbol != symbol { continue }
         c.others[i].asked = false
@@ -217,7 +216,7 @@ fn Chart.other_came(mut c: Chart, symbol: str, before: Option<i64>, bars: [chart
         if n > 0 && bars.len > 0 && bars[0].open_ms <= c.others[i].bars[n - 1].open_ms { c.others[i].bars = charts.core.union(c.others[i].bars, bars) }
         else {
             c.others[i].bars = bars.to_vec()
-            c.others[i].whole = charts.feed.is_stock(symbol)
+            c.others[i].whole = charts.market.is_stock(symbol)
         }
     }
 }
@@ -226,7 +225,7 @@ fn Chart.other_came(mut c: Chart, symbol: str, before: Option<i64>, bars: [chart
 /// end with the exchange's day.
 pub fn Chart.left(c: Chart, now_ms: i64) -> str {
     let n = c.bars.len()
-    if c.file || n == 0 || c.bars[n - 1].closed || charts.feed.is_stock(c.symbol) { return "" }
+    if c.file || n == 0 || c.bars[n - 1].closed || charts.market.is_stock(c.symbol) { return "" }
     charts.chart.show_left(c.bars[n - 1].open_ms, c.step_ms, now_ms)
 }
 
@@ -247,7 +246,6 @@ fn Chart.open(mut c: Chart, symbol: str, tf: charts.core.Timeframe, tag: u64) {
     c.tf = tf
     c.step_ms = tf.ms()
     c.bars = []
-    c.zone = []
     c.note = "Connecting"
     c.older = .Ready
     c.measure = .None
@@ -379,19 +377,16 @@ pub fn Chart.specs(c: Chart) -> Vec<charts.indicators.Spec> {
     out
 }
 
-/// Joins candles onto the chart without moving what the user is looking at. `known_ms` is the newest
-/// candle there is, when a replay holds some back.
-fn Chart.join(mut c: Chart, fresh: [charts.core.Bar], known_ms: i64) {
+/// Joins candles onto the chart without moving what the user is looking at.
+fn Chart.join(mut c: Chart, fresh: [charts.core.Bar]) {
     if fresh.len == 0 { return }
     let n = c.bars.len()
-    if n > 0 && fresh[0].open_ms - c.bars[n - 1].open_ms > charts.feed.MAX_GAP.to_i64() * c.step_ms {
+    if n > 0 && fresh[0].open_ms - c.bars[n - 1].open_ms > charts.market.MAX_GAP.to_i64() * c.step_ms {
         // Too long ago to join up. It comes back from disk when the user scrolls there.
         c.bars = []
         n = 0
         c.older = .Ready
     }
-    let first = if n > 0 { c.bars[0].open_ms } else { 0 }
-    let last = if n > 0 { c.bars[n - 1].open_ms } else { 0 }
     let following = c.cam.right >= n.to_f64()
     let edge = std.num.clamp<f64>(c.cam.right.floor(), 0.0, std.num.max<f64>(n.to_f64() - 1.0, 0.0)).to_u64()
     let edge_ms = if n > 0 { c.bars[edge].open_ms } else { 0 }
@@ -405,7 +400,6 @@ fn Chart.join(mut c: Chart, fresh: [charts.core.Bar], known_ms: i64) {
         c.cam.right += i.to_f64() - 1.0 - edge.to_f64()
     }
     c.decimals = std.num.max<u64>(charts.core.decimals(fresh), if n == 0 { 0 } else { c.decimals })
-    if n == 0 || c.bars[0].open_ms != first || c.bars[now - 1].open_ms != last { c.set_zone(known_ms) }
     c.rework()
 }
 
@@ -418,17 +412,10 @@ fn Chart.add(mut c: Chart, b: charts.core.Bar) {
     c.decimals = std.num.max<u64>(c.decimals, charts.core.decimals([b]))
 }
 
-/// Days and weeks open at midnight UTC, so they keep their UTC date. Shorter candles show local time.
-fn Chart.set_zone(mut c: Chart, known_ms: i64) {
-    c.zone = if c.step_ms >= DAY_MS { [] } else {
-        charts.chart.shifts(c.bars[0].open_ms, std.num.max<i64>(c.bars[c.bars.len() - 1].open_ms, known_ms), { t => offset_ms(t) })
-    }
-}
-
 /// Whether to load older candles: the left edge is close to the first one.
 pub fn Chart.needs_older(c: Chart) -> bool {
     // All there is of a stock comes at once.
-    !c.file && !charts.feed.is_stock(c.symbol) && c.older == .Ready && c.bars.len() > 0 && c.cam.at(0.0, c.plot_w()) < 100.0
+    !c.file && !charts.market.is_stock(c.symbol) && c.older == .Ready && c.bars.len() > 0 && c.cam.at(0.0, c.plot_w()) < 100.0
 }
 
 /// A price with no more decimals than the pair uses.
@@ -472,6 +459,3 @@ fn Chart.moved(mut c: Chart) {
     if c.older == .Failed { c.older = .Ready }
 }
 
-fn offset_ms(utc_ms: i64) -> i64 {
-    try { std.sys.win_zone_offset(std.time.Timestamp { ns: utc_ms * 1_000_000 })? * 1000 } catch { _ => 0 }
-}

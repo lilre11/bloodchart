@@ -1,4 +1,4 @@
-namespace charts
+namespace charts.desk
 
 const BG: ui.Color = ui.Color.srgb(19, 23, 34, 1.0)
 const PANEL: ui.Color = ui.Color.srgb(30, 34, 45, 1.0)
@@ -372,7 +372,10 @@ fn shade(s: State, name: str, all: [((f64, f64), (f64, f64), (f64, f64), ui.Colo
     }
 }
 
-fn draw_chart(s: State, c: Chart, mut v: ui.View<Msg>) {
+/// Days and weeks open at midnight UTC, so they keep their UTC date. Shorter candles show local time.
+fn State.zone(s: State, c: Chart) -> Vec<charts.chart.Shift> { if c.step_ms >= DAY_MS { [] } else { s.clocks.clone() } }
+
+pub fn draw_chart(s: State, c: Chart, mut v: ui.View<Msg>) {
     let (w, h, full) = (c.plot_w(), c.plot_h(), c.area_h())
     let clip = s.themed(mut v, ui.Style { clip_children: true })
     let n = c.bars.len()
@@ -393,7 +396,7 @@ fn draw_chart(s: State, c: Chart, mut v: ui.View<Msg>) {
                     percents.push(t.1)
                 }
             } else { prices = charts.chart.price_ticks(sc, 46.0) }
-            times = charts.chart.time_ticks(c.bars, c.cam, w, c.step_ms, c.zone, 84.0)
+            times = charts.chart.time_ticks(c.bars, c.cam, w, c.step_ms, s.zone(c), 84.0)
         }
         block(s, mut v, w, 0.0, 1.0, full, LINE)
         block(s, mut v, 0.0, full, w + AXIS_W.to_f64(), 1.0, LINE)
@@ -640,7 +643,7 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
             }
         }
     }
-    let when = if cross is .Some((_, _, i)) { charts.chart.show_time(charts.chart.local(c.zone, c.bars[i].open_ms), if c.step_ms == charts.core.MONTH_MS { "%B %Y" } else if c.step_ms >= DAY_MS { "%a %d %b %Y" } else { "%a %d %b %Y  %H:%M" }) } else { "" }
+    let when = if cross is .Some((_, _, i)) { charts.chart.show_time(charts.chart.local(s.zone(c), c.bars[i].open_ms), if c.step_ms == charts.core.MONTH_MS { "%B %Y" } else if c.step_ms >= DAY_MS { "%a %d %b %Y" } else { "%a %d %b %Y  %H:%M" }) } else { "" }
     let when_x: f64 = 0.0
     // Other cursors than the cross only have its lines while a point is being placed.
     let lined = s.habits.cursor == .Cross || s.busy() || s.drag is .Some(_) || s.replay.picking
@@ -1111,7 +1114,7 @@ fn draw_paper(s: State, mut v: ui.View<Msg>) {
                 v.text_box("name", "${done(t.side)} ${t.symbol}", .Fill, .Hug, name)
                 if !t.side.opens() { v.text_box("gain", signed(t.gained), .Fixed { pt: 80.0 }, .Hug, if t.gained.is_negative() { down } else { up }) }
             }
-            v.text("how", "${charts.paper.show(t.money, 2)} at ${show_short(charts.paper.each(t.money, t.amount).to_f64())}, ${charts.chart.show_time(t.ms + offset_ms(t.ms), "%d %b %H:%M")}", dim)
+            v.text("how", "${charts.paper.show(t.money, 2)} at ${show_short(charts.paper.each(t.money, t.amount).to_f64())}, ${charts.chart.show_time(charts.chart.local(s.clocks, t.ms), "%d %b %H:%M")}", dim)
         }
     }
     if !a.trades.is_empty() || !a.orders.is_empty() {
@@ -1226,7 +1229,7 @@ fn draw_fired(s: State, mut v: ui.View<Msg>) {
             let a = s.alerts[i]
             if a.fired_ms == 0 { continue }
             shown += 1
-            let when = charts.chart.show_time(a.fired_ms + offset_ms(a.fired_ms), "%a %d %b %H:%M")
+            let when = charts.chart.show_time(charts.chart.local(s.clocks, a.fired_ms), "%a %d %b %H:%M")
             v.row("alert ${a.id}", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
                 let what = if a.tf.is_empty() { "${if a.above { "rose" } else { "fell" }} to ${show_short(a.price)}" } else { "${a.tf} closed ${if a.above { "above" } else { "below" }} the ${a.about}, ${show_short(a.price)}" }
                 v.text_box("text", "${a.symbol} $what, $when", .Fill, .Hug, text)
@@ -1292,14 +1295,14 @@ pub fn picture_size(s: State) -> (f32, f32) {
 }
 
 /// The charts without the buttons, for a picture.
-pub fn draw_picture(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+pub fn draw_picture(s: State, mut v: ui.View<Msg>) {
     let base = s.themed(mut v, ui.Style { bg: .Some(BG), color: .Some(TEXT) })
     let name = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: STRIP }, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             if !s.split() { v.text("name", s.chart.title(), name) }
-            v.text("when", charts.chart.show_time(s.now_ms + offset_ms(s.now_ms), "%d %b %Y  %H:%M"), dim)
+            v.text("when", charts.chart.show_time(charts.chart.local(s.clocks, s.now_ms), "%d %b %Y  %H:%M"), dim)
         }
         v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.split() {
@@ -1312,7 +1315,7 @@ pub fn draw_picture(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn draw(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+pub fn draw(s: State, mut v: ui.View<Msg>) {
     let base = s.themed(mut v, ui.Style { bg: .Some(BG), color: .Some(TEXT) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
         v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>

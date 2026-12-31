@@ -1,6 +1,6 @@
 /// The bar under the chart that changes the picked drawing: its colour, how thick its lines are, and for
 /// a planned trade the account and how much of it to risk.
-namespace charts
+namespace charts.desk
 
 /// Most bytes written for the account or the risk.
 const MOST_NUMBER: u64 = 20

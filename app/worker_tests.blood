@@ -1,0 +1,17 @@
+namespace charts
+
+fn hours(from: i64, to: i64) -> Vec<charts.core.Bar> {
+    let out: Vec<charts.core.Bar> = []
+    for h in from..to { out.push(charts.core.Bar { open_ms: h * 3_600_000, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 1.0 }) }
+    out
+}
+
+test "a saved chart is loaded ahead again only when it is short, broken or old" {
+    let step: i64 = 3_600_000
+    let now = 600 * step
+    assert ready(hours(0, 600), step, now) && ready(hours(0, 600), step, now + 150 * step)
+    assert !ready(hours(0, 600), step, now + 300 * step) && !ready(hours(300, 600), step, now) && !ready([], step, now)
+    let broken = hours(0, 300)
+    for b in hours(301, 600) { broken.push(b) }
+    assert !ready(broken, step, now)
+}

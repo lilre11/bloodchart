@@ -20,18 +20,18 @@ pub struct LuaPlace { pub dir: str, pub files: Vec<str> = [] }
 fn lua_file(path: str) -> str { try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() } }
 
 /// Reads one Lua file, or says why it can't be read. `.None` when it isn't there.
-fn read_lua(path: str) -> Option<Found> needs { std.sys.Fs } {
+fn read_lua(path: str) -> Option<charts.desk.Found> needs { std.sys.Fs } {
     let there = try { std.sys.Fs.exists(path)? } catch { _ => true }
     if !there { return .None }
     let file = lua_file(path)
-    try { .Some(Found { file: file.clone(), source: std.sys.Fs.read_regular_bounded(path, LUA_MOST)?.view_of().to_vec() }) } catch {
-        _ => .Some(Found { file: file.clone(), why: "$file can't be read, or is bigger than $LUA_MOST bytes" })
+    try { .Some(charts.desk.Found { file: file.clone(), source: std.sys.Fs.read_regular_bounded(path, LUA_MOST)?.view_of().to_vec() }) } catch {
+        _ => .Some(charts.desk.Found { file: file.clone(), why: "$file can't be read, or is bigger than $LUA_MOST bytes" })
     }
 }
 
 /// Reads every Lua indicator there is. `.None` when the folder can't be looked into, which says
 /// nothing about the files.
-fn read_scripts(place: LuaPlace) -> Option<Scan> needs { std.sys.Fs } {
+fn read_scripts(place: LuaPlace) -> Option<charts.desk.Scan> needs { std.sys.Fs } {
     let paths = place.files.clone()
     if paths.is_empty() {
         let names: Vec<str> = []
@@ -41,9 +41,9 @@ fn read_scripts(place: LuaPlace) -> Option<Scan> needs { std.sys.Fs } {
         names.sort_by({ a, b => std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b)) })
         for name in names { paths.push("${place.dir}\\$name") }
     }
-    let out = Scan {}
+    let out = charts.desk.Scan {}
     for i in 0..paths.len() {
-        if i >= MOST_SCRIPTS { out.skipped += 1 }
+        if i >= charts.desk.MOST_SCRIPTS { out.skipped += 1 }
         else if read_lua(paths[i]) is .Some(f) { out.files.push(f) }
     }
     .Some(out)
@@ -81,9 +81,9 @@ pub enum Answer {
     Stored { tag: u64, bars: Vec<charts.core.Bar> }
     Older { tag: u64, bars: Vec<charts.core.Bar> }
     OlderFailed { tag: u64 }
-    Symbols(Vec<charts.feed.Symbol>)
+    Symbols(Vec<charts.market.Symbol>)
     /// The stocks found for `text`, or why there are none.
-    Stocks { text: str, list: Vec<charts.feed.Stock>, why: str }
+    Stocks { text: str, list: Vec<charts.market.Stock>, why: str }
     /// The order book, or why there is none.
     Book { symbol: str, text: str, why: str }
     Trouble(str)
@@ -92,7 +92,7 @@ pub enum Answer {
     /// Who wrote a post on X and what it says on the lines after, or why it can't be shown.
     Post { id: u64, link: str, note: str }
     /// The Lua indicators as `read_scripts` gives them.
-    Lua(Option<Scan>)
+    Lua(Option<charts.desk.Scan>)
 }
 
 fn trouble(out: std.sync.Sink<Answer>, e: sql.Error) {
@@ -149,17 +149,17 @@ pub fn download(gets: std.sync.Channel<Get>, asks: std.sync.Channel<Ask>, out: s
             }
             .Post { id, link } => {
                 let note = "X post\nThis isn't a link to a post on X"
-                if post_link(link) is .Some((name, number)) {
+                if charts.desk.post_link(link) is .Some((name, number)) {
                     note = try { charts.feed.post(name, number)? } catch { charts.feed.FeedError { why } => "X post\nCan't be shown: $why" }
                 }
                 let _ = out.try_send(.Post { id, link, note })
             }
             .Symbols => {
                 // The contracts take longer, and either list is useful without the other.
-                let pairs: Vec<charts.feed.Symbol> = try { charts.feed.symbols()? } catch { _ => [] }
-                if !pairs.is_empty() { let _ = out.try_send(.Symbols(charts.feed.busiest_first(pairs, []))) }
-                let more: Vec<charts.feed.Symbol> = try { charts.feed.contracts()? } catch { _ => [] }
-                if !more.is_empty() { let _ = out.try_send(.Symbols(charts.feed.busiest_first(pairs, more))) }
+                let pairs: Vec<charts.market.Symbol> = try { charts.feed.symbols()? } catch { _ => [] }
+                if !pairs.is_empty() { let _ = out.try_send(.Symbols(charts.market.busiest_first(pairs, []))) }
+                let more: Vec<charts.market.Symbol> = try { charts.feed.contracts()? } catch { _ => [] }
+                if !more.is_empty() { let _ = out.try_send(.Symbols(charts.market.busiest_first(pairs, more))) }
             }
         }
     }
@@ -191,7 +191,7 @@ pub fn work(asks: std.sync.Channel<Ask>, gets: std.sync.Channel<Get>, out: std.s
             }
             .Save { symbol, tf, bars } => {
                 // Yahoo changes all of a stock's old prices when it is split, so saved ones would go wrong.
-                if charts.feed.is_stock(symbol) { continue }
+                if charts.market.is_stock(symbol) { continue }
                 try { charts.store.save(symbol, tf, bars)? } catch { e => trouble(out, e) }
             }
             .Set { name, value } => {

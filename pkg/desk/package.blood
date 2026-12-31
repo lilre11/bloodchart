@@ -1,0 +1,17 @@
+/// The program itself, for every screen it runs on: what the user can do, and how that looks. Pure: the
+/// Windows app and the phone page open the window, ask for candles, and save.
+Package {
+    name: "charts.desk"
+    caps: []
+    deps: [
+        Dep { name: "charts.core", caps: [] }
+        Dep { name: "charts.alerts", caps: [] }
+        Dep { name: "charts.paper", caps: [] }
+        Dep { name: "decimal", source: .Blood, caps: [] }
+        Dep { name: "charts.indicators", caps: [] }
+        Dep { name: "charts.script", caps: [] }
+        Dep { name: "charts.chart", caps: [], allow_ffi: true }
+        Dep { name: "charts.market", caps: [] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

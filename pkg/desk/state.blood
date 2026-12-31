@@ -1,5 +1,5 @@
 /// What the window shows and how it reacts. Pure.
-namespace charts
+namespace charts.desk
 
 pub const HEADER: f32 = 44.0
 pub const AXIS_W: f32 = 78.0
@@ -262,6 +262,9 @@ pub struct State {
     pub percent: bool = false
     /// The time that the charts' newest candles have left, as shown last.
     pub left: str = ""
+    /// The clock changes where the user is, oldest first. Without any, times are UTC. The program that
+    /// shows the charts knows them.
+    pub clocks: Vec<charts.chart.Shift> = []
     /// The window's size.
     pub w: f64 = 0.0
     pub h: f64 = 0.0
@@ -279,11 +282,11 @@ pub struct State {
     /// The search is for a pair to compare the chart with.
     pub comparing: bool = false
     pub pick: u64 = 0
-    pub symbols: Vec<charts.feed.Symbol> = []
+    pub symbols: Vec<charts.market.Symbol> = []
     /// Counts opened charts, so late answers for an earlier one are ignored.
     pub tag: u64 = 0
     pub watched: Vec<str> = []
-    pub quotes: Vec<charts.feed.Quote> = []
+    pub quotes: Vec<charts.market.Quote> = []
     /// Alerts waiting, and those that went off and haven't been dismissed.
     pub alerts: Vec<charts.alerts.Alert> = []
     pub alert_text: str = ""
@@ -294,7 +297,7 @@ pub struct State {
     pub contracts_down: str = ""
     pub stocks_down: str = ""
     /// The stocks found last and for what text, or why none were, and when the search text changed.
-    pub stocks: Vec<charts.feed.Stock> = []
+    pub stocks: Vec<charts.market.Stock> = []
     pub stocks_for: str = ""
     pub stocks_why: str = ""
     pub typed_ms: i64 = 0
@@ -494,7 +497,7 @@ pub fn State.tagged(s: State, tag: u64) -> Option<(str, charts.core.Timeframe, u
 /// Takes in candles for the chart with this tag, if it is still open.
 pub fn State.page(mut s: State, tag: u64, bars: [charts.core.Bar]) {
     if tag == s.chart.tag { s.take(bars) }
-    else if s.beside.len() > 0 && tag == s.beside[0].tag { s.beside[0].join(bars, 0) }
+    else if s.beside.len() > 0 && tag == s.beside[0].tag { s.beside[0].join(bars) }
 }
 
 /// The same for a live candle.
@@ -568,7 +571,7 @@ pub fn State.next_warm(mut s: State) -> Option<(str, charts.core.Timeframe)> {
     for x in open { for name in s.watched { next.push((name.clone(), x.1)) } }
     for x in next {
         // Stocks aren't kept on disk.
-        if open.contains(x) || s.warmed.contains(x) || charts.feed.is_stock(x.0) { continue }
+        if open.contains(x) || s.warmed.contains(x) || charts.market.is_stock(x.0) { continue }
         s.warmed.push(x.clone())
         s.warming = true
         return .Some(x.clone())
@@ -652,16 +655,59 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
     out
 }
 
+/// The names of everything that `saves` keeps.
+pub const SAVED: [str; 15] = ["symbol", "timeframe", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "shelf", "beside"]
+
+/// Reads saved text, or gives `None` when it is damaged.
+fn read<T: std.Json>(text: str) -> Option<T> {
+    try { .Some(std.json.decode<T>(text)?) } catch { _ => .None }
+}
+
+/// The text saved under a name, or the usual one.
+fn kept(saved: [(str, str)], name: str, usual: str) -> str {
+    for x in saved { if x.0 == name { return x.1.clone() } }
+    usual.clone()
+}
+
+/// Takes over what was saved, as names and texts, at the start. What isn't there stays as in a new
+/// program, and what can't be read isn't saved again. `lua` is every Lua indicator there is.
+pub fn State.restore(mut s: State, saved: [(str, str)], lua: Scan) {
+    if read<Vec<str>>(kept(saved, "lua", "[]")) is .Some(list) { s.chart.lua_on = list } else { s.cannot_read("lua") }
+    if read<bool>(kept(saved, "log", "false")) is .Some(yes) { s.log = yes } else { s.cannot_read("log") }
+    if read<bool>(kept(saved, "percent", "false")) is .Some(yes) { s.percent = yes } else { s.cannot_read("percent") }
+    if read<Vec<str>>(kept(saved, "compare", "[]")) is .Some(names) { s.chart.compare_with(names) } else { s.cannot_read("compare") }
+    if read<Habits>(kept(saved, "tools", "{}")) is .Some(habits) { s.habits = habits } else { s.cannot_read("tools") }
+    // The eraser isn't left in hand from last time.
+    if s.habits.cursor == .Eraser { s.habits.cursor = .Cross }
+    if read<Shelf>(kept(saved, "shelf", "{}")) is .Some(x) { s.shelf = x } else { s.cannot_read("shelf") }
+    let _ = s.reload_lua(lua)
+    if !s.chart.file { s.chart.want = .Some((kept(saved, "symbol", "BTCUSDT"), charts.core.timeframe(kept(saved, "timeframe", "1h")) ?? .H1)) }
+    for name in kept(saved, "watchlist", "BTCUSDT,ETHUSDT,SOLUSDT").split(",") { if charts.market.usable(name) { s.watched.push(name.clone()) } }
+    if charts.alerts.read(kept(saved, "alerts", "[]")) is .Some(list) { s.alerts = list } else { s.cannot_read("alerts") }
+    if read<Vec<charts.indicators.Spec>>(kept(saved, "indicators", "[]")) is .Some(list) { s.chart.use_indicators(list) } else { s.cannot_read("indicators") }
+    if read<Vec<charts.chart.Drawing>>(kept(saved, "drawings", "[]")) is .Some(list) { s.drawings = list } else { s.cannot_read("drawings") }
+    s.prune_alerts()
+    if read<Vec<Layout>>(kept(saved, "layouts", "[]")) is .Some(list) { s.layouts = list } else { s.cannot_read("layouts") }
+    let paper = kept(saved, "paper", "")
+    if !paper.is_empty() { if read<charts.paper.Account>(paper) is .Some(a) { s.paper = a } else { s.cannot_read("paper") } }
+    if read<Option<Beside>>(kept(saved, "beside", "null")) is .Some(b) {
+        if b is .Some(two) && two.on { s.put_beside(two) }
+        s.put_by = b
+    } else { s.cannot_read("beside") }
+    s.keep_off_stocks()
+    s.relist = true
+}
+
 /// Takes in downloaded or saved candles. A replay only wants older ones than it has.
 pub fn State.take(mut s: State, fresh: [charts.core.Bar]) {
     if !s.replay.on {
-        s.chart.join(fresh, 0)
+        s.chart.join(fresh)
         return
     }
     let older: Vec<charts.core.Bar> = []
     for b in fresh { if b.open_ms < s.chart.bars[0].open_ms { older.push(b) } }
     s.replay.all = charts.core.union(s.replay.all, older)
-    s.chart.join(older, s.replay.all[s.replay.all.len() - 1].open_ms)
+    s.chart.join(older)
 }
 
 /// Applies a live candle, following it if the newest one was in view.
@@ -740,7 +786,7 @@ pub fn State.found(s: State) -> Vec<str> {
     let .Some(text) = s.find else { return [] }
     let stocks: Vec<str> = []
     if s.habits.stocks && !text.trim().is_empty() { for x in s.stocks { if stocks.len() < FOUND / 2 { stocks.push(x.name.clone()) } } }
-    let out = charts.feed.find(s.symbols, text, FOUND - stocks.len())
+    let out = charts.market.find(s.symbols, text, FOUND - stocks.len())
     for x in stocks { out.push(x.clone()) }
     out
 }
@@ -758,14 +804,14 @@ pub fn State.stocks_wanted(mut s: State) -> Option<str> {
 }
 
 /// Takes in what Yahoo found, unless something else was asked since.
-pub fn State.stocks_found(mut s: State, text: str, list: [charts.feed.Stock], why: str) {
+pub fn State.stocks_found(mut s: State, text: str, list: [charts.market.Stock], why: str) {
     if text != s.stocks_for { return }
     s.stocks = list.to_vec()
     s.stocks_why = why.clone()
 }
 
 /// While stocks are off, no chart shows one.
-fn State.keep_off_stocks(mut s: State) {
+pub fn State.keep_off_stocks(mut s: State) {
     if s.habits.stocks { return }
     if s.chart.keep_off_stocks() {
         s.said = "Stocks are off. Turn them on in the search."
@@ -775,11 +821,11 @@ fn State.keep_off_stocks(mut s: State) {
 }
 
 /// Doesn't open a stock, and opens a pair instead of one that shows. Returns whether it did either.
-fn Chart.keep_off_stocks(mut c: Chart) -> bool {
-    c.others.retain(|x| !charts.feed.is_stock(x.symbol))
+pub fn Chart.keep_off_stocks(mut c: Chart) -> bool {
+    c.others.retain(|x| !charts.market.is_stock(x.symbol))
     if c.file && c.want is .None { return false }
-    let shown = charts.feed.is_stock(c.symbol)
-    let wanted = if c.want is .Some(x) { charts.feed.is_stock(x.0) } else { false }
+    let shown = charts.market.is_stock(c.symbol)
+    let wanted = if c.want is .Some(x) { charts.market.is_stock(x.0) } else { false }
     if !wanted && (!shown || c.want is .Some(_)) { return false }
     c.want = if shown || c.symbol.is_empty() { .Some(("BTCUSDT", c.tf)) } else { .None }
     true
@@ -1331,7 +1377,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.stocks = []
             s.stocks_for = ""
             s.stocks_why = ""
-            s.quotes.retain(|q| !charts.feed.is_stock(q.symbol))
+            s.quotes.retain(|q| !charts.market.is_stock(q.symbol))
             s.relist = true
             s.resave = true
             // The text box goes on being used.
@@ -1427,7 +1473,7 @@ fn State.alertable(s: State, p: (f64, f64)) -> Option<u64> {
 pub fn State.no_close(s: State, drawing: u64) -> str {
     let i = s.drawing(drawing) ?? return "The drawing is gone"
     if s.chart.tf == .Mo1 { return "No closing alerts on 1M candles" }
-    if !charts.feed.is_stock(s.chart.symbol) { return "" }
+    if !charts.market.is_stock(s.chart.symbol) { return "" }
     if s.drawings[i].shape.slopes() { return "No closing alerts on a stock's sloping lines" }
     if s.chart.tf.ms() > charts.core.Timeframe.M30.ms() { return "For stocks, closing alerts need 30m or less" }
     ""
@@ -1449,7 +1495,7 @@ fn State.toggle_close_alert(mut s: State, drawing: u64, above: bool) {
     let .Some(id) = s.next_alert() else { return }
     // From this minute on. A stock's prices are late, so its newest candle can be over by the clock.
     let from = s.chart.bars[s.chart.bars.len() - 1].open_ms
-    if !charts.feed.is_stock(s.chart.symbol) { from = std.num.max<i64>(from, s.now_ms - s.now_ms % 60_000) }
+    if !charts.market.is_stock(s.chart.symbol) { from = std.num.max<i64>(from, s.now_ms - s.now_ms % 60_000) }
     s.push_alert(charts.alerts.Alert {
         id, symbol: s.chart.symbol.clone(), price: 0.0, above, from_ms: from
         tf: s.chart.tf.code(), drawing, about: if s.drawings[i].shape == .Zone { "rectangle" } else { "line" }
@@ -1484,7 +1530,7 @@ pub fn State.prune_alerts(mut s: State) {
 fn State.trade(mut s: State, side: charts.paper.Side) {
     s.sure = false
     if s.deal is .Some(_) && !s.replay.on { return }
-    if s.chart.file || !charts.feed.in_usdt(s.chart.symbol) {
+    if s.chart.file || !charts.market.in_usdt(s.chart.symbol) {
         s.ticket.why = "Paper trading needs a pair priced in USDT"
         return
     }
@@ -1574,20 +1620,20 @@ pub fn State.last(s: State, symbol: str) -> Option<f64> {
 
 /// Asks for a pair's minutes from `from_ms` on, or from earlier when another wait is further behind.
 /// 0 means "from now", so it never is.
-fn since(mut all: Vec<charts.feed.Since>, symbol: str, from_ms: i64) {
+fn since(mut all: Vec<charts.market.Since>, symbol: str, from_ms: i64) {
     for i in 0..all.len() {
         if all[i].symbol != symbol { continue }
         let from = all[i].from_ms
         if from_ms != 0 && (from == 0 || from_ms < from) { all[i].from_ms = from_ms }
         return
     }
-    all.push(charts.feed.Since { symbol: symbol.clone(), from_ms })
+    all.push(charts.market.Since { symbol: symbol.clone(), from_ms })
 }
 
 /// What the watch connections should carry: a quote for each pair listed or held, and minutes for
 /// each pair with an alert or a paper order waiting, or sold short. No stocks while those are off.
-pub fn State.watch_list(s: State) -> charts.feed.Watch {
-    let minutes: Vec<charts.feed.Since> = []
+pub fn State.watch_list(s: State) -> charts.market.Watch {
+    let minutes: Vec<charts.market.Since> = []
     for a in s.alerts {
         if a.fired_ms == 0 { since(mut minutes, a.symbol, a.from_ms) }
     }
@@ -1602,21 +1648,21 @@ pub fn State.watch_list(s: State) -> charts.feed.Watch {
     for x in s.chart.other_names() { if !symbols.contains(x) { symbols.push(x.clone()) } }
     for c in s.beside { for x in c.other_names() { if !symbols.contains(x) { symbols.push(x.clone()) } } }
     if !s.habits.stocks {
-        symbols.retain(|x| !charts.feed.is_stock(x))
-        minutes.retain(|x| !charts.feed.is_stock(x.symbol))
+        symbols.retain(|x| !charts.market.is_stock(x))
+        minutes.retain(|x| !charts.market.is_stock(x.symbol))
     }
-    charts.feed.Watch { symbols, minutes }
+    charts.market.Watch { symbols, minutes }
 }
 
 /// Gives a compared pair its last price.
-fn Chart.quoted(mut c: Chart, q: charts.feed.Quote) {
+fn Chart.quoted(mut c: Chart, q: charts.market.Quote) {
     for i in 0..c.others.len() {
         let n = c.others[i].bars.len()
         if c.others[i].symbol == q.symbol && n > 0 && !c.others[i].bars[n - 1].closed { c.others[i].bars[n - 1].close = q.last }
     }
 }
 
-pub fn State.quote(mut s: State, q: charts.feed.Quote) {
+pub fn State.quote(mut s: State, q: charts.market.Quote) {
     s.chart.quoted(q)
     for i in 0..s.beside.len() { s.beside[i].quoted(q) }
     for i in 0..s.quotes.len() {
@@ -1662,7 +1708,7 @@ pub fn State.fired(s: State) -> u64 {
 /// Whether the lists have stocks while those are off.
 pub fn State.stocks_idle(s: State) -> bool {
     if s.habits.stocks { return false }
-    for x in s.watched { if charts.feed.is_stock(x) { return true } }
-    for a in s.alerts { if a.fired_ms == 0 && charts.feed.is_stock(a.symbol) { return true } }
+    for x in s.watched { if charts.market.is_stock(x) { return true } }
+    for a in s.alerts { if a.fired_ms == 0 && charts.market.is_stock(a.symbol) { return true } }
     false
 }

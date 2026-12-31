@@ -396,7 +396,7 @@ A chart that wasn't saved yet took 2.2 to 3.4 seconds to appear. Reading from di
 
 **Split** shows a second chart. One of the two is active, and the buttons, drawings, alerts and paper trading are about that one.
 
-- **In the code,** `app/chart.blood` is one chart. `State` has the active one and, beside it, the other. Choosing a chart swaps them.
+- **In the code,** `pkg/desk/chart.blood` is one chart. `State` has the active one and, beside it, the other. Choosing a chart swaps them.
 - **Live prices:** each chart has its own feed and connection, so either can be crypto or a contract.
 - **Drawing limits** hold for the whole window, so each of two charts gets half. Far zoomed out, a candle on screen then stands for more candles.
 - **A replay** hides the other chart, which would show what happens next.
@@ -420,7 +420,7 @@ Not measured: how fast two charts draw with 200,000 candles each.
 
 **Tools:** the bar on the left has icons now. New shapes are the rectangle, XABCD pattern, long and short trade, brush, text and icon. A planned trade starts with a reward as large as the risk, and its prices and end can be dragged. New helpers are a magnet, undo and redo, keeping the tool in hand, locking and hiding drawings, and zooming in on a part.
 
-- **In the code,** `pkg/chart/drawings.blood` has the shapes, `app/tools.blood` what the tools do, and `app/toolbar.blood` the bar.
+- **In the code,** `pkg/chart/drawings.blood` has the shapes, `pkg/desk/tools.blood` what the tools do, and `pkg/desk/toolbar.blood` the bar.
 - **Undo** is per pair and only for drawings. It is forgotten when the app closes.
 - **Drawing limits:** lines of drawings share 850 strokes a frame. Brush strokes get fewer points when there are more.
 - **Low windows:** the bar scrolls under 540 points, and shows no hints then.
@@ -455,7 +455,7 @@ The left bar has TradingView's drawing tools except its image tool, 91 shapes in
 - **In the code,** `pkg/chart/catalog.blood` lists the tools with their menus and icons. `Drawing.art` in `art.blood` and the `art_*.blood` files turns a drawing into lines, shaded parts, cards and words, and `app/view.blood` paints them. To add a tool, add its `Shape`, its row in `KINDS` and its art.
 - **Limits:** drawings share 850 lines, 300 rectangles and cards, and 1,500 triangles a frame, half of that for each of two charts. Curves get fewer points when there are more.
 - **Layouts:** a drawing made for one layout shows only there. Saving the layout under another name copies it, and deleting the layout makes it show everywhere.
-- **Posts on X:** `pkg/feed/posts.blood` asks `publish.x.com`, which needs no account. The words are saved with the drawing.
+- **Posts on X:** `pkg/market/posts.blood` and `pkg/feed/posts.blood` ask `publish.x.com`, which needs no account. The words are saved with the drawing.
 - **Storage:** a new setting, `shelf`, for favourites and the tools last used.
 - **Emojis** are drawn in one colour, because Blood's Windows renderer has no coloured ones yet.
 - **Left out:** the image tool. Showing a picture needs a new package that reads PNG and JPEG files, which isn't worth it. The shape is still in the code (`Kind.offered`), so that a drawing saved with one can be read.
@@ -500,7 +500,7 @@ Checked only by tests: the dot cursor, the hints, hiding, and showing drawings i
 - A picked drawing brings a bar under the chart with eight colours and four line widths. **Auto** is the usual look. The next drawing of the same tool starts with what was chosen last, saved with the favourites.
 - The colour replaces every colour of a drawing except helping lines and the words on cards. Planned trades, forecasts, stickers, posts and ideas keep theirs, and so do the green and red of ghost candles and volume profiles.
 - A planned trade takes an account and a percentage to risk. Its size is what loses that much at the stop, rounded down, without fees. If it costs more than the account, it says how many times.
-- `pkg/chart/pens.blood` holds the colours and the size, `app/pens.blood` the bar. Drawings saved before still read.
+- `pkg/chart/pens.blood` holds the colours and the size, `pkg/desk/pens.blood` the bar. Drawings saved before still read.
 
 | Check | Result |
 |---|---|

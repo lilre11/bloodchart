@@ -1,6 +1,6 @@
-namespace charts
+namespace charts.desk
 
-fn paint(s: State, mut v: ui.View<Msg>) { draw(ui.app.MAIN, s, mut v) }
+fn paint(s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
 fn react(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if s.on(move m) { cmds.focus(if s.words is .Some(_) { words_id() } else { find_id() }) }
     cmds
@@ -74,7 +74,7 @@ test "the Picture button and its keys ask for a picture, which shows the charts 
     let size = picture_size(s)
     assert size == (s.chart.w.to_f32(), s.chart.h.to_f32() + STRIP)
     let shot = ui.Scene.open<Msg>(4096, size.0, size.1)
-    let _ = shot.step_with(s, mut sh, text, { s, mut v => draw_picture(ui.app.MAIN, s, mut v) })
+    let _ = shot.step_with(s, mut sh, text, { s, mut v => draw_picture(s, mut v) })
     // Nothing is asked for while there is nothing to see.
     let empty = blank()
     let _ = empty.on(.Picture)

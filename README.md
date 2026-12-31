@@ -201,8 +201,9 @@ The details are in [the plan](docs/PLAN.md).
 
 | Folder | What is in it |
 |---|---|
-| `app/` | The window, input and wiring, and three command-line tools: `record`, `values` and `luavalues` |
-| `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage and the price feeds |
+| `app/` | The Windows app around the shared program: its window, downloads and storage, and three command-line tools: `record`, `values` and `luavalues` |
+| `pkg/desk/` | The program itself, the same on Windows and the phone: what you can do, and how it looks |
+| `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage, the price sources (`market`) and downloading from them (`feed`) |
 | `phone/` | The phone version: its chart as a package, and the web page around it |
 | `examples/` | Lua indicators and a sample CSV file |
 | `tools/` | Scripts that check saved candles against Binance and indicators against pandas, and one that drives the app in a hidden window |

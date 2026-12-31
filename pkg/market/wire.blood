@@ -1,5 +1,5 @@
 /// Decoding Binance's answers. Pure.
-namespace charts.feed
+namespace charts.market
 
 @derive(std.Json)
 struct WireKline { t: i64, s: str, i: str, o: str, h: str, l: str, c: str, v: str, x: bool }
@@ -68,7 +68,7 @@ const CONTRACT: str = ".P"
 pub fn is_contract(name: str) -> bool { name.ends_with(CONTRACT) }
 
 /// The name Binance uses.
-fn wire_name(name: str) -> str { if is_stock(name) { yahoo_name(name) } else if is_contract(name) { name.replace(CONTRACT, "") } else { name.clone() } }
+pub fn wire_name(name: str) -> str { if is_stock(name) { yahoo_name(name) } else if is_contract(name) { name.replace(CONTRACT, "") } else { name.clone() } }
 
 /// The name this app uses for what Binance calls `name`.
 fn app_name(name: str, contracts: bool) -> str { if contracts { "$name$CONTRACT" } else { name.clone() } }

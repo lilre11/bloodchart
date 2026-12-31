@@ -1,4 +1,4 @@
-namespace charts
+namespace charts.desk
 
 fn hours(from: i64, to: i64) -> Vec<charts.core.Bar> {
     let out: Vec<charts.core.Bar> = []
@@ -58,7 +58,7 @@ test "older candles are asked for near the left edge only" {
 
 test "search picks with the keyboard and opens the pair" {
     let s = shown(0, 10)
-    s.symbols = [charts.feed.Symbol { name: "BTCUSDT", turnover: 2.0 }, charts.feed.Symbol { name: "ETHUSDT", turnover: 1.0 }]
+    s.symbols = [charts.market.Symbol { name: "BTCUSDT", turnover: 2.0 }, charts.market.Symbol { name: "ETHUSDT", turnover: 1.0 }]
     assert s.on(.OpenFind)
     let _ = s.on(.Find("usdt"))
     let _ = s.on(.Step(-1))
@@ -114,7 +114,7 @@ test "minutes start from the alert furthest behind" {
         charts.alerts.Alert { id: 3, symbol: "BTCUSDT", price: 1.0, above: true, from_ms: 300_000 }
         charts.alerts.Alert { id: 4, symbol: "ETHUSDT", price: 1.0, above: true, from_ms: 60_000, fired_ms: 9 }
     ]
-    assert s.watch_list().minutes == [charts.feed.Since { symbol: "BTCUSDT", from_ms: 300_000 }]
+    assert s.watch_list().minutes == [charts.market.Since { symbol: "BTCUSDT", from_ms: 300_000 }]
 }
 
 test "a pair is watched once" {
@@ -258,7 +258,7 @@ test "a short is watched every minute until it is closed" {
     s.book("BTCUSDT", BOOK, "")
     assert s.paper.owed("BTCUSDT") == decimal.Decimal.from_u64(100)
     let list = s.watch_list()
-    assert list.symbols.contains("BTCUSDT") && list.minutes == [charts.feed.Since { symbol: "BTCUSDT", from_ms: s.paper.shorts[0].from_ms }]
+    assert list.symbols.contains("BTCUSDT") && list.minutes == [charts.market.Since { symbol: "BTCUSDT", from_ms: s.paper.shorts[0].from_ms }]
     let from = s.paper.shorts[0].from_ms / 60_000
     s.resave = false
     let bar = at_price(2.0, 1.0, from)
@@ -289,7 +289,7 @@ test "a waiting paper order gets its minutes, fills once and says so" {
     let _ = s.on(.TicketPrice("1.25"))
     let _ = s.on(.Trade(.Buy))
     assert s.paper.orders.len() == 1
-    assert s.watch_list().minutes == [charts.feed.Since { symbol: "BTCUSDT", from_ms: 360_000 }]
+    assert s.watch_list().minutes == [charts.market.Since { symbol: "BTCUSDT", from_ms: 360_000 }]
     s.minute("BTCUSDT", at_price(9.0, 1.0, 4))
     s.minute("ETHUSDT", at_price(9.0, 1.0, 7))
     assert s.fills.is_empty()
@@ -1033,14 +1033,23 @@ test "the watchlist's charts load ahead one at a time, after the open one is liv
     assert s.next_warm() == .Some(("ETHUSDT", charts.core.Timeframe.M5))
 }
 
-test "a saved chart is loaded ahead again only when it is short, broken or old" {
-    let step: i64 = 3_600_000
-    let now = 600 * step
-    assert ready(hours(0, 600), step, now) && ready(hours(0, 600), step, now + 150 * step)
-    assert !ready(hours(0, 600), step, now + 300 * step) && !ready(hours(300, 600), step, now) && !ready([], step, now)
-    let broken = hours(0, 300)
-    for b in hours(301, 600) { broken.push(b) }
-    assert !ready(broken, step, now)
+test "everything saved comes back, and damaged settings are left alone" {
+    let s = shown(0, 300)
+    s.watched = ["ETHUSDT", "SPYUSDT.P"]
+    s.log = true
+    s.chart.use_indicators([charts.indicators.Spec { kind: .Ema, a: 9 }])
+    s.shelf.stars = ["line"]
+    let back = State { chart: Chart { symbol: "" } }
+    let saved = s.saves()
+    for x in saved { assert SAVED.to_vec().contains(x.0) }
+    assert saved.len() == SAVED.len
+    back.restore(saved, Scan {})
+    assert back.watched == s.watched && back.log && back.chart.specs() == s.chart.specs() && back.shelf.stars == ["line"]
+    assert back.chart.want == .Some(("BTCUSDT", charts.core.Timeframe.H1)) && back.trouble.is_empty() && back.relist
+    let hurt = State { chart: Chart { symbol: "" } }
+    hurt.restore([("drawings", "nonsense")], Scan {})
+    assert hurt.trouble.starts_with("Can't read saved drawings") && hurt.watched.len() == 3
+    for x in hurt.saves() { assert x.0 != "drawings" }
 }
 
 test "the prices are stretched by dragging, scrolling or pinching on them" {
@@ -1128,9 +1137,9 @@ test "stocks are only searched, watched and shown while they are on" {
     assert s.stocks_wanted() is .None
     s.now_ms += TYPING_MS
     assert s.stocks_wanted() == .Some("thya") && s.stocks_wanted() is .None
-    s.stocks_found("thy", [charts.feed.Stock { name: "OLD.US", title: "" }], "")
+    s.stocks_found("thy", [charts.market.Stock { name: "OLD.US", title: "" }], "")
     assert s.found().is_empty()
-    s.stocks_found("thya", [charts.feed.Stock { name: "THYAO.IS", title: "TURK HAVA YOLLARI" }], "")
+    s.stocks_found("thya", [charts.market.Stock { name: "THYAO.IS", title: "TURK HAVA YOLLARI" }], "")
     let _ = s.on(.Choose(0))
     assert s.chart.want == .Some(("THYAO.IS", charts.core.Timeframe.D1))
     let _ = s.wanted()
@@ -1161,8 +1170,8 @@ test "a pair to compare with is found, loaded as far as shows, and kept up to da
     let s = blank()
     s.chart.tag = 7
     s.now_ms = 100_000
-    s.symbols = [charts.feed.Symbol { name: "ETHUSDT", turnover: 1.0 }]
-    s.chart.join(flat(0, 300, 100.0), 0)
+    s.symbols = [charts.market.Symbol { name: "ETHUSDT", turnover: 1.0 }]
+    s.chart.join(flat(0, 300, 100.0))
     let _ = s.on(.OpenCompare)
     let _ = s.on(.Choose(0))
     assert s.chart.want is .None && s.find is .None && s.chart.other_names() == ["ETHUSDT"]
@@ -1178,7 +1187,7 @@ test "a pair to compare with is found, loaded as far as shows, and kept up to da
     assert s.chart.others[0].bars.len() == 200 && s.others_wanted().is_empty()
     let .Some(b) = s.chart.compared(0) else { assert false; return }
     assert b.value(299) == 50.0 && s.chart.base(false) == .Some(100.0)
-    s.quote(charts.feed.Quote { symbol: "ETHUSDT", last: 40.0, before: 1.0 })
+    s.quote(charts.market.Quote { symbol: "ETHUSDT", last: 40.0, before: 1.0 })
     let .Some(live) = s.chart.compared(0) else { assert false; return }
     assert live.value(299) == 200.0
     // The chart makes room for it.
@@ -1227,7 +1236,7 @@ test "a replay's comparison can't see ahead" {
 
 test "the time a candle has left shows for live pairs only" {
     let s = State { chart: Chart { symbol: "BTCUSDT", w: 778.0, h: 600.0 }, now_ms: 299 * 3_600_000 + 60_000 }
-    s.chart.join(flat(200, 300, 100.0), 0)
+    s.chart.join(flat(200, 300, 100.0))
     assert s.chart.left(s.now_ms) == "59:00"
     assert s.clock() && !s.clock()
     s.now_ms += 1000

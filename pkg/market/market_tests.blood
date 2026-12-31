@@ -1,0 +1,185 @@
+namespace charts.market
+
+const HISTORY: str = "[[1798390800000,\"49911.15000000\",\"49920.00000000\",\"49900.00000000\",\"49905.10000000\",\"12.50000000\",1798390859999,\"1.0\",10,\"1.0\",\"1.0\",\"0\"],[1798390860000,\"49905.10000000\",\"49906.00000000\",\"49890.00000000\",\"49897.82000000\",\"3.25000000\",1798390919999,\"1.0\",10,\"1.0\",\"1.0\",\"0\"]]"
+
+test "history keeps every price and leaves the newest candle open" {
+    let bars = parse_history(HISTORY, true)?
+    assert bars.len() == 2
+    assert bars[0] == charts.core.Bar { open_ms: 1_798_390_800_000, open: 49911.15, high: 49920.0, low: 49900.0, close: 49905.1, volume: 12.5 }
+    assert !bars[1].closed
+    assert parse_history(HISTORY, false)?[1].closed
+}
+
+test "bad history is refused" {
+    for text in ["{\"code\":-1121}", "[[1,2]]", "nonsense", "[[1798390800000,\"x\",\"1\",\"1\",\"1\",\"1\"]]"] {
+        let ok = try { let _ = parse_history(text, false)?; true } catch { _ => false }
+        assert !ok
+    }
+}
+
+test "live candles decode, other messages are skipped" {
+    let text = "{\"e\":\"kline\",\"k\":{\"t\":60000,\"s\":\"BTCUSDT\",\"i\":\"1m\",\"o\":\"1.5\",\"h\":\"2\",\"l\":\"1\",\"c\":\"1.75\",\"v\":\"9\",\"x\":true}}"
+    assert parse_live(text, "BTCUSDT", .M1) == .Some(charts.core.Bar { open_ms: 60_000, open: 1.5, high: 2.0, low: 1.0, close: 1.75, volume: 9.0 })
+    assert parse_live("{\"result\":null}", "BTCUSDT", .M1) is .None
+}
+
+test "candles of the chart before don't get into this one" {
+    let text = "{\"e\":\"kline\",\"k\":{\"t\":60000,\"s\":\"BTCUSDT\",\"i\":\"1m\",\"o\":\"1.5\",\"h\":\"2\",\"l\":\"1\",\"c\":\"1.75\",\"v\":\"9\",\"x\":true}}"
+    assert parse_live(text, "ETHUSDT", .M1) is .None
+    assert parse_live(text, "BTCUSDT", .M5) is .None
+}
+
+test "symbols are ordered and searched sensibly" {
+    let list = parse_symbols("[{\"symbol\":\"ETHBTC\",\"quoteVolume\":\"113.5\"},{\"symbol\":\"WBTCUSDT\",\"quoteVolume\":\"5\"},{\"symbol\":\"BTCUSDT\",\"quoteVolume\":\"900\"},{\"symbol\":\"ETHUSDT\",\"quoteVolume\":\"950\"},{\"symbol\":\"币USDT\",\"quoteVolume\":\"9999\"},{\"symbol\":\"BTCUSDC\",\"quoteVolume\":\"50\"}]")?
+    list = busiest_first(list, [])
+    assert find(list, "", 9) == ["ETHUSDT", "BTCUSDT", "WBTCUSDT", "ETHBTC", "BTCUSDC"]
+    assert find(list, " btc ", 9) == ["BTCUSDT", "BTCUSDC", "WBTCUSDT", "ETHBTC"]
+    assert find(list, "btcusdc", 9)[0] == "BTCUSDC"
+    assert find(list, "btc", 1).len() == 1
+    assert find(list, "zzz", 9).is_empty()
+}
+
+fn at(minute: i64, closed: bool) -> charts.core.Bar {
+    charts.core.Bar { open_ms: minute * 60_000, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 0.0, closed }
+}
+
+test "a skipped or unfinished candle asks for a download" {
+    assert follows(at(5, false), at(5, true), 60_000)
+    assert follows(at(5, true), at(6, false), 60_000)
+    assert !follows(at(5, false), at(6, false), 60_000)
+    assert !follows(at(5, true), at(7, false), 60_000)
+}
+
+test "combined messages decode by kind" {
+    let quote = parse_watch("{\"stream\":\"btcusdt@miniTicker\",\"data\":{\"e\":\"24hrMiniTicker\",\"E\":1,\"s\":\"BTCUSDT\",\"c\":\"50132.16\",\"o\":\"49720.08\",\"h\":\"1\",\"l\":\"1\",\"v\":\"1\",\"q\":\"1\"}}", false)
+    assert quote is .Some(.Quote(q)) && q == Quote { symbol: "BTCUSDT", last: 50132.16, before: 49720.08 }
+    let minute = parse_watch("{\"stream\":\"btcusdt@kline_1m\",\"data\":{\"e\":\"kline\",\"E\":1,\"s\":\"BTCUSDT\",\"k\":{\"t\":60000,\"o\":\"1.5\",\"c\":\"1.75\",\"h\":\"2\",\"l\":\"1\",\"v\":\"9\",\"x\":true}}}", false)
+    assert minute is .Some(.Minute { symbol, bar }) && symbol == "BTCUSDT" && bar.high == 2.0 && bar.closed
+    assert parse_watch("{\"result\":null,\"id\":1}", false) is .None
+}
+
+test "starting quotes decode and streams are named" {
+    assert parse_quotes("[{\"symbol\":\"ETHUSDT\",\"openPrice\":\"10\",\"lastPrice\":\"11\"}]", false)? == [Quote { symbol: "ETHUSDT", last: 11.0, before: 10.0 }]
+    let w = Watch { symbols: ["BTCUSDT", "ETHUSDT"], minutes: [Since { symbol: "BTCUSDT", from_ms: 0 }] }
+    assert streams(w) == "btcusdt@miniTicker/ethusdt@miniTicker/btcusdt@kline_1m"
+}
+
+test "only stock, ETF, commodity and currency contracts that trade are listed" {
+    let info = "{\"symbols\":[{\"symbol\":\"BTCUSDT\",\"contractType\":\"PERPETUAL\",\"status\":\"TRADING\"},{\"symbol\":\"SPYUSDT\",\"contractType\":\"TRADIFI_PERPETUAL\",\"status\":\"TRADING\"},{\"symbol\":\"OLDUSDT\",\"contractType\":\"TRADIFI_PERPETUAL\",\"status\":\"SETTLING\"},{\"symbol\":\"EURUSDUSDC\",\"contractType\":\"TRADIFI_PERPETUAL\",\"status\":\"TRADING\"}]}"
+    let day = "[{\"symbol\":\"BTCUSDT\",\"quoteVolume\":\"900\"},{\"symbol\":\"EURUSDUSDC\",\"quoteVolume\":\"999\"},{\"symbol\":\"OLDUSDT\",\"quoteVolume\":\"7\"},{\"symbol\":\"SPYUSDT\",\"quoteVolume\":\"80\"}]"
+    let list = parse_contracts(info, day)?
+    let pairs = parse_symbols("[{\"symbol\":\"SPYBUSDT\",\"quoteVolume\":\"5\"},{\"symbol\":\"BTCUSDT\",\"quoteVolume\":\"90\"}]")?
+    assert find(busiest_first(pairs, list), "", 9) == ["BTCUSDT", "SPYUSDT.P", "SPYBUSDT", "EURUSDUSDC.P"]
+    assert find(busiest_first(pairs, list), "spy", 9) == ["SPYUSDT.P", "SPYBUSDT"]
+}
+
+test "a contract's name is told apart from a pair's, and Binance gets the bare one" {
+    assert is_contract("SPYUSDT.P") && !is_contract("SPYBUSDT")
+    assert wire_name("SPYUSDT.P") == "SPYUSDT" && wire_name("BTCUSDT") == "BTCUSDT"
+    assert in_usdt("SPYUSDT.P") && in_usdt("BTCUSDT") && !in_usdt("EURUSDUSDC.P")
+    assert usable("SPYUSDT.P") && usable("BTCUSDT")
+    for bad in ["", ".P", "SPY/USDT.P", "SPY.PUSDT", "SPYUSDT.X"] { assert !usable(bad) }
+}
+
+test "pairs and contracts are watched separately" {
+    let all = Watch { symbols: ["BTCUSDT", "SPYUSDT.P"], minutes: [Since { symbol: "XAUUSDT.P", from_ms: 5 }, Since { symbol: "BTCUSDT", from_ms: 0 }] }
+    assert streams(all.part(false)) == "btcusdt@miniTicker/btcusdt@kline_1m"
+    assert streams(all.part(true)) == "spyusdt@miniTicker/xauusdt@kline_1m"
+    let quote = parse_watch("{\"stream\":\"spyusdt@miniTicker\",\"data\":{\"e\":\"24hrMiniTicker\",\"s\":\"SPYUSDT\",\"c\":\"739.5\",\"o\":\"730\"}}", true)
+    assert quote is .Some(.Quote(q)) && q == Quote { symbol: "SPYUSDT.P", last: 739.5, before: 730.0 }
+    assert parse_quotes("[{\"symbol\":\"SPYUSDT\",\"openPrice\":\"1\",\"lastPrice\":\"2\"}]", true)?[0].symbol == "SPYUSDT.P"
+}
+
+/// Yahoo's answer with these times and closes, from an exchange three hours ahead of UTC. The other
+/// prices and the volume follow from the close, and a close of 0 is a minute without a trade.
+fn yahoo(times: [i64], closes: [f64], last_volume: i64) -> str {
+    let (ts, opens, highs, lows, ends, volumes): (Vec<str>, Vec<str>, Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [], [], [])
+    for i in 0..times.len {
+        let none = closes[i] == 0.0
+        ts.push("${times[i]}")
+        opens.push(if none { "null" } else { "${closes[i] - 1.0}" })
+        highs.push(if none { "null" } else { "${closes[i] + 2.0}" })
+        lows.push(if none { "null" } else { "${closes[i] - 2.0}" })
+        ends.push(if none { "null" } else { "${closes[i]}" })
+        volumes.push(if none { "null" } else if i + 1 == times.len { "$last_volume" } else { "10" })
+    }
+    "{\"chart\":{\"result\":[{\"meta\":{\"gmtoffset\":10800},\"timestamp\":[${std.text.join(ts, ",")}],\"indicators\":{\"quote\":[{\"open\":[${std.text.join(opens, ",")}],\"high\":[${std.text.join(highs, ",")}],\"low\":[${std.text.join(lows, ",")}],\"close\":[${std.text.join(ends, ",")}],\"volume\":[${std.text.join(volumes, ",")}]}]}}],\"error\":null}}"
+}
+
+/// 30 December 2026, 07:00 UTC, in seconds.
+const MORNING: i64 = 1_798_614_000
+
+test "a stock's newest trade goes into the candle it falls in" {
+    let m: i64 = 60
+    // The second minute had no trade, and the newest trade came 6 seconds into the fourth.
+    let bars = parse_stock(yahoo([MORNING, MORNING + m, MORNING + 2 * m, MORNING + 3 * m + 6], [100.0, 0.0, 110.0, 130.0], 0), .M1, true)?
+    assert bars.len() == 3
+    assert bars[1].open_ms == (MORNING + 2 * m) * 1000 && bars[1].closed
+    assert bars[2].open_ms == (MORNING + 3 * m) * 1000 && bars[2].close == 130.0 && !bars[2].closed
+    // In the same minute it changes that minute's candle, and so does the price at the very end of a day.
+    for late in [30i64, 60] {
+        let bars = parse_stock(yahoo([MORNING, MORNING + late], [100.0, 104.0], 0), .M1, true)?
+        assert bars.len() == 1
+        assert bars[0] == charts.core.Bar { open_ms: MORNING * 1000, open: 99.0, high: 106.0, low: 98.0, close: 104.0, volume: 10.0, closed: false }
+    }
+}
+
+test "candles Yahoo doesn't have are made of shorter ones, day by day" {
+    let h: i64 = 3600
+    let day: i64 = 86_400
+    let times = [MORNING, MORNING + h, MORNING + 2 * h, MORNING + day, MORNING + day + h]
+    let bars = parse_stock(yahoo(times, [100.0, 105.0, 90.0, 80.0, 85.0], 10), .H2, true)?
+    assert bars.len() == 3
+    assert bars[0] == charts.core.Bar { open_ms: MORNING * 1000, open: 99.0, high: 107.0, low: 98.0, close: 105.0, volume: 20.0 }
+    assert bars[1].open_ms == (MORNING + 2 * h) * 1000 && bars[1].volume == 10.0
+    assert bars[2].open_ms == (MORNING + day) * 1000 && bars[2].close == 85.0
+}
+
+test "a stock's days, weeks and months open where a pair's do" {
+    let day: i64 = 86_400
+    // Wednesday to Friday, then Monday 4 January 2027.
+    let text = yahoo([MORNING, MORNING + day, MORNING + 2 * day, MORNING + 5 * day], [100.0, 101.0, 102.0, 103.0], 10)
+    let days = parse_stock(text, .D1, true)?
+    assert days.len() == 4 && days[0].open_ms == 1_798_588_800_000 && days[3].open_ms == 1_798_588_800_000 + 5 * DAY_MS
+    let weeks = parse_stock(text, .W1, true)?
+    assert weeks.len() == 2 && weeks[0].open_ms == 1_798_588_800_000 - 2 * DAY_MS && weeks[1].open_ms == weeks[0].open_ms + 7 * DAY_MS
+    assert weeks[0].volume == 30.0
+    let months = parse_stock(text, .Mo1, true)?
+    assert months.len() == 2 && months[1].open_ms == 1_798_588_800_000 + 2 * DAY_MS
+    // The newest days alone may lack the start of their first week.
+    assert parse_stock(text, .W1, false)?.len() == 1
+}
+
+test "Yahoo's small numbers lose their noise" {
+    assert tidy(343.3999938964844) == 343.4 && tidy(11530.5302734375) == 11530.53
+    assert tidy(1.2300000190734863) == 1.23 && tidy(0.12834799289703369) == 0.12835
+}
+
+test "bad candles from Yahoo are refused, and a day without trades is empty" {
+    for text in ["nonsense", "{\"chart\":{\"result\":null}}", "{\"chart\":{\"result\":[{\"meta\":{\"gmtoffset\":0},\"timestamp\":[1]}]}}"] {
+        let ok = try { let _ = parse_stock(text, .M1, true)?; true } catch { _ => false }
+        assert !ok
+    }
+    assert parse_stock("{\"chart\":{\"result\":[{\"meta\":{\"gmtoffset\":0},\"indicators\":{\"quote\":[{}]}}]}}", .M1, true)?.is_empty()
+}
+
+test "stocks are told apart from pairs and watched on their own" {
+    assert is_stock("THYAO.IS") && is_stock("AAPL.US") && !is_stock("AAPLUSDT.P") && !is_stock("BTCUSDT")
+    assert wire_name("AAPL.US") == "AAPL" && wire_name("THYAO.IS") == "THYAO.IS"
+    assert usable("BRK-B.US") && usable("XU100.IS") && !in_usdt("USDT.US")
+    for bad in [".IS", "-.US", "A B.US", "A/B.IS"] { assert !usable(bad) }
+    let all = Watch { symbols: ["BTCUSDT", "THYAO.IS"], minutes: [Since { symbol: "AAPL.US", from_ms: 5 }, Since { symbol: "XAUUSDT.P", from_ms: 0 }] }
+    assert streams(all.part(false)) == "btcusdt@miniTicker" && streams(all.part(true)) == "xauusdt@kline_1m"
+    assert all.stocks().symbols == ["THYAO.IS"] && all.stocks().minutes == [Since { symbol: "AAPL.US", from_ms: 5 }]
+}
+
+test "found stocks are Istanbul's and the US ones, by this app's names" {
+    let text = "{\"quotes\":[{\"symbol\":\"THYAO.IS\",\"exchange\":\"IST\",\"shortname\":\"TURK HAVA YOLLARI\"},{\"symbol\":\"TKHVY\",\"exchange\":\"PNK\",\"shortname\":\"x\"},{\"symbol\":\"AAPL\",\"exchange\":\"NMS\",\"shortname\":\"Apple Inc.\"},{\"symbol\":\"AAPL.TO\",\"exchange\":\"TOR\"},{\"symbol\":\"A_B.IS\",\"exchange\":\"IST\"},{\"exchange\":\"IST\"}]}"
+    assert parse_stocks(text)? == [Stock { name: "THYAO.IS", title: "TURK HAVA YOLLARI" }, Stock { name: "AAPL.US", title: "Apple Inc." }]
+    assert escaped("türk h&=") == "t%C3%BCrk%20h%26%3D"
+}
+
+test "a stock's change is since the day before's close" {
+    let text = "{\"spark\":{\"result\":[{\"symbol\":\"AAPL\",\"response\":[{\"meta\":{\"regularMarketPrice\":343.4,\"chartPreviousClose\":343.76}}]},{\"symbol\":\"GONE\",\"response\":[]},{\"symbol\":\"THYAO.IS\",\"response\":[{\"meta\":{\"regularMarketPrice\":342.25,\"chartPreviousClose\":336}}]}]}}"
+    assert parse_stock_quotes(text)? == [Quote { symbol: "AAPL.US", last: 343.4, before: 343.76 }, Quote { symbol: "THYAO.IS", last: 342.25, before: 336.0 }]
+}

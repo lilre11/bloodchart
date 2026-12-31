@@ -1,0 +1,6 @@
+/// What to ask Binance, Yahoo and X for, and how to read their answers. Pure: whoever uses it does the asking.
+Package {
+    name: "charts.market"
+    caps: []
+    deps: [Dep { name: "charts.core", caps: [] }]
+}

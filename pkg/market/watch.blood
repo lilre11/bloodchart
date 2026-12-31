@@ -1,0 +1,83 @@
+/// Prices for many pairs over one connection: a quote for each, and minutes for those with alerts.
+namespace charts.market
+
+/// A pair whose 1-minute candles are wanted, from `from_ms` on (0: from now).
+@derive(Eq, Show)
+pub struct Since { pub symbol: str, pub from_ms: i64 }
+
+pub struct Watch { pub symbols: Vec<str>, pub minutes: Vec<Since> }
+
+/// Only the futures contracts, or only the spot pairs. Each kind has its own connection. Stocks are in neither.
+pub fn Watch.part(w: Watch, contracts: bool) -> Watch {
+    let out = Watch { symbols: [], minutes: [] }
+    for s in w.symbols { if !is_stock(s) && is_contract(s) == contracts { out.symbols.push(s.clone()) } }
+    for m in w.minutes { if !is_stock(m.symbol) && is_contract(m.symbol) == contracts { out.minutes.push(m.clone()) } }
+    out
+}
+
+/// Only the stocks.
+pub fn Watch.stocks(w: Watch) -> Watch {
+    let out = Watch { symbols: [], minutes: [] }
+    for s in w.symbols { if is_stock(s) { out.symbols.push(s.clone()) } }
+    for m in w.minutes { if is_stock(m.symbol) { out.minutes.push(m.clone()) } }
+    out
+}
+
+/// The last price, and the price 24 hours earlier.
+@derive(Eq, Show)
+pub struct Quote { pub symbol: str, pub last: f64, pub before: f64 }
+
+/// `Up` and `Down` say which connection they are about. Stocks have their own.
+pub enum WatchNews { Up { contracts: bool }, Quote(Quote), Minute { symbol: str, bar: charts.core.Bar }, Down { contracts: bool, why: str }, StocksUp, StocksDown(str) }
+
+fn text_at(n: std.json.DocNode, key: str) -> str fails { std.Malformed } {
+    (n.get(key) ?? fail std.Malformed { at: 0 }).as_str() ?? fail std.Malformed { at: 0 }
+}
+
+/// Decodes one message of a combined stream, or `None` when it is something else.
+pub fn parse_watch(text: str, contracts: bool) -> Option<WatchNews> {
+    try {
+        let doc = std.json.Doc.parse(text)?
+        let data = doc.root().get("data") ?? fail std.Malformed { at: 0 }
+        let symbol = app_name(text_at(data, "s")?, contracts)
+        if text_at(data, "e")? == "24hrMiniTicker" {
+            return .Some(.Quote(Quote { symbol, last: std.num.parse_f64(text_at(data, "c")?)?, before: std.num.parse_f64(text_at(data, "o")?)? }))
+        }
+        let k = data.get("k") ?? fail std.Malformed { at: 0 }
+        .Some(.Minute { symbol, bar: charts.core.Bar {
+            open_ms: (k.get("t") ?? fail std.Malformed { at: 0 }).as_i64() ?? fail std.Malformed { at: 0 }
+            open: std.num.parse_f64(text_at(k, "o")?)?
+            high: std.num.parse_f64(text_at(k, "h")?)?
+            low: std.num.parse_f64(text_at(k, "l")?)?
+            close: std.num.parse_f64(text_at(k, "c")?)?
+            volume: std.num.parse_f64(text_at(k, "v")?)?
+            closed: (k.get("x") ?? fail std.Malformed { at: 0 }).as_bool() ?? false
+        } })
+    } catch { _ => .None }
+}
+
+/// Decodes the starting quotes.
+pub fn parse_quotes(text: str, contracts: bool) -> Vec<Quote> fails { std.json.Bad, std.Malformed } {
+    let out: Vec<Quote> = []
+    let doc = std.json.Doc.parse(text)?
+    let rows = doc.root()
+    if !rows.is_array() { fail std.Malformed { at: 0 } }
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) {
+        out.push(Quote { symbol: app_name(text_at(row, "symbol")?, contracts), last: std.num.parse_f64(text_at(row, "lastPrice")?)?, before: std.num.parse_f64(text_at(row, "openPrice")?)? })
+    }
+    out
+}
+
+pub fn streams(w: Watch) -> str {
+    let out = ""
+    for s in w.symbols {
+        if !out.is_empty() { out.push("/") }
+        out.push("${std.text.ascii_lower_str(wire_name(s))}@miniTicker")
+    }
+    for m in w.minutes {
+        if !out.is_empty() { out.push("/") }
+        out.push("${std.text.ascii_lower_str(wire_name(m.symbol))}@kline_1m")
+    }
+    out
+}
