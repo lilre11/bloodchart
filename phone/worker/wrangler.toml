@@ -1,5 +1,8 @@
 # The relay for Yahoo's prices. To put it online: `npx wrangler deploy` in this folder, then write its
 # address, such as https://NAME.workers.dev, into the file `address` next to this one.
+#
+# It must never cost money, so keep the account on the Workers Free plan: past 100,000 questions a day
+# Cloudflare refuses them until midnight UTC instead of charging. Add nothing here that needs the paid plan.
 name = "bloodcharts-relay"
 main = "worker.js"
 compatibility_date = "2026-12-01"
