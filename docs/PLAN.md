@@ -753,6 +753,19 @@ Alerts only went off while the app was open. Now users can run a small server th
 
 **Not tested:** the Docker image, messages through the real ntfy.sh, a real phone, and more than some minutes without a break.
 
+## A review of the whole project (31 December 2026)
+
+Version 1.5.0 fixes what the review found. The main ones:
+
+- **Catching up** now covers the newest 14 days on Windows, the phone and the alarm server. After a longer break, the Windows app skipped the newest days.
+- **One unknown pair** no longer stops the watchlist, alerts and paper orders for the others.
+- **`pkg/desk`** is split into smaller files, without changes to what it does.
+
+| Check | Result |
+|---|---|
+| Tests | 367 pass, 48 for the alarm server and 3 for the relay |
+| The alarm server in Docker, with a real BTCUSDT price | The test message and the alert arrived through ntfy.sh, and it stayed fired after a restart |
+
 ## Setup
 
 See the [README](../README.md#build-it).
