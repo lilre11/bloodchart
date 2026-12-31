@@ -1,0 +1,19 @@
+# The relay for Yahoo's prices. To put it online: `npx wrangler deploy` in this folder, then write its
+# address, such as https://NAME.workers.dev, into the file `address` next to this one.
+name = "bloodcharts-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+ORIGIN = "https://bloodcharts.github.io"
+
+# Questions a minute from one place.
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "4101"
+
+  [ratelimits.simple]
+  limit = 120
+  period = 60

@@ -613,7 +613,7 @@ Not tested: a full trading day, a stock on the day of its split, and what Yahoo 
 
 ## Phone version (30 December 2026)
 
-A web page that only shows charts, without an account or sync. GitHub Pages shows it at <https://emreyilmazdev.com/bloodchart/>.
+This was the first one, which only showed charts. [The whole program on the phone](#the-whole-program-on-the-phone-31-december-2026) replaced its page and its package a day later.
 
 - **One chart code.** `phone/` is a package that lays out a chart with `pkg/chart` and `pkg/indicators`, and returns rectangles, lines and words. It is built for WebAssembly, and the page paints what it returns. The page has no chart maths of its own, apart from moving and zooming.
 - **Crossing over:** the page puts candles and settings into the module's memory as numbers, and reads back records of 11 numbers and a piece of text. The candles stay there, so a new price only writes one.
@@ -643,7 +643,7 @@ It also works on a real phone. Not tested one by one there: Safari, adding it to
 
 A second set of colours, like the logo and website of the language: crimson on near-black, with greys that have no blue in them. The dark theme stays the usual one.
 
-- **One table** in `pkg/chart/theme.blood`. Everything is still laid out in the dark theme's colours, and the last step before painting swaps them. New code uses the same constants as before, and `State.themed`, `State.rect`, `say` and `block` do the rest. The phone's page has its own few in `page.css`.
+- **One table** in `pkg/chart/theme.blood`. Everything is still laid out in the dark theme's colours, and the last step before painting swaps them. New code uses the same constants as before, and `State.themed`, `State.rect`, `say` and `block` do the rest.
 - **Rising is bone white and falling is red.** They differ 3.8 to 1 in brightness, against 1.2 to 1 for the usual green and red, so they can be told apart without seeing colours. Words on the white are dark.
 - **Drawings stay blue**, and chosen colours stay as chosen, because on this theme red says that a price fell. Only buttons that are on are crimson.
 
@@ -666,7 +666,7 @@ A right click on a line or rectangle offers an alert for a candle of the open ti
 
 Not tested on live prices: stocks, and futures contracts.
 
-**On the phone** there are three shapes, a line, a horizontal line and a rectangle, with the same alerts.
+**On the first phone version** there were three shapes, a line, a horizontal line and a rectangle, with the same alerts.
 
 - **Same code:** the shapes, their prices and what a finger touches come from `pkg/chart`. The page only keeps the points.
 - **Checking:** when a candle should have ended, the page asks Binance for the finished candles of that pair and timeframe. That also finds what was missed while it was closed, so there is one way instead of two.
@@ -681,6 +681,35 @@ Not tested on live prices: stocks, and futures contracts.
 | Tests | 292 of 292 pass |
 
 Not tested: a real phone, and futures contracts.
+
+## The whole program on the phone (31 December 2026)
+
+The phone runs the same program as the Windows app, not a copy of parts of it.
+
+- **`pkg/desk` is the program:** its state, what each click does, and how it looks. `app/` puts a Windows window, downloads and storage around it. `phone/` puts a web page around it. `State.small` chooses the layout in `small.blood`: the charts fill the screen, and what a big screen has beside them comes up in a sheet.
+- **A new feature** in `pkg/desk` is on both. It needs a place in `small.blood` only if it has a button of its own.
+- **Painting:** `ui` works out the picture as on Windows, and `paint.blood` writes it as records of 17 numbers, which the page paints on one canvas.
+- **Fingers** (`touch.blood`) become the same acts as the mouse's. With a tool in hand, a finger aims first, and the point goes where it lets go.
+- **Writing:** the page lays a real text box over the one that is drawn, because only that brings up a phone's keyboard.
+- **Prices:** `feed.blood` says what to ask for and takes in the answers, by the rules of `pkg/feed`. The page only carries them. If `api.binance.com` can't be reached or refuses a country, the page asks `data-api.binance.vision`.
+- **Memory:** the program stays in memory that the page made room for, because a module built with Blood has no variables of its own.
+- **Yahoo** goes through `phone/worker/`, a relay on Cloudflare. It passes on three kinds of questions, only for the page's address, at most 120 a minute from one place. It keeps an answer for 10 seconds, or a day for a search, and rests for 15 minutes when Yahoo says it is asked too often. Any program can claim to be the page, so the relay limits misuse but can't rule it out.
+- **Settings of the first version** are taken over once, on the same address. Browsers don't share them between addresses.
+- **Storage:** as on Windows, under the same names, in the browser. Candles are the last 40 downloads.
+
+| Check, in Chrome without a window at phone size, with touches, on live prices | Result |
+|---|---|
+| Moving, two fingers, double tap, holding to read, a trendline, an alert on its close, an alert on a price, text, an indicator and its number, a layout, a paper order, replay, two charts, a picture, comparing, the Blood theme | All worked |
+| Futures (XAUUSDT.P, AAPLUSDT.P), and AAPL.US through the relay on this PC: search, 1h, 1d, the watchlist, loading the page again | All worked |
+| A CSV file, a Lua indicator, and settings of the first version | All worked |
+| A connection cut and given back | Says so, then live again |
+| 320, 390 and 760 points wide, the last on its side | Fits |
+| Time to work out and paint a picture while moving | About 0.3 ms on the PC. A phone is slower. |
+| Download | 2.3 MB, about 890 KB zipped. The first version had 90 KB. |
+| The Windows app in a hidden window: chart, search, another pair | As before |
+| Tests | 296 of 296 pass, and 2 of the relay's |
+
+Not tested: a real phone, Safari, hours of use, and the relay on Cloudflare itself.
 
 ## Setup
 

@@ -40,7 +40,7 @@ The file isn't signed, so Windows may warn that it doesn't know the publisher. T
 | Compare with other pairs or stocks | **Chart** at the bottom left, then **Compare with another pair**. All lines start at 0% at the first candle on screen, and move with the chart. The same menu removes them. |
 | Stretch or squeeze the prices | Drag the prices at the right up or down, or scroll or pinch on them. Double-click them, or click **Auto** under them, to fit the candles again. |
 | Show Heikin Ashi candles or a line | **Chart** at the bottom left. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
-| Use colours like Blood's own | **Chart** at the bottom left, then **Blood colours**: white candles rise, red ones fall, on near-black. Click it again for the usual ones. The phone version has it under **Chart** too. |
+| Use colours like Blood's own | **Chart** at the bottom left, then **Blood colours**: white candles rise, red ones fall, on near-black. Click it again for the usual ones. On a phone it is under **More**. |
 | Go back to the newest candle | Double-click the chart |
 | Add an indicator or change its settings | **Indicators** at the top |
 | See at which prices the most was traded | **Vol. profile** in the indicators. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
@@ -100,14 +100,15 @@ These are the real shares, ETFs and indexes, such as `THYAO.IS`, `XU100.IS` or `
 
 ## On a phone
 
-The phone version is a web page that runs the same chart code. Open **<https://emreyilmazdev.com/bloodchart/>** on your phone. Added to the home screen, it opens like an app, even without a connection.
+The phone version is a web page that runs the same program as the Windows app, laid out for fingers. Open **<https://bloodcharts.github.io/>** on your phone. Added to the home screen, it opens like an app, even without a connection.
 
-- **It shows** live charts of the same Binance pairs, in the same timeframes, with a watchlist, up to 4 indicators, Heikin Ashi, lines, log scale and percentages.
-- **Touch:** drag to move, pinch to zoom, and hold a finger on the chart to read a candle. A tap puts that away, and a double tap goes to the newest candle.
-- **Draw** has a line, a horizontal line and a rectangle. Tap where each point goes, or drag to aim and let go. Tap a drawing to be alerted when a candle closes above or below it, to place it again or to delete it.
-- **Alerts only go off while the page is open and on the screen.** When you come back, it checks the candles you missed.
-- **It doesn't have** Istanbul and US stocks, because Yahoo doesn't let web pages read its prices. The other drawing tools, alerts on a price, paper trading, replay, comparing and Lua are also only on Windows.
-- **Nothing is shared** between the phone and the PC. The phone keeps its settings, drawings, alerts and the last chart in its browser, and connects only to Binance and the server the page is on.
+- **It has everything** the Windows app has: all drawing tools, indicators, layouts, two charts, comparing, alerts, paper trading, replay, Istanbul and US stocks, pictures, CSV files and Lua indicators. The buttons at the bottom open them.
+- **Touch:** drag to move, pinch to zoom, and drag the prices to stretch them. A double tap goes back to the newest candle.
+- **Hold a finger** on the chart, then move it to read candles. Let go without moving for an alert on that price or drawing.
+- **Draw:** choose a tool, then tap where each point goes, or drag to aim and let go. Tap a drawing to change its colour or width, or to delete it.
+- **Alerts only go off while the page is open and on the screen.** When you come back, it checks the minutes you missed.
+- **Stocks** come through a small relay, because Yahoo doesn't let web pages read its prices. It passes on what you search for and open, and keeps no record of it. Its code is in [`phone/worker/`](phone/worker/worker.js).
+- **Nothing is shared** between the phone and the PC. The phone keeps its settings, drawings, alerts and last charts in its browser.
 
 ## Paper trading and replay
 
@@ -156,7 +157,7 @@ blood build charts.main -o charts.exe
 
 `bash release.sh` builds the download into `dist/`.
 
-`bash phone/build.sh` builds the [phone version](#on-a-phone) into `dist/phone/`. `bash phone/publish.sh` also puts it online, by pushing the built files to the `gh-pages` branch.
+`bash phone/build.sh` builds the [phone version](#on-a-phone) into `dist/phone/`. `bash phone/publish.sh` also puts it online, by pushing the built files to their own repository. Stocks there need the relay in `phone/worker/`: `npx wrangler deploy` in that folder puts it on your Cloudflare account, and its address goes into the file `phone/worker/address`.
 
 ## Write an indicator
 
@@ -204,7 +205,7 @@ The details are in [the plan](docs/PLAN.md).
 | `app/` | The Windows app around the shared program: its window, downloads and storage, and three command-line tools: `record`, `values` and `luavalues` |
 | `pkg/desk/` | The program itself, the same on Windows and the phone: what you can do, and how it looks |
 | `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage, the price sources (`market`) and downloading from them (`feed`) |
-| `phone/` | The phone version: its chart as a package, and the web page around it |
+| `phone/` | The phone version around the shared program: touches, prices and painting as a package, the web page, and the relay for stocks (`worker/`) |
 | `examples/` | Lua indicators and a sample CSV file |
 | `tools/` | Scripts that check saved candles against Binance and indicators against pandas, and one that drives the app in a hidden window |
 | `docs/PLAN.md` | The design, the limits, and what was tested with which result |

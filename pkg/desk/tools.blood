@@ -538,6 +538,9 @@ fn State.under(s: State, p: (f64, f64)) -> Option<(u64, charts.chart.Grip)> {
     if s.habits.locked { .None } else { s.seen_at(p) }
 }
 
+/// How far beside a finger is still under it, besides what counts for a mouse.
+const FINGER: [(f64, f64); 9] = [(0.0, 0.0), (0.0, -9.0), (0.0, 9.0), (-9.0, 0.0), (9.0, 0.0), (-7.0, -7.0), (7.0, -7.0), (-7.0, 7.0), (7.0, 7.0)]
+
 /// The same, also while drawings are locked.
 fn State.seen_at(s: State, p: (f64, f64)) -> Option<(u64, charts.chart.Grip)> {
     if s.habits.hidden { return .None }
@@ -547,7 +550,7 @@ fn State.seen_at(s: State, p: (f64, f64)) -> Option<(u64, charts.chart.Grip)> {
     while i > 0 {
         i -= 1
         if !s.shows(s.drawings[i], s.chart) { continue }
-        if s.drawings[i].hit(p, s.chart.bars, e) is .Some(grip) { return .Some((i, grip)) }
+        for by in FINGER[0..if s.small { FINGER.len } else { 1 }] { if s.drawings[i].hit((p.0 + by.0, p.1 + by.1), s.chart.bars, e) is .Some(grip) { return .Some((i, grip)) } }
         if shade is .None && s.drawings[i].covers(p, s.chart.bars, e) { shade = .Some(i) }
     }
     .Some((shade?, .Whole))

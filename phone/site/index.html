@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <title>Blood Charts</title>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Live charts of Binance's public prices, for a phone.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=overlays-content">
+<meta name="description" content="Live charts of crypto and stocks, for a phone.">
 <meta name="theme-color" content="#131722">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://api.binance.com https://fapi.binance.com wss://stream.binance.com:9443 wss://fstream.binance.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; manifest-src 'self'; connect-src 'self' https://api.binance.com https://data-api.binance.vision https://fapi.binance.com https://publish.x.com https://relay.invalid wss://stream.binance.com:9443 wss://data-stream.binance.vision wss://fstream.binance.com; base-uri 'none'; form-action 'none'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -15,63 +15,12 @@
 <script src="page.js" defer></script>
 </head>
 <body>
-<header>
-  <button id="pair" aria-haspopup="dialog"><b id="name"></b><span aria-hidden="true">▾</span></button>
-  <p><b id="price"></b> <span id="day"></span></p>
-</header>
-<nav id="frames" aria-label="Timeframe"></nav>
-<main><canvas id="chart" role="img" aria-label="Chart"></canvas><p id="note" role="status"></p>
-  <ul id="fired" role="alert"></ul>
-  <div id="hint" hidden><span role="status"></span><button id="stop">Cancel</button></div></main>
-<footer>
-  <button id="open-pairs" aria-haspopup="dialog">Pairs</button>
-  <button id="open-draws" aria-haspopup="dialog">Draw</button>
-  <button id="open-tools" aria-haspopup="dialog">Indicators</button>
-  <button id="open-looks" aria-haspopup="dialog">Chart</button>
-</footer>
-
-<dialog id="pairs" aria-label="Pairs">
-  <div class="top"><input id="find" type="search" placeholder="Search, such as BTC, AAPL or XAU" aria-label="Search pairs" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="close">Close</button></div>
-  <p id="about" class="dim" role="status"></p>
-  <ul id="list"></ul>
-</dialog>
-
-<dialog id="tools" aria-label="Indicators">
-  <div class="top"><h2>Indicators</h2><button class="close">Close</button></div>
-  <ul id="used"></ul>
-  <p id="full" class="dim"></p>
-  <div id="more"></div>
-</dialog>
-
-<dialog id="draws" aria-label="Draw">
-  <div class="top"><h2>Draw</h2><button class="close">Close</button></div>
-  <div class="many" id="shapes"></div>
-  <p class="dim">Tap where each point goes. To aim, drag instead: the point goes where the lines cross when you let go. Then tap the drawing to be alerted when a candle closes past it.</p>
-  <h2 id="waiting"></h2>
-  <ul id="alerts"></ul>
-  <p class="dim">Alerts only go off while this page is open and on the screen. When you come back, it checks the candles you missed.</p>
-</dialog>
-
-<dialog id="drawing" aria-labelledby="what">
-  <div class="top"><h2 id="what"></h2><button class="close">Close</button></div>
-  <label><input type="checkbox" id="above"> <span></span></label>
-  <label><input type="checkbox" id="below"> <span></span></label>
-  <p class="dim" id="why"></p>
-  <div class="many"><button id="again">Place again</button><button id="delete" class="down">Delete</button></div>
-</dialog>
-
-<dialog id="looks" aria-label="Chart">
-  <div class="top"><h2>Chart</h2><button class="close">Close</button></div>
-  <fieldset><legend class="dim">Show prices as</legend>
-    <label><input type="radio" name="look" value="0"> Candles</label>
-    <label><input type="radio" name="look" value="1"> Heikin Ashi</label>
-    <label><input type="radio" name="look" value="2"> Line</label>
-  </fieldset>
-  <label><input type="checkbox" id="log"> Log scale</label>
-  <label><input type="checkbox" id="percent"> Percentages instead of prices</label>
-  <label><input type="checkbox" id="blood"> Blood colours</label>
-  <p class="dim">Hold a finger on the chart to read a candle. Tap to put that away. Double-tap to go to the newest candle.</p>
-  <p class="dim">Prices come from Binance's public addresses. Your settings stay on this phone. Not financial advice.</p>
-</dialog>
+<main id="room">
+  <canvas id="screen" role="img" aria-label="Blood Charts"></canvas>
+  <input id="field" type="text" aria-label="Write here" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" hidden>
+  <div id="picture" role="dialog" aria-label="Picture" hidden><img alt="The chart as a picture"><p><button id="send">Share</button><a id="get" download>Save</a><button id="close">Close</button></p></div>
+  <p id="note" role="status"></p>
+</main>
+<input id="file" type="file" hidden>
 </body>
 </html>

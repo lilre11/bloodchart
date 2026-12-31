@@ -1,0 +1,614 @@
+/// Keeps prices up to date without touching the network: says what the page should ask for and listen
+/// to, and takes in what comes back. It follows the same rules as the Windows app's feed.
+namespace charts.phone
+
+/// Candles loaded again once a stream opens, for what changed while it was opening.
+const RECHECK: u64 = 20
+/// A kept chart is shown until the new one is there, unless that many candles are missing.
+const KEPT_GAP: i64 = 900
+/// How long to wait before asking again after a failure. It doubles up to the most.
+const WAIT_MS: i64 = 1000
+const WAIT_MOST_MS: i64 = 30_000
+/// The same after being told to ask less often.
+const REST_MS: i64 = 60_000
+const YAHOO_REST_MS: i64 = 900_000
+/// How often to ask Yahoo for the open stock, which grows while nothing changes, and for the lists.
+const POLL_MS: i64 = 15_000
+const POLL_MOST_MS: i64 = 120_000
+const QUOTES_MS: i64 = 30_000
+const QUOTES_MOST_MS: i64 = 300_000
+/// Most live news kept while missed candles are loaded.
+const MOST_HELD: u64 = 2000
+
+/// What the page is asked to do. `what` says which of the others it is about.
+@derive(std.Json, Eq, Show)
+pub struct Ask { pub what: str, pub id: u64 = 0, pub url: str = "", pub keep: u64 = 0, pub name: str = "", pub text: str = "", pub list: Vec<str> = [] }
+
+/// What an answer is for.
+enum Job {
+    /// The newest candles of chart 0 or 1.
+    Newest { feed: u64, tag: u64 }
+    /// Older ones, until they meet the candle at `have`.
+    Fill { feed: u64, tag: u64, have: i64, pages: u64 }
+    /// The last few again.
+    Check { feed: u64, tag: u64 }
+    Stock { feed: u64, tag: u64, whole: bool }
+    Older { tag: u64 }
+    Other { tag: u64, symbol: str, before_ms: Option<i64> }
+    Pairs
+    Contracts
+    ContractsDay(str)
+    Stocks(str)
+    Book(str)
+    Post { id: u64, link: str }
+    Quotes(bool)
+    /// Minutes that an alert or a paper order missed.
+    Minutes { contracts: bool, symbol: str }
+    StockQuotes
+    StockMinutes { symbol: str, whole: bool }
+}
+
+struct Waiting { id: u64, job: Job }
+
+/// One chart that is kept up to date.
+struct Follow {
+    tag: u64 = 0
+    symbol: str = ""
+    tf: charts.core.Timeframe = .H1
+    last: Option<charts.core.Bar> = .None
+    /// The newest candle that a kept copy had.
+    have: Option<i64> = .None
+    /// Candles are being loaded, and live ones wait for them.
+    busy: bool = false
+    /// The stream opened meanwhile, so the last candles need another look.
+    recheck: bool = false
+    held: Vec<charts.core.Bar> = []
+    /// When to ask next, or 0, and how long to wait after the next failure.
+    again_ms: i64 = 0
+    wait_ms: i64 = WAIT_MS
+}
+
+/// The quotes and minutes of one kind of pair: spot, or futures contracts.
+struct Side {
+    list: charts.market.Watch = charts.market.Watch { symbols: [], minutes: [] }
+    /// The page has its connection.
+    up: bool = false
+    /// Pairs whose missed minutes are being loaded, and the live ones that wait for them.
+    missing: Vec<str> = []
+    held: Vec<(str, charts.core.Bar)> = []
+    again_ms: i64 = 0
+    wait_ms: i64 = WAIT_MS
+    /// The streams the page was last told.
+    streams: Vec<str> = []
+}
+
+pub struct Net {
+    ids: u64 = 0
+    waiting: Vec<Waiting> = []
+    asks: Vec<Ask> = []
+    follows: Vec<Follow> = [Follow {}, Follow {}]
+    sides: Vec<Side> = [Side {}, Side {}]
+    stocks: charts.market.Watch = charts.market.Watch { symbols: [], minutes: [] }
+    /// What is left to ask of this round about stocks.
+    round: Vec<(Job, str)> = []
+    stocks_ms: i64 = 0
+    stocks_wait: i64 = QUOTES_MS
+    /// Yahoo said to ask less often until then.
+    yahoo_ms: i64 = 0
+    pairs: Vec<charts.market.Symbol> = []
+    listed: bool = false
+}
+
+fn index(contracts: bool) -> u64 { if contracts { 1 } else { 0 } }
+
+/// Asks for a page. `keep` 1 shows a kept copy until the answer is there, 2 is content with one of
+/// the last day.
+fn Net.get(mut n: Net, move job: Job, url: str, keep: u64) {
+    n.ids += 1
+    n.waiting.push(Waiting { id: n.ids, job })
+    n.asks.push(Ask { what: "get", id: n.ids, url: url.clone(), keep })
+}
+
+/// Why there is no usable answer, in words for the screen.
+fn why(status: u32, who: str) -> str {
+    if status == 0 { "no connection to $who" }
+    else if status == 429 || status == 418 { "$who wants to be asked less often" }
+    else if status == 404 && who == "Yahoo" { "Yahoo has no such stock" }
+    else if status == 200 || status == 1 { "$who sent something that can't be read" }
+    else { "$who answered with error $status" }
+}
+
+fn bars_in(text: str, newest: bool) -> Option<Vec<charts.core.Bar>> { try { .Some(charts.market.parse_history(text, newest)?) } catch { _ => .None } }
+fn stock_in(text: str, tf: charts.core.Timeframe, whole: bool) -> Option<Vec<charts.core.Bar>> { try { .Some(charts.market.parse_stock(text, tf, whole)?) } catch { _ => .None } }
+
+/// Starts to keep a chart up to date, instead of the one that `feed` had.
+fn Phone.follow(mut p: Phone, feed: u64, tag: u64, symbol: str, tf: charts.core.Timeframe) {
+    p.net.follows[feed] = Follow { tag, symbol: symbol.clone(), tf }
+    p.load(feed)
+}
+
+/// Asks for a chart's newest candles.
+fn Phone.load(mut p: Phone, feed: u64) {
+    let f = p.net.follows[feed].clone()
+    p.net.follows[feed].again_ms = 0
+    if f.symbol.is_empty() { return }
+    p.net.follows[feed].busy = true
+    if charts.market.is_stock(f.symbol) {
+        if p.s.now_ms < p.net.yahoo_ms {
+            p.failed(feed, 429, "Yahoo")
+            return
+        }
+        p.net.get(.Stock { feed, tag: f.tag, whole: f.last is .None }, charts.market.stock_at(f.symbol, f.tf, f.last is .None), if f.last is .None { 1 } else { 0 })
+    }
+    else { p.net.get(.Newest { feed, tag: f.tag }, charts.market.candles_at(f.symbol, f.tf, .None, charts.market.PAGE), if f.last is .None { 1 } else { 0 }) }
+}
+
+/// Says that a chart can't be kept up to date, and waits before the next try.
+fn Phone.failed(mut p: Phone, feed: u64, status: u32, who: str) {
+    p.s.noted(p.net.follows[feed].tag, "Reconnecting: ${why(status, who)}")
+    let wait = p.net.follows[feed].wait_ms
+    if status == 429 || status == 418 {
+        if who == "Yahoo" { p.rest_yahoo() }
+        wait = std.num.max<i64>(wait, if who == "Yahoo" { p.net.yahoo_ms - p.s.now_ms } else { REST_MS })
+    }
+    p.net.follows[feed].again_ms = p.s.now_ms + wait
+    p.net.follows[feed].wait_ms = std.num.min<i64>(p.net.follows[feed].wait_ms * 2, WAIT_MOST_MS)
+}
+
+fn Phone.rest_yahoo(mut p: Phone) { if p.net.yahoo_ms <= p.s.now_ms { p.net.yahoo_ms = p.s.now_ms + YAHOO_REST_MS } }
+
+/// Goes on with a chart whose candles are complete: with the live ones that waited.
+fn Phone.caught_up(mut p: Phone, feed: u64) {
+    let tag = p.net.follows[feed].tag
+    p.net.follows[feed].busy = false
+    p.net.follows[feed].wait_ms = WAIT_MS
+    if p.net.follows[feed].recheck {
+        p.net.follows[feed].recheck = false
+        p.check(feed)
+        return
+    }
+    let up = p.net.sides[index(charts.market.is_contract(p.net.follows[feed].symbol))].up
+    p.s.noted(tag, if up { charts.desk.on_air(p.net.follows[feed].symbol) } else { "Connecting" })
+    for b in std.mem.replace(mut p.net.follows[feed].held, []) { p.candle(feed, b) }
+}
+
+/// Looks at the last few candles again.
+fn Phone.check(mut p: Phone, feed: u64) {
+    let f = p.net.follows[feed].clone()
+    p.net.follows[feed].busy = true
+    p.net.get(.Check { feed, tag: f.tag }, charts.market.candles_at(f.symbol, f.tf, .None, RECHECK), 0)
+}
+
+/// Takes in one live candle, or loads what was missed before it.
+fn Phone.candle(mut p: Phone, feed: u64, b: charts.core.Bar) {
+    let f = p.net.follows[feed].clone()
+    if f.busy {
+        if f.held.len() < MOST_HELD { p.net.follows[feed].held.push(b) }
+        return
+    }
+    let .Some(last) = f.last else { return }
+    if b.open_ms < last.open_ms { return }
+    if !charts.market.follows(last, b, f.tf.ms()) {
+        p.net.follows[feed].held = [b]
+        p.net.follows[feed].have = .Some(last.open_ms)
+        p.load(feed)
+        return
+    }
+    p.net.follows[feed].last = .Some(b)
+    p.s.tick(f.tag, b)
+}
+
+/// Works out what the page should listen to, and tells it when that changed.
+fn Phone.tune(mut p: Phone) {
+    for contracts in [false, true] {
+        let names: Vec<str> = []
+        for f in p.net.follows {
+            if !f.symbol.is_empty() && !charts.market.is_stock(f.symbol) && charts.market.is_contract(f.symbol) == contracts { names.push(charts.market.stream(f.symbol, f.tf)) }
+        }
+        let i = index(contracts)
+        for x in charts.market.streams(p.net.sides[i].list).split("/") { if !x.is_empty() && !names.contains(x) { names.push(x.clone()) } }
+        names.sort_by({ a, b => a.cmp(b) })
+        names.dedup()
+        if names == p.net.sides[i].streams { continue }
+        p.net.sides[i].streams = names.clone()
+        if names.is_empty() {
+            p.net.sides[i].up = false
+            if contracts { p.s.contracts_down = "" } else { p.s.watch_down = "" }
+        }
+        p.net.asks.push(Ask { what: "streams", id: i, url: "${charts.market.live(contracts)}/stream", list: names })
+    }
+}
+
+/// Takes over the lists of pairs to watch.
+fn Phone.watch(mut p: Phone) {
+    let all = p.s.watch_list()
+    for contracts in [false, true] {
+        p.net.sides[index(contracts)].list = all.part(contracts)
+        p.refresh(contracts)
+    }
+    p.net.stocks = all.stocks()
+    p.net.round = []
+    p.net.stocks_wait = QUOTES_MS
+    p.net.stocks_ms = std.num.max<i64>(p.s.now_ms, p.net.yahoo_ms)
+    if p.net.stocks.symbols.is_empty() && p.net.stocks.minutes.is_empty() {
+        p.net.stocks_ms = 0
+        p.s.stocks_down = ""
+    }
+}
+
+/// Loads what a stream doesn't tell: the prices so far, and the minutes missed.
+fn Phone.refresh(mut p: Phone, contracts: bool) {
+    let i = index(contracts)
+    p.net.sides[i].again_ms = 0
+    let list = copy(p.net.sides[i].list)
+    if !list.symbols.is_empty() { p.net.get(.Quotes(contracts), charts.market.quotes_at(list.symbols, contracts), 0) }
+    for m in list.minutes {
+        if m.from_ms == 0 || p.net.sides[i].missing.contains(m.symbol) { continue }
+        p.net.sides[i].missing.push(m.symbol.clone())
+        p.net.get(.Minutes { contracts, symbol: m.symbol.clone() }, charts.market.minutes_at(m.symbol, m.from_ms), 0)
+    }
+}
+
+fn copy(w: charts.market.Watch) -> charts.market.Watch { charts.market.Watch { symbols: w.symbols.clone(), minutes: w.minutes.clone() } }
+
+/// Says that the lists can't be brought up to date, and tries again later.
+fn Phone.side_failed(mut p: Phone, contracts: bool, status: u32) {
+    let i = index(contracts)
+    let text = why(status, "Binance")
+    if contracts { p.s.contracts_down = text } else { p.s.watch_down = text }
+    p.net.sides[i].missing = []
+    let wait = if status == 429 || status == 418 { REST_MS } else { p.net.sides[i].wait_ms }
+    p.net.sides[i].again_ms = p.s.now_ms + wait
+    p.net.sides[i].wait_ms = std.num.min<i64>(p.net.sides[i].wait_ms * 2, WAIT_MOST_MS)
+}
+
+fn Phone.side_works(mut p: Phone, contracts: bool) {
+    p.net.sides[index(contracts)].wait_ms = WAIT_MS
+    if !p.net.sides[index(contracts)].up { return }
+    if contracts { p.s.contracts_down = "" } else { p.s.watch_down = "" }
+}
+
+/// Takes in one minute of a pair with an alert or a paper order.
+fn Phone.minute(mut p: Phone, contracts: bool, symbol: str, b: charts.core.Bar) {
+    let i = index(contracts)
+    if p.net.sides[i].missing.contains(symbol) {
+        if p.net.sides[i].held.len() < MOST_HELD { p.net.sides[i].held.push((symbol.clone(), b)) }
+        return
+    }
+    p.s.minute(symbol, b)
+}
+
+/// The page's connection for one kind of pair opened or closed.
+pub fn Phone.stream(mut p: Phone, contracts: bool, up: bool, now_ms: i64) {
+    p.s.now_ms = now_ms
+    p.stale = true
+    let i = index(contracts)
+    p.net.sides[i].up = up
+    let text = "no connection to Binance"
+    if !up { if contracts { p.s.contracts_down = text.clone() } else { p.s.watch_down = text.clone() } }
+    for feed in 0..2u64 {
+        let f = p.net.follows[feed].clone()
+        if f.symbol.is_empty() || charts.market.is_stock(f.symbol) || charts.market.is_contract(f.symbol) != contracts { continue }
+        if !up { p.s.noted(f.tag, "Reconnecting: $text") }
+        else if f.busy { p.net.follows[feed].recheck = true }
+        else if f.last is .Some(_) { p.check(feed) }
+        else { p.load(feed) }
+    }
+    if up {
+        if contracts { p.s.contracts_down = "" } else { p.s.watch_down = "" }
+        p.net.sides[i].missing = []
+        p.net.sides[i].held = []
+        // What the state knows now, because minutes came in since the list was made.
+        p.net.sides[i].list = p.s.watch_list().part(contracts)
+        p.refresh(contracts)
+    }
+}
+
+/// Takes in one message of a combined stream.
+pub fn Phone.live(mut p: Phone, contracts: bool, text: str, now_ms: i64) {
+    p.s.now_ms = now_ms
+    for feed in 0..2u64 {
+        let f = p.net.follows[feed].clone()
+        if f.symbol.is_empty() || charts.market.is_stock(f.symbol) || charts.market.is_contract(f.symbol) != contracts { continue }
+        if charts.market.parse_combined(text, charts.market.wire_name(f.symbol), f.tf) is .Some(b) {
+            p.candle(feed, b)
+            p.stale = true
+        }
+    }
+    let .Some(news) = charts.market.parse_watch(text, contracts) else { return }
+    match news {
+        .Quote(q) => {
+            p.s.quote(q)
+            p.stale = true
+        }
+        .Minute { symbol, bar } => {
+            // A chart's own candles come the same way, and those of longer timeframes aren't minutes.
+            if !text.contains("@kline_1m\"") { return }
+            for m in p.net.sides[index(contracts)].list.minutes {
+                if m.symbol != symbol { continue }
+                p.minute(contracts, symbol, bar)
+                p.stale = true
+                break
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Does what is due by now.
+fn Phone.keep_up(mut p: Phone) {
+    let now = p.s.now_ms
+    for feed in 0..2u64 { if p.net.follows[feed].again_ms != 0 && p.net.follows[feed].again_ms <= now { p.load(feed) } }
+    for contracts in [false, true] { if p.net.sides[index(contracts)].again_ms != 0 && p.net.sides[index(contracts)].again_ms <= now { p.refresh(contracts) } }
+    if p.net.stocks_ms != 0 && p.net.stocks_ms <= now && p.net.round.is_empty() { p.ask_stocks() }
+}
+
+/// When there is something to do next, or 0.
+fn Net.due(n: Net) -> i64 {
+    let at: i64 = 0
+    let all: Vec<i64> = [n.stocks_ms]
+    for f in n.follows { all.push(f.again_ms) }
+    for x in n.sides { all.push(x.again_ms) }
+    for x in all { if x != 0 && (at == 0 || x < at) { at = x } }
+    at
+}
+
+/// Begins a round of questions about stocks, which are asked one after another.
+fn Phone.ask_stocks(mut p: Phone) {
+    p.net.stocks_ms = 0
+    let list = copy(p.net.stocks)
+    let from: u64 = 0
+    while from < list.symbols.len() {
+        let names: Vec<str> = []
+        for i in from..std.num.min<u64>(from + charts.market.TOGETHER, list.symbols.len()) { names.push(list.symbols[i].clone()) }
+        from += charts.market.TOGETHER
+        p.net.round.push((.StockQuotes, charts.market.stock_quotes_at(names)))
+    }
+    for m in list.minutes { p.net.round.push((.StockMinutes { symbol: m.symbol.clone(), whole: false }, charts.market.stock_at(m.symbol, .M1, false))) }
+    p.next_stock()
+}
+
+/// Asks the next question of the round, or ends it.
+fn Phone.next_stock(mut p: Phone) {
+    if p.net.round.is_empty() {
+        p.net.stocks_wait = QUOTES_MS
+        p.net.stocks_ms = p.s.now_ms + QUOTES_MS
+        p.s.stocks_down = ""
+        return
+    }
+    let next = p.net.round[0].clone()
+    p.net.round = p.net.round[1..p.net.round.len()].to_vec()
+    p.net.get(next.0.clone(), next.1, 0)
+}
+
+fn Phone.stocks_failed(mut p: Phone, status: u32) {
+    p.net.round = []
+    if status == 429 { p.rest_yahoo() }
+    p.net.stocks_wait = std.num.min<i64>(p.net.stocks_wait * 2, QUOTES_MOST_MS)
+    p.net.stocks_ms = std.num.max<i64>(p.s.now_ms + p.net.stocks_wait, p.net.yahoo_ms)
+    p.s.stocks_down = why(status, "Yahoo")
+}
+
+/// Asks for older candles, which only pairs have: all there is of a stock comes at once.
+fn Phone.older(mut p: Phone, tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: i64) {
+    if charts.market.is_stock(symbol) { p.s.set_older(tag, .NoMore) }
+    else { p.net.get(.Older { tag }, charts.market.candles_at(symbol, tf, .Some(before_ms), charts.market.PAGE), 0) }
+}
+
+/// Asks for candles of a pair to compare with.
+fn Phone.other(mut p: Phone, tag: u64, symbol: str, tf: charts.core.Timeframe, before_ms: Option<i64>) {
+    let stock = charts.market.is_stock(symbol)
+    if stock && before_ms is .Some(_) { p.s.other_came(tag, symbol, before_ms, [], "") }
+    else { p.net.get(.Other { tag, symbol: symbol.clone(), before_ms }, if stock { charts.market.stock_at(symbol, tf, true) } else { charts.market.candles_at(symbol, tf, before_ms, charts.market.PAGE) }, 0) }
+}
+
+/// Takes in the answer to question `id`. `status` is the web's, or 0 without a connection, or 1 for a
+/// copy kept from before, after which the real answer still comes.
+pub fn Phone.answer(mut p: Phone, id: u64, status: u32, text: str, now_ms: i64) {
+    p.s.now_ms = now_ms
+    p.stale = true
+    let at: Option<u64> = .None
+    for i in 0..p.net.waiting.len() { if p.net.waiting[i].id == id { at = .Some(i) } }
+    let .Some(i) = at else { return }
+    let job = p.net.waiting[i].job.clone()
+    if status != 1 { p.net.waiting.retain(|x| x.id != id) }
+    let fine = status == 200
+    match job {
+        .Newest { feed, tag } => {
+            let f = p.net.follows[feed].clone()
+            if f.tag != tag { return }
+            let page: Vec<charts.core.Bar> = if fine || status == 1 { bars_in(text, true) ?? [] } else { [] }
+            if status == 1 {
+                p.show_kept(feed, page)
+                return
+            }
+            if page.is_empty() {
+                p.failed(feed, status, "Binance")
+                return
+            }
+            let first = page[0].open_ms
+            p.net.follows[feed].last = .Some(page[page.len() - 1])
+            p.s.page(tag, page)
+            if f.have is .Some(have) && first > charts.core.next_open(have, f.tf.ms()) {
+                p.net.get(.Fill { feed, tag, have, pages: 1 }, charts.market.candles_at(f.symbol, f.tf, .Some(first), charts.market.PAGE), 0)
+                return
+            }
+            p.caught_up(feed)
+        }
+        .Fill { feed, tag, have, pages } => {
+            let f = p.net.follows[feed].clone()
+            if f.tag != tag { return }
+            let page: Vec<charts.core.Bar> = if fine { bars_in(text, false) ?? [] } else { [] }
+            if !fine {
+                p.failed(feed, status, "Binance")
+                return
+            }
+            p.s.page(tag, page)
+            if !page.is_empty() && page[0].open_ms > charts.core.next_open(have, f.tf.ms()) && pages + 1 < charts.market.MAX_PAGES {
+                p.net.get(.Fill { feed, tag, have, pages: pages + 1 }, charts.market.candles_at(f.symbol, f.tf, .Some(page[0].open_ms), charts.market.PAGE), 0)
+                return
+            }
+            p.net.follows[feed].have = .None
+            p.caught_up(feed)
+        }
+        .Check { feed, tag } => {
+            let f = p.net.follows[feed].clone()
+            if f.tag != tag { return }
+            let page: Vec<charts.core.Bar> = if fine { bars_in(text, true) ?? [] } else { [] }
+            if page.is_empty() {
+                p.failed(feed, status, "Binance")
+                return
+            }
+            if f.last is .Some(last) && page[0].open_ms > last.open_ms {
+                p.net.follows[feed].have = .Some(last.open_ms)
+                p.load(feed)
+                return
+            }
+            p.net.follows[feed].last = .Some(page[page.len() - 1])
+            p.s.page(tag, page)
+            p.caught_up(feed)
+        }
+        .Stock { feed, tag, whole } => {
+            let f = p.net.follows[feed].clone()
+            if f.tag != tag { return }
+            let page: Vec<charts.core.Bar> = if fine || status == 1 { stock_in(text, f.tf, whole) ?? [] } else { [] }
+            if status == 1 {
+                p.show_kept(feed, page)
+                return
+            }
+            if !fine || (page.is_empty() && whole) {
+                p.failed(feed, status, "Yahoo")
+                return
+            }
+            p.stock_came(feed, page)
+        }
+        .Older { tag } => {
+            let page: Vec<charts.core.Bar> = if fine { bars_in(text, false) ?? [] } else { [] }
+            p.s.set_older(tag, if !fine { .Failed } else if page.is_empty() { .NoMore } else { .Ready })
+            if !page.is_empty() { p.s.page(tag, page) }
+        }
+        .Other { tag, symbol, before_ms } => {
+            let stock = charts.market.is_stock(symbol)
+            let tf: charts.core.Timeframe = if p.s.tagged(tag) is .Some(of) { of.1 } else { return }
+            let page: Option<Vec<charts.core.Bar>> = if !fine { .None } else if stock { stock_in(text, tf, true) } else { bars_in(text, before_ms is .None) }
+            if page is .Some(bars) { p.s.other_came(tag, symbol, before_ms, bars, "") }
+            else { p.s.other_came(tag, symbol, before_ms, [], why(status, if stock { "Yahoo" } else { "Binance" })) }
+        }
+        .Pairs => {
+            let list: Vec<charts.market.Symbol> = if fine { try { charts.market.parse_symbols(text)? } catch { _ => [] } } else { [] }
+            if !list.is_empty() {
+                p.net.pairs = list
+                p.s.symbols = charts.market.busiest_first(p.net.pairs, [])
+            } else { p.net.listed = false }
+            p.net.get(.Contracts, charts.market.contracts_at(), 2)
+        }
+        .Contracts => if fine { p.net.get(.ContractsDay(text.clone()), charts.market.contracts_day_at(), 2) }
+        .ContractsDay(info) => {
+            let list: Vec<charts.market.Symbol> = if fine { try { charts.market.parse_contracts(info, text)? } catch { _ => [] } } else { [] }
+            if !list.is_empty() { p.s.symbols = charts.market.busiest_first(p.net.pairs, list) }
+        }
+        .Stocks(for_text) => {
+            let list: Option<Vec<charts.market.Stock>> = if fine { try { .Some(charts.market.parse_stocks(text)?) } catch { _ => .None } } else { .None }
+            if status == 429 { p.rest_yahoo() }
+            if list is .Some(found) { p.s.stocks_found(for_text, found, "") } else { p.s.stocks_found(for_text, [], why(status, "Yahoo")) }
+        }
+        .Book(symbol) => p.s.book(symbol, if fine { text } else { "" }, if fine { "" } else { why(status, "Binance") })
+        .Post { id, link } => p.s.posted(id, link, if fine { charts.market.said(text) ?? "X post\nCan't be shown: X gave no answer that can be read" } else { "X post\nCan't be shown: ${why(status, "X")}" })
+        .Quotes(contracts) => {
+            let list: Option<Vec<charts.market.Quote>> = if fine { try { .Some(charts.market.parse_quotes(text, contracts)?) } catch { _ => .None } } else { .None }
+            if list is .Some(quotes) {
+                for q in quotes { if p.net.sides[index(contracts)].list.symbols.contains(q.symbol) { p.s.quote(q) } }
+                p.side_works(contracts)
+            } else { p.side_failed(contracts, status) }
+        }
+        .Minutes { contracts, symbol } => {
+            let page: Option<Vec<charts.core.Bar>> = if fine { bars_in(text, false) } else { .None }
+            if page is .Some(bars) { p.minutes_came(contracts, symbol, bars) } else { p.side_failed(contracts, status) }
+        }
+        .StockQuotes => {
+            let list: Option<Vec<charts.market.Quote>> = if fine { try { .Some(charts.market.parse_stock_quotes(text)?) } catch { _ => .None } } else { .None }
+            if list is .Some(quotes) {
+                for q in quotes { p.s.quote(q) }
+                p.next_stock()
+            } else { p.stocks_failed(status) }
+        }
+        .StockMinutes { symbol, whole } => {
+            let page: Option<Vec<charts.core.Bar>> = if fine { stock_in(text, .M1, whole) } else { .None }
+            if page is .Some(bars) { p.stock_minutes(symbol, whole, bars) } else { p.stocks_failed(status) }
+        }
+    }
+}
+
+/// Shows a kept copy of a chart while the new candles are on their way, unless it is too old to join.
+fn Phone.show_kept(mut p: Phone, feed: u64, page: [charts.core.Bar]) {
+    let f = p.net.follows[feed].clone()
+    if page.len == 0 || f.last is .Some(_) { return }
+    let newest = page[page.len - 1].open_ms
+    if !charts.market.is_stock(f.symbol) {
+        if newest + KEPT_GAP * f.tf.ms() < p.s.now_ms { return }
+        p.net.follows[feed].have = .Some(newest)
+    }
+    p.s.page(f.tag, page)
+    p.s.noted(f.tag, "Updating")
+}
+
+/// Takes in a stock's candles and decides when to ask again.
+fn Phone.stock_came(mut p: Phone, feed: u64, page: [charts.core.Bar]) {
+    let f = p.net.follows[feed].clone()
+    p.net.follows[feed].busy = false
+    if f.last is .Some(b) && page.len > 0 && page[0].open_ms > b.open_ms {
+        // The page was away for days. Only everything fills that gap.
+        p.net.follows[feed].last = .None
+        p.load(feed)
+        return
+    }
+    if page.len > 0 {
+        let newest = page[page.len - 1]
+        p.net.follows[feed].wait_ms = if f.last == .Some(newest) { std.num.min<i64>(std.num.max<i64>(f.wait_ms, POLL_MS) * 2, POLL_MOST_MS) } else { POLL_MS }
+        if f.last is .Some(b) { for x in page { if x.open_ms >= b.open_ms { p.s.tick(f.tag, x) } } }
+        else { p.s.page(f.tag, page) }
+        p.net.follows[feed].last = .Some(newest)
+    }
+    p.s.noted(f.tag, charts.desk.on_air(f.symbol))
+    p.net.follows[feed].again_ms = p.s.now_ms + std.num.max<i64>(p.net.follows[feed].wait_ms, POLL_MS)
+}
+
+/// Goes through a page of missed minutes, and asks for the next one if there is more.
+fn Phone.minutes_came(mut p: Phone, contracts: bool, symbol: str, bars: [charts.core.Bar]) {
+    let i = index(contracts)
+    if !p.net.sides[i].missing.contains(symbol) { return }
+    let next: i64 = 0
+    for k in 0..bars.len {
+        // A page that isn't full ends at the present, so its last minute can still change.
+        let open = bars.len < charts.market.PAGE && k + 1 == bars.len
+        p.s.minute(symbol, charts.core.Bar { closed: !open, ..bars[k] })
+        next = bars[k].open_ms + 60_000
+    }
+    if bars.len == charts.market.PAGE {
+        p.net.get(.Minutes { contracts, symbol: symbol.clone() }, charts.market.minutes_at(symbol, next), 0)
+        return
+    }
+    p.net.sides[i].missing.retain(|x| x != symbol)
+    let later: Vec<(str, charts.core.Bar)> = []
+    for x in std.mem.replace(mut p.net.sides[i].held, []) { if x.0 == symbol { p.s.minute(symbol, x.1) } else { later.push(x.clone()) } }
+    p.net.sides[i].held = move later
+    p.side_works(contracts)
+}
+
+/// Checks a stock's alerts and orders against its newest minutes.
+fn Phone.stock_minutes(mut p: Phone, symbol: str, whole: bool, bars: [charts.core.Bar]) {
+    let since: i64 = 0
+    for m in p.net.stocks.minutes { if m.symbol == symbol { since = m.from_ms } }
+    if !whole && since != 0 && bars.len > 0 && bars[0].open_ms > since {
+        // Minutes from before today, for an alert that waited while the page was closed.
+        p.net.get(.StockMinutes { symbol: symbol.clone(), whole: true }, charts.market.stock_at(symbol, .M1, true), 0)
+        return
+    }
+    for k in 0..bars.len {
+        // From now on means from the newest minute on.
+        if (since == 0 && k + 1 < bars.len) || bars[k].open_ms < since - 60_000 { continue }
+        for i in 0..p.net.stocks.minutes.len() { if p.net.stocks.minutes[i].symbol == symbol { p.net.stocks.minutes[i].from_ms = bars[k].open_ms + if bars[k].closed { 60_000 } else { 0 } } }
+        p.s.minute(symbol, bars[k])
+    }
+    p.next_stock()
+}

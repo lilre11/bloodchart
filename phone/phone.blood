@@ -1,376 +1,417 @@
-/// One chart as a phone shows it, laid out by the same code as the Windows app's.
+/// The program with its screen and its feed: what the page keeps between calls.
 namespace charts.phone
 
-/// Width of the prices beside the plot, and height of the times under it.
-pub const AXIS_W: f64 = 66.0
-pub const AXIS_H: f64 = 24.0
+/// A Lua indicator that was added from a file.
+@derive(std.Json)
+pub struct Script { pub file: str, pub source: str }
 
-const DAY_MS: i64 = 86_400_000
-const TEXT: ui.Color = ui.Color.srgb(209, 212, 220, 1.0)
-const DIM: ui.Color = ui.Color.srgb(135, 140, 155, 1.0)
-const LINE: ui.Color = ui.Color.srgb(42, 46, 57, 1.0)
-const TAG_BACK: ui.Color = ui.Color.srgb(50, 55, 70, 1.0)
-const CROSS: ui.Color = ui.Color.srgb(150, 155, 170, 0.55)
-const WHITE: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
-const SIGNAL: ui.Color = ui.Color.srgb(255, 152, 60, 1.0)
-const UP_LINE: ui.Color = ui.Color.srgb(38, 166, 154, 0.75)
-const DOWN_LINE: ui.Color = ui.Color.srgb(239, 83, 80, 0.75)
-/// Indicator colours, in the order they were added.
-const INKS: [ui.Color; 4] = [ui.Color.srgb(66, 182, 245, 1.0), ui.Color.srgb(255, 128, 80, 1.0), ui.Color.srgb(190, 110, 220, 1.0), ui.Color.srgb(240, 220, 90, 1.0)]
+/// Longest Lua indicator, in bytes, as in the Windows app.
+const LUA_MOST: u64 = 65_536
 
-/// How near a finger must be to a line, and to a candle's price for a point to go there.
-const FINGER: f64 = 18.0
-const SNAP: f64 = 14.0
-
-/// Most indicators at once. A phone has no room for more.
-pub const MOST_SPECS: u64 = 4
-
-/// What part of the candles to show, how, and in how much room. The axes are inside `w` and `h`.
-@derive(Copy)
-pub struct View {
-    pub cam: charts.chart.Camera
-    pub w: f64
-    pub h: f64
-    pub step_ms: i64
-    pub log: bool = false
-    pub percent: bool = false
-    /// The time, to show how long the newest candle has left, or 0 not to.
-    pub now_ms: i64 = 0
-    /// Where the crosshair is, if it shows.
-    pub cross: Option<(f64, f64)> = .None
-    pub theme: charts.chart.Theme = .Dark
+pub struct Phone {
+    pub s: charts.desk.State = charts.desk.State { chart: charts.desk.Chart { symbol: "" }, small: true }
+    top: ui.Scene<charts.desk.Msg> = ui.Scene.open<charts.desk.Msg>(4096, 390.0, 700.0)
+    sheet: ui.Scene<charts.desk.Msg> = ui.Scene.open<charts.desk.Msg>(4096, 300.0, 300.0)
+    letters: Letters = Letters {}
+    /// What the screen, the sheet and the last picture look like.
+    pub under: Sheaf = Sheaf {}
+    pub over: Sheaf = Sheaf {}
+    pub photo: Sheaf = Sheaf {}
+    /// The sheet's size.
+    room: charts.desk.Room = charts.desk.Room { w: 300.0, h: 300.0, zoom: 1.0 }
+    touch: Touch = Touch {}
+    pub net: Net = Net {}
+    /// The picture has to be drawn again.
+    stale: bool = true
+    /// The field that the keyboard writes in, and whether it is in the sheet.
+    writing: Option<(ui.Id, bool)> = .None
+    /// What was saved last, so that only changes are.
+    kept: Vec<(str, str)> = []
+    scripts: Vec<Script> = []
+    title: str = ""
+    fired: u64 = 0
+    drawn_ms: i64 = 0
 }
 
-/// Words with their middle at the height `y`. `x` is their left edge, or their middle with `mid`.
-/// They are squeezed to `room` points if that isn't 0.
-pub struct Word { pub text: str, pub x: f64, pub y: f64, pub mid: bool = false, pub room: f64 = 0.0, pub ink: ui.Color }
-
-/// Everything to paint, in this order, in the dark theme's colours, which the theme then swaps. All but `marks` and `words` stay inside the plot.
-pub struct Picture {
-    /// The view, moved back where it had left the candles behind.
-    pub cam: charts.chart.Camera
-    /// Width of the plot, and its height with the panes under it.
-    pub w: f64
-    pub h: f64
-    pub tris: Vec<((f64, f64), (f64, f64), (f64, f64), ui.Color)> = []
-    pub rects: Vec<ui.PaintRect> = []
-    pub strokes: Vec<charts.chart.Stroke> = []
-    pub marks: Vec<ui.PaintRect> = []
-    pub words: Vec<Word> = []
+fn draw_top(s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw_small(s, mut v) }
+fn draw_over(s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw_sheet(s, mut v) }
+fn draw_photo(s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw_picture(s, mut v) }
+fn react(mut s: charts.desk.State, move m: charts.desk.Msg, move cmds: ui.Cmds<charts.desk.Msg>) -> ui.Cmds<charts.desk.Msg> {
+    // `focus` tells `settle` that something was opened to write in.
+    if s.on(move m) { s.focus = true }
+    cmds
 }
 
-/// An indicator's own pane: which one, and where its values show.
-struct Shown { i: u64, pane: charts.chart.Pane }
-
-fn mark(mut p: Picture, x: f64, y: f64, w: f64, h: f64, ink: ui.Color) {
-    p.marks.push(ui.PaintRect { at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() }, fill: ink })
-}
-
-/// The middle of a price tag `tall` points high for the line at `y`, kept inside a pane `h` tall.
-fn tag_mid(y: f64, h: f64, tall: f64) -> f64 { std.num.clamp<f64>(y - 9.0, 0.0, std.num.max<f64>(h - tall, 0.0)) + 9.0 }
-
-/// Whether an indicator can't be shown on these candles.
-fn too_long(spec: charts.indicators.Spec, step_ms: i64) -> bool { spec.kind == .Vwap && step_ms >= DAY_MS }
-
-/// The colour of line `k` of indicator `i`.
-fn line_ink(kind: charts.indicators.Kind, i: u64, k: u64) -> ui.Color {
-    // The second indicator is orange itself.
-    let second = if i == 1 { TEXT } else { SIGNAL }
-    match kind {
-        .Supertrend => if k == 0 { charts.chart.UP } else { charts.chart.DOWN }
-        .Ichimoku => match k { 0 => INKS[i], 1 => second, 2 => UP_LINE, 3 => DOWN_LINE, _ => DIM }
-        .Macd | .Stochastic => if k == 0 { INKS[i] } else { second }
-        _ => INKS[i]
+/// Starts with what was saved. `saved` has names and texts, `clocks` the clock changes where the user is.
+pub fn Phone.start(mut p: Phone, saved: [(str, str)], clocks: Vec<charts.chart.Shift>, letters: Vec<f32>, now_ms: i64) {
+    p.letters = Letters { wide: letters.clone() }
+    p.s.clocks = clocks.clone()
+    p.s.now_ms = now_ms
+    p.kept = saved.to_vec()
+    // Its settings are taken over once: from then on there is a "symbol".
+    if saved.len == 1 && saved[0].0 == "charts" {
+        p.kept = from_old(saved[0].1)
+        for x in p.kept { p.net.asks.push(Ask { what: "save", name: x.0.clone(), text: x.1.clone() }) }
     }
+    for x in p.kept { if x.0 == "scripts" { p.scripts = try { std.json.decode<Vec<Script>>(x.1)? } catch { _ => [] } } }
+    p.s.restore(p.kept, p.scan())
+    p.top.prefer(.Instant)
+    p.sheet.prefer(.Instant)
 }
 
-/// Values to label in a pane. RSI shows the usual 30 and 70, and Stochastic 20 and 80.
-fn pane_ticks(kind: charts.indicators.Kind, sc: charts.chart.Scale) -> Vec<f64> {
-    match kind {
-        .Rsi => [30.0, 70.0]
-        .Stochastic => [20.0, 80.0]
-        _ => charts.chart.price_ticks(sc, 32.0)
-    }
-}
-
-/// An indicator's name and its values at candle `at`.
-fn legend(s: charts.indicators.Series, bars: [charts.core.Bar], at: u64, step_ms: i64, decimals: u64) -> str {
-    let spec = s.spec
-    let out = if spec.kind == .Bollinger { "BB" } else { spec.kind.name() }
-    if !spec.text().is_empty() { out.push(" ${spec.text()}") }
-    if too_long(spec, step_ms) { return "$out  needs candles shorter than a day" }
-    let d = if spec.kind == .Rsi || spec.kind == .Stochastic { 2 } else { decimals }
-    // Ichimoku's last line is only a close from later on.
-    for k in 0..std.num.min<u64>(spec.kind.lines(), 4) {
-        let value = s.value(bars, at, k)
-        // Supertrend is on one of its lines at a time.
-        if spec.kind == .Supertrend && value.is_nan() { continue }
-        out.push("  ${if value.is_nan() { "–" } else { charts.chart.show_price(value, d) }}")
+fn Phone.scan(p: Phone) -> charts.desk.Scan {
+    let out = charts.desk.Scan {}
+    for i in 0..p.scripts.len() {
+        if i >= charts.desk.MOST_SCRIPTS { out.skipped += 1 }
+        else { out.files.push(charts.desk.Found { file: p.scripts[i].file.clone(), source: std.bytes.of_str(p.scripts[i].source)[0..].to_vec() }) }
     }
     out
 }
 
-/// A price as it shows beside the chart: as a percentage from `base` if there is one.
-fn shown_price(p: f64, base: Option<f64>, decimals: u64) -> str {
-    if base is .Some(from) { charts.chart.show_percent(charts.chart.percent_of(p, from), 2) } else { charts.chart.show_price(p, decimals) }
+/// Sends an input to the screen or its sheet.
+fn Phone.send(mut p: Phone, sheet: bool, ev: ui.Input) {
+    if sheet { p.sheet.input_with(mut p.s, ev, draw_over, react) } else { p.top.input_with(mut p.s, ev, draw_top, react) }
+    p.stale = true
 }
 
-/// A drawing on the chart. One that is being made, or whose menu is open, shows its points.
-pub struct Drawn { pub what: charts.chart.Drawing, pub marked: bool = false }
-
-/// The view with its camera where it can be, the width of the plot, its height with the panes under it,
-/// and the height of one pane and of the price chart.
-@derive(Copy)
-struct Room { cam: charts.chart.Camera, w: f64, full: f64, tall: f64, h: f64 }
-
-fn room_of(n: u64, specs: [charts.indicators.Spec], view: View) -> Room {
-    let w = std.num.max<f64>(view.w - AXIS_W, 1.0)
-    let full = std.num.max<f64>(view.h - AXIS_H, 1.0)
-    let cam = view.cam
-    cam.keep_in_view(n, w)
-    let below: f64 = 0.0
-    for i in 0..std.num.min<u64>(specs.len, MOST_SPECS) { if !specs[i].kind.over_price() { below += 1.0 } }
-    // The price chart keeps at least 40% of the room.
-    let tall = std.num.min<f64>(110.0, full * 0.6 / std.num.max<f64>(below, 1.0)).floor()
-    Room { cam, w, full, tall, h: std.num.max<f64>(full - tall * below, 1.0) }
-}
-
-/// How the price chart is being looked at.
-fn eye_of(bars: [charts.core.Bar], specs: [charts.indicators.Spec], view: View) -> Option<charts.chart.Eye> {
-    let r = room_of(bars.len, specs, view)
-    .Some(charts.chart.Eye { step_ms: view.step_ms, cam: r.cam, sc: charts.chart.fit(bars, r.cam, r.w, r.h, view.log)?, w: r.w, decimals: charts.core.decimals(bars) })
-}
-
-/// The time and price at a place in the plot: at the middle of a candle, and at one of that candle's
-/// prices if one is near. Outside it, the nearest place inside.
-pub fn point(bars: [charts.core.Bar], specs: [charts.indicators.Spec], view: View, x: f64, y: f64) -> Option<charts.chart.Point> {
-    let e = eye_of(bars, specs, view)?
-    let (x, y) = (std.num.clamp<f64>(x, 0.0, e.w - 1.0), std.num.clamp<f64>(y, 0.0, e.sc.h))
-    let near: Option<f64> = .None
-    if e.cam.pick(x, e.w, bars.len) is .Some(i) {
-        let b = charts.chart.as_shown(bars, i, e.cam.look)
-        let prices: Vec<f64> = if e.cam.look == .Line { [b.close] } else { [b.high, b.low, b.open, b.close] }
-        near = charts.chart.snap(prices, y, e.sc, SNAP)
+/// Presses a button or lets it go, at a place of the screen.
+fn Phone.press(mut p: Phone, sheet: bool, at: (f32, f32), down: bool) {
+    let (x, y) = if sheet { p.in_sheet(at) } else { at }
+    if down {
+        p.send(sheet, .Move { x, y })
+        p.send(sheet, .Down { x, y })
+        return
     }
-    let unit = std.f64.pow(10.0, e.decimals.to_f64())
-    .Some(charts.chart.Point { ms: charts.chart.when(bars, e.step_ms, e.cam.at(x, e.w).floor() + 0.5), price: near ?? (e.sc.price(y) * unit).round() / unit })
+    p.send(sheet, .Up { x, y })
+    // The finger is gone, so nothing is under it any more.
+    p.send(sheet, .Move { x: -50.0, y: -50.0 })
+    let id = if sheet { p.sheet.focused() } else { p.top.focused() }
+    p.writing = if p.value_of(id, sheet) is .Some(_) { .Some((id, sheet)) } else { .None }
+    p.settle()
 }
 
-/// Which drawing a finger touches: the one nearest to its middle, and the newest of several. Shaded
-/// parts are under every line.
-pub fn touched(bars: [charts.core.Bar], specs: [charts.indicators.Spec], drawn: [Drawn], view: View, x: f64, y: f64) -> Option<u64> {
-    let e = eye_of(bars, specs, view)?
-    if x < 0.0 || x >= e.w || y < 0.0 || y >= e.sc.h { return .None }
-    let best: Option<u64> = .None
-    let near = FINGER
-    for i in 0..drawn.len {
-        for k in drawn[i].what.art(bars, e).lines {
-            let far = k.away((x, y))
-            if far <= near {
-                near = far
-                best = .Some(i)
-            }
-        }
-    }
-    if best is .Some(_) { return best }
-    let i = drawn.len
-    while i > 0 {
-        i -= 1
-        if drawn[i].what.covers((x, y), bars, e) { return .Some(i) }
+fn Phone.press_off(mut p: Phone, sheet: bool) {
+    p.send(sheet, .Cancel)
+    p.send(sheet, .Move { x: -50.0, y: -50.0 })
+}
+
+/// Moves the list under the finger.
+fn Phone.scroll(mut p: Phone, sheet: bool, dy: f32) {
+    let (x, y) = if sheet { p.in_sheet(p.touch.from) } else { p.touch.from }
+    let zoom = if sheet { p.room.zoom.to_f32() } else { 1.0 }
+    p.send(sheet, .Wheel { x, y, dy: -dy / zoom, precise: true })
+}
+
+/// Finds the box that was just opened to write in, so that the keyboard comes up with it.
+fn Phone.settle(mut p: Phone) {
+    if !std.mem.replace(mut p.s.focus, false) { return }
+    p.draw()
+    let (id, sheet) = if p.s.words is .Some(_) { (charts.desk.small_words_id(), false) } else { (charts.desk.small_find_id(), true) }
+    p.send(sheet, .Focus { id })
+    p.writing = .Some((id, sheet))
+}
+
+/// What is written in a field, or `None` when there is no such field.
+fn Phone.value_of(p: Phone, id: ui.Id, sheet: bool) -> Option<str> {
+    // A sheet that closed isn't drawn again, so it still has its fields.
+    if sheet && !p.s.covered() { return .None }
+    let v = if sheet { p.sheet.slab.v } else { p.top.slab.v }
+    for f in v.fields {
+        if f.id != id { continue }
+        let i = f.node.to_u64()
+        let from = v.decl.text_at[i].to_u64()
+        return .Some(try { std.text.from_utf8_slice(v.decl.bytes[from..from + f.value_len.to_u64()])? } catch { _ => "" })
     }
     .None
 }
 
-/// Lays out a chart. Without candles, or without room, the picture is empty.
-pub fn picture(bars: [charts.core.Bar], specs: [charts.indicators.Spec], drawn: [Drawn], zone: [charts.chart.Shift], view: View) -> Picture {
-    let n = bars.len
-    let r = room_of(n, specs, view)
-    let (cam, w, full, tall, h) = (r.cam, r.w, r.full, r.tall, r.h)
-    let out = Picture { cam, w, h: full }
-    let series: Vec<charts.indicators.Series> = []
-    for spec in specs {
-        if series.len() == MOST_SPECS { break }
-        series.push(charts.indicators.Series.new(spec, bars))
+/// The box that the keyboard writes in: its place on the screen, its colour and its text.
+pub fn Phone.field(p: Phone) -> Option<(ui.Rect, u32, str)> {
+    let (id, sheet) = p.writing?
+    let text = p.value_of(id, sheet)?
+    let r = if sheet { p.sheet.rect_of(id)? } else { p.top.rect_of(id)? }
+    let ink = if sheet { p.over.ink_at(r) } else { p.under.ink_at(r) }
+    if !sheet { return .Some((r, ink, text)) }
+    let (x, y, zoom) = p.sheet_place()
+    .Some((ui.Rect { x: x + r.x * zoom, y: y + r.y * zoom, w: r.w * zoom, h: r.h * zoom }, ink, text))
+}
+
+/// The user wrote `text` in the box, or pressed Enter there, or put the keyboard away.
+pub fn Phone.type_in(mut p: Phone, what: u32, text: str, now_ms: i64) {
+    p.s.now_ms = now_ms
+    let .Some((id, sheet)) = p.writing else { return }
+    if what == 2 {
+        p.writing = .None
+        // The page's back button and a tap elsewhere end a drawing's text as Enter does.
+        if p.s.words is .Some(_) { let _ = p.s.on(.EndWords) }
+        p.stale = true
+        return
     }
-    let .Some(sc) = charts.chart.fit(bars, cam, w, h, view.log) else { return out }
-    let decimals = charts.core.decimals(bars)
-
-    let under: Vec<Shown> = []
-    let top = h
-    for i in 0..series.len() {
-        let kind = series[i].spec.kind
-        if kind.over_price() { continue }
-        let scale: Option<charts.chart.Scale> = if kind == .Rsi || kind == .Stochastic { .Some(charts.chart.Scale { top: 100.0, bottom: 0.0, h: tall }) }
-            else { charts.chart.fit_values(series[i].at, kind.lines(), kind == .Macd, cam, w, tall) }
-        if scale is .Some(own) { under.push(Shown { i, pane: charts.chart.Pane { scale: own, top } }) }
-        out.marks.push(ui.PaintRect { at: ui.Rect { x: 0.0, y: top.to_f32(), w: view.w.to_f32(), h: 1.0 }, fill: LINE })
-        top += tall
+    if what == 1 { p.send(sheet, .Key { key: .Enter, mods: ui.Mods {} }) }
+    else {
+        let old = p.value_of(id, sheet) ?? ""
+        let change = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: old.len() }, text: text.clone() }
+        let _ = if sheet { p.sheet.edit_field_with(mut p.s, id, change, draw_over, react) } else { p.top.edit_field_with(mut p.s, id, change, draw_top, react) }
     }
+    p.stale = true
+    p.settle()
+    p.draw()
+    if p.value_of(id, sheet) is .None { p.writing = .None }
+}
 
-    // The close of the first candle that shows, which percentages count from.
-    let first = bars[cam.span(w, n).0].close
-    let base: Option<f64> = if view.percent && first > 0.0 { .Some(first) } else { .None }
+/// Draws the screen again, and the sheet if there is one.
+fn Phone.draw(mut p: Phone) {
+    p.stale = false
+    p.top.invalidate()
+    let _ = p.top.step_with(p.s, mut p.under, p.letters, draw_top)
+    if !p.s.covered() {
+        p.over.out.clear()
+        return
+    }
+    let room = p.s.sheet_room()
+    if room.w != p.room.w || room.h != p.room.h || room.zoom != p.room.zoom {
+        p.room = room.clone()
+        p.send(true, .Resize { width: room.w.to_f32(), height: room.h.to_f32() })
+        p.stale = false
+    }
+    p.sheet.invalidate()
+    let _ = p.sheet.step_with(p.s, mut p.over, p.letters, draw_over)
+}
 
-    // Grid and axes.
-    let prices: Vec<f64> = []
-    let percents: Vec<f64> = []
-    if base is .Some(from) {
-        for t in charts.chart.percent_ticks(sc, from, 46.0) {
-            prices.push(t.0)
-            percents.push(t.1)
+fn Phone.asks_buzz(mut p: Phone) { p.net.asks.push(Ask { what: "buzz" }) }
+
+/// Does everything that is due, and draws if something changed. Returns how many milliseconds later
+/// that should happen again, and whether the picture is new.
+pub fn Phone.frame(mut p: Phone, w: f64, h: f64, now_ms: i64) -> (i64, bool) {
+    let took = now_ms - p.drawn_ms
+    p.drawn_ms = now_ms
+    p.s.now_ms = now_ms
+    if w != p.s.w || h != p.s.h {
+        p.s.w = w
+        p.s.h = h
+        p.s.arrange()
+        p.send(false, .Resize { width: w.to_f32(), height: h.to_f32() })
+    }
+    let moves = p.go_on(took)
+    if p.s.play() { p.stale = true }
+    if p.s.fade() { p.stale = true }
+    if p.s.clock() { p.stale = true }
+    p.run_errands()
+    if p.s.snap { p.snap() }
+    p.keep_up()
+    if p.s.relist {
+        p.s.relist = false
+        p.watch()
+    }
+    if p.s.hush is .Some(which) {
+        p.s.hush = .None
+        p.net.follows[which] = Follow {}
+    }
+    for x in p.s.wanted() {
+        let feed = if p.s.tagged(x.0) is .Some(of) { of.2 } else { continue }
+        p.follow(feed, x.0, x.1, x.2)
+        p.stale = true
+    }
+    if p.s.need_book {
+        p.s.need_book = false
+        if p.s.deal is .Some(deal) { p.net.get(.Book(deal.symbol.clone()), charts.market.depth_at(deal.symbol), 0) }
+    }
+    if p.s.stocks_wanted() is .Some(text) { p.net.get(.Stocks(text.clone()), charts.market.stock_search_at(text), 0) }
+    for x in std.mem.replace(mut p.s.need_posts, []) {
+        if charts.desk.post_link(x.1) is .Some((name, number)) { p.net.get(.Post { id: x.0, link: x.1.clone() }, charts.market.post_at(name, number), 0) }
+        else { p.s.posted(x.0, x.1, "X post\nThis isn't a link to a post on X") }
+    }
+    if p.s.find is .Some(_) && !p.net.listed {
+        p.net.listed = true
+        p.net.get(.Pairs, charts.market.symbols_at(), 2)
+    }
+    for x in p.s.others_wanted() { p.other(x.0, x.1, x.2, x.3) }
+    for x in p.s.older_wanted() { p.older(x.0, x.1, x.2, x.3) }
+    p.tune()
+    p.tell()
+    let drew = p.stale
+    if drew { p.draw() }
+    (p.next_ms(moves), drew)
+}
+
+/// How long nothing has to happen, in milliseconds.
+fn Phone.next_ms(p: Phone, moves: bool) -> i64 {
+    if moves || p.stale || !p.s.trail.is_empty() { return 0 }
+    let next: i64 = if p.s.replay.on && p.s.replay.playing { 30 } else { 1000 - p.s.now_ms % 1000 }
+    // The search waits a moment for more letters.
+    if p.s.find is .Some(_) && p.s.now_ms - p.s.typed_ms < 1000 { next = std.num.min<i64>(next, 100) }
+    for at in [p.net.due(), p.touch.due()] { if at != 0 { next = std.num.min<i64>(next, std.num.max<i64>(at - p.s.now_ms, 1)) } }
+    next
+}
+
+/// Tells the page what to save and what its title is.
+fn Phone.tell(mut p: Phone) {
+    if p.s.resave {
+        p.s.resave = false
+        p.stale = true
+        for x in p.s.saves() { p.keep(x.0, x.1) }
+    }
+    let n = p.s.fired()
+    let title = "${if n > 0 { "($n alert${if n > 1 { "s" } else { "" }}) " } else { "" }}${p.s.chart.title()} - Blood Charts"
+    if title != p.title {
+        p.title = title.clone()
+        p.net.asks.push(Ask { what: "title", text: title })
+    }
+    if n > p.fired { p.net.asks.push(Ask { what: "ring" }) }
+    p.fired = n
+}
+
+/// Has the page save a text under a name, if it changed.
+fn Phone.keep(mut p: Phone, name: str, text: str) {
+    for x in p.kept { if x.0 == name && x.1 == text { return } }
+    p.kept.retain(|x| x.0 != name)
+    p.kept.push((name.clone(), text.clone()))
+    p.net.asks.push(Ask { what: "save", name: name.clone(), text: text.clone() })
+}
+
+/// Has the user choose a file, or forgets one.
+fn Phone.run_errands(mut p: Phone) {
+    let errand: Option<charts.desk.Errand> = std.mem.replace(mut p.s.errand, .None)
+    if errand is .Some(e) { p.net.asks.push(Ask { what: "choose", name: match e { .Candles => "candles", .Script => "script" } }) }
+    let forget: Option<str> = std.mem.replace(mut p.s.forget, .None)
+    if forget is .Some(file) {
+        p.scripts.retain(|x| x.file != file)
+        p.keep("scripts", std.json.encode(p.scripts))
+        // Missing once could be an accident on Windows, so it takes a few times.
+        for _ in 0..4u64 { let _ = p.s.reload_lua(p.scan()) }
+        p.stale = true
+    }
+}
+
+fn Phone.say(mut p: Phone, text: str) {
+    p.s.said = text.clone()
+    p.s.said_ms = p.s.now_ms
+    p.stale = true
+}
+
+/// Draws the charts without buttons, for the page to make a picture of.
+fn Phone.snap(mut p: Phone) {
+    let (at, picked) = (p.s.chart.at, p.s.picked)
+    p.s.chart.at = .None
+    p.s.picked = .None
+    let size = charts.desk.picture_size(p.s)
+    let shot = ui.Scene.open<charts.desk.Msg>(4096, size.0, size.1)
+    shot.prefer(.Instant)
+    let _ = shot.step_with(p.s, mut p.photo, p.letters, draw_photo)
+    p.s.chart.at = at
+    p.s.picked = picked
+    p.s.snap = false
+    let when = charts.chart.show_time(charts.chart.local(p.s.clocks, p.s.now_ms), "%Y-%m-%d %H.%M.%S")
+    p.net.asks.push(Ask { what: "picture", name: "${p.s.chart.title()} $when.png", list: ["${size.0}", "${size.1}"] })
+    p.stale = true
+}
+
+/// Takes in a file that the user chose.
+pub fn Phone.file_came(mut p: Phone, script: bool, name: str, data: [u8], now_ms: i64) {
+    p.s.now_ms = now_ms
+    if script {
+        if data.len > LUA_MOST {
+            p.say("$name is bigger than $LUA_MOST bytes")
+            return
         }
-    } else { prices = charts.chart.price_ticks(sc, 46.0) }
-    let times = charts.chart.time_ticks(bars, cam, w, view.step_ms, zone, 72.0)
-    let ys: Vec<f64> = []
-    let xs: Vec<f64> = []
-    for p in prices { ys.push(sc.y(p)) }
-    for t in times { xs.push(cam.x(t.0.to_f64() + 0.5, w)) }
-    for p in under { for t in pane_ticks(series[p.i].spec.kind, p.pane.scale) { ys.push(p.pane.top + p.pane.scale.y(t)) } }
-    charts.chart.grid(ys, xs, w, full, mut out.rects)
-
-    // Behind the candles.
-    let clouded: u64 = 0
-    let histograms: u64 = 0
-    for s in series {
-        if s.spec.kind == .Ichimoku { clouded += 1 }
-        if s.spec.kind == .Macd { histograms += 1 }
-    }
-    for s in series {
-        if s.spec.kind != .Ichimoku { continue }
-        for t in charts.chart.cloud(n + s.spec.ahead(), { j => s.value(bars, j, 2) }, { j => s.value(bars, j, 3) }, cam, sc, w, charts.chart.MOST_CLOUD / clouded) { out.tris.push(t) }
-    }
-    let eye = charts.chart.Eye { step_ms: view.step_ms, cam, sc, w, decimals }
-    for d in drawn {
-        for r in d.what.art(bars, eye).rects {
-            // Kept above the panes.
-            let (top, bottom) = (std.num.clamp<f64>(r.at.y.to_f64(), 0.0, h), std.num.clamp<f64>((r.at.y + r.at.h).to_f64(), 0.0, h))
-            if bottom > top { out.rects.push(ui.PaintRect { at: ui.Rect { x: r.at.x, y: top.to_f32(), w: r.at.w, h: (bottom - top).to_f32() }, fill: r.fill }) }
+        let source = try { std.text.from_utf8_slice(data)? } catch {
+            _ => {
+                p.say("$name isn't text")
+                return
+            }
         }
-    }
-    let traded: Option<charts.chart.Profile> = .None
-    let from = out.rects.len()
-    for i in 0..series.len() {
-        if series[i].spec.kind != .Profile || traded is .Some(_) { continue }
-        traded = charts.chart.on_screen(bars, cam, w, h)
-        if traded is .Some(f) { f.rows(sc, w, INKS[i], mut out.rects) }
-    }
-    let most = charts.chart.MOST_RECTS - (out.rects.len() - from)
-    charts.chart.candles(bars, cam, sc, w, histograms, most, mut out.rects)
-    for p in under { if series[p.i].spec.kind == .Macd { charts.chart.histogram(series[p.i].at, 2, cam, p.pane, w, histograms, most, mut out.rects) } }
-
-    // Lines.
-    let over = charts.chart.Pane { scale: sc, top: 0.0 }
-    let traces: Vec<charts.chart.Trace> = []
-    if cam.look == .Line { traces.push(charts.chart.closes(bars, cam, over, w, TEXT)) }
-    for i in 0..series.len() {
-        let spec = series[i].spec
-        if !spec.kind.over_price() || too_long(spec, view.step_ms) { continue }
-        for k in 0..spec.kind.lines() { traces.push(charts.chart.follow(n + spec.ahead(), { j => series[i].value(bars, j, k) }, cam, over, w, line_ink(spec.kind, i, k))) }
-    }
-    for p in under {
-        let kind = series[p.i].spec.kind
-        // MACD's third line is its histogram.
-        for k in 0..std.num.min<u64>(kind.lines(), 2) { traces.push(charts.chart.trace(series[p.i].at, k, cam, p.pane, w, line_ink(kind, p.i, k))) }
-    }
-    out.strokes = charts.chart.strokes(traces, charts.chart.MOST_STROKES)
-    for d in drawn {
-        for k in d.what.art(bars, eye).lines { out.strokes.push(charts.chart.Stroke { x0: k.a.0, y0: k.a.1, x1: k.b.0, y1: k.b.1, ink: k.ink, top: 0.0, bottom: h }) }
-        if !d.marked { continue }
-        let ends: Vec<(f64, f64)> = [eye.spot(bars, d.what.shape, d.what.a)]
-        if d.what.shape.clicks() > 1 { ends.push(eye.spot(bars, d.what.shape, d.what.b)) }
-        for p in ends { if p.0 >= 0.0 && p.0 <= w && p.1 >= 0.0 && p.1 <= h { mark(mut out, p.0 - 4.0, p.1 - 4.0, 8.0, 8.0, WHITE) } }
-    }
-
-    // The last price and its tag, with the time its candle has left.
-    mark(mut out, w, 0.0, 1.0, full, LINE)
-    mark(mut out, 0.0, full, view.w, 1.0, LINE)
-    let last = bars[n - 1]
-    let last_y = sc.y(last.close)
-    let left = if view.now_ms > 0 { charts.chart.show_left(last.open_ms, view.step_ms, view.now_ms) } else { "" }
-    let tag_h: f64 = if left.is_empty() { 18.0 } else { 33.0 }
-    let last_seen = last_y >= 0.0 && last_y <= h
-    let tag = if last_seen { tag_mid(last_y, h, tag_h) } else { -1000.0 }
-    if last_seen {
-        let ink = if last.close >= last.open { charts.chart.UP } else { charts.chart.DOWN }
-        let x: f64 = 0.0
-        while x < w {
-            mark(mut out, x, last_y.round(), std.num.min<f64>(4.0, w - x), 1.0, ink)
-            x += 8.0
+        p.scripts.retain(|x| x.file != name)
+        if p.scripts.len() >= charts.desk.MOST_SCRIPTS {
+            p.say("At most ${charts.desk.MOST_SCRIPTS} Lua indicators")
+            return
         }
-        mark(mut out, w + 1.0, tag - 9.0, AXIS_W - 1.0, tag_h, ink)
+        p.scripts.push(Script { file: name.clone(), source })
+        p.keep("scripts", std.json.encode(p.scripts))
+        let _ = p.s.reload_lua(p.scan())
+        let shown = false
+        for i in 0..p.s.chart.scripts.len() { if p.s.chart.scripts[i].file == name && p.s.chart.lua_shown(i) { shown = true } }
+        if !shown { let _ = p.s.on(.ToggleLua(name.clone())) }
+        p.stale = true
+        return
     }
+    try {
+        let fresh = charts.desk.from_csv(name, data)?
+        fresh.small = true
+        fresh.w = p.s.w
+        fresh.h = p.s.h
+        fresh.now_ms = now_ms
+        fresh.clocks = p.s.clocks.clone()
+        fresh.symbols = p.s.symbols.clone()
+        fresh.tag = p.s.tag + 1
+        fresh.restore(p.kept, p.scan())
+        fresh.arrange()
+        p.s = fresh
+        p.net.follows = [Follow {}, Follow {}]
+        p.stale = true
+    } catch { charts.core.CsvError { line, why } => p.say("$name: ${if line > 0 { "line $line: " } else { "" }}$why") }
+}
 
-    // The crosshair: the candle it is on, and the height with the value there.
-    let shown = n - 1
-    let level: Option<(f64, str)> = .None
-    if view.cross is .Some((x, y)) && x < w && y >= 0.0 && y < full && cam.pick(x, w, n) is .Some(i) {
-        shown = i
-        let at = cam.x(i.to_f64() + 0.5, w)
-        mark(mut out, at.round(), 0.0, 1.0, full, CROSS)
-        mark(mut out, 0.0, y.round(), w, 1.0, CROSS)
-        if y < h { level = .Some((tag_mid(y, h, 18.0), shown_price(sc.price(y), base, decimals))) }
-        for p in under {
-            if y < p.pane.top || y >= p.pane.top + p.pane.scale.h { continue }
-            let kind = series[p.i].spec.kind
-            level = .Some((p.pane.top + tag_mid(y - p.pane.top, p.pane.scale.h, 18.0), charts.chart.show_price(p.pane.scale.price(y - p.pane.top), if kind == .Rsi || kind == .Stochastic { 2 } else { decimals })))
-        }
-        let form = if view.step_ms == charts.core.MONTH_MS { "%B %Y" } else if view.step_ms >= DAY_MS { "%a %d %b %Y" } else { "%a %d %b %Y  %H:%M" }
-        let mid = std.num.clamp<f64>(at, 70.0, std.num.max<f64>(w - 70.0, 70.0))
-        mark(mut out, mid - 70.0, full + 2.0, 140.0, 20.0, TAG_BACK)
-        out.words.push(Word { text: charts.chart.show_time(charts.chart.local(zone, bars[i].open_ms), form), x: mid, y: full + 12.0, mid: true, ink: WHITE })
-        if level is .Some((y, _)) { mark(mut out, w + 1.0, y - 9.0, AXIS_W - 1.0, 18.0, TAG_BACK) }
-    } else {
-        for t in times {
-            let x = cam.x(t.0.to_f64() + 0.5, w)
-            if x > 16.0 && x < w - 16.0 { out.words.push(Word { text: t.1.clone(), x, y: full + 12.0, mid: true, ink: DIM }) }
-        }
-    }
-
-    // The words beside the plot. A tag hides those under it.
-    let level_y = if level is .Some((y, _)) { y } else { -1000.0 }
-    let beside = w + 6.0
-    let room = AXIS_W - 8.0
-    let places = if percents.is_empty() { charts.chart.places(prices, decimals) } else { charts.chart.places(percents, 0) }
-    for i in 0..prices.len() {
-        let y = sc.y(prices[i])
-        if y < 8.0 || y > h - 8.0 || (y > tag - 17.0 && y < tag + tag_h - 1.0) || (y - level_y).abs() < 17.0 { continue }
-        out.words.push(Word { text: if percents.is_empty() { charts.chart.show_price(prices[i], places) } else { charts.chart.show_percent(percents[i], places) }, x: beside, y, room, ink: DIM })
-    }
-    for p in under {
-        let ticks = pane_ticks(series[p.i].spec.kind, p.pane.scale)
-        let digits = charts.chart.places(ticks, 0)
-        for t in ticks {
-            let y = p.pane.scale.y(t)
-            if y < 8.0 || y > p.pane.scale.h - 8.0 || (p.pane.top + y - level_y).abs() < 17.0 { continue }
-            out.words.push(Word { text: charts.chart.show_price(t, digits), x: beside, y: p.pane.top + y, room, ink: DIM })
-        }
-    }
-    if last_seen {
-        let ink = view.theme.over(if last.close >= last.open { charts.chart.UP } else { charts.chart.DOWN })
-        if (level_y - tag).abs() >= 18.0 { out.words.push(Word { text: shown_price(last.close, base, decimals), x: beside, y: tag, room, ink }) }
-        if !left.is_empty() && (level_y - tag - 15.0).abs() >= 18.0 { out.words.push(Word { text: left, x: beside, y: tag + 15.0, room, ink }) }
-    }
-    if level is .Some((y, text)) { out.words.push(Word { text: text.clone(), x: beside, y, room, ink: WHITE }) }
-
-    // Legends. The candle's own prices only show with the crosshair: the page has the last one.
-    let line: f64 = 14.0
-    if view.cross is .Some(_) && level is .Some(_) {
-        let b = charts.chart.as_shown(bars, shown, cam.look)
-        let change = if b.open > 0.0 { (b.close / b.open - 1.0) * 100.0 } else { 0.0 }
-        let ink = if b.close >= b.open { charts.chart.UP } else { charts.chart.DOWN }
-        out.words.push(Word { text: "O ${charts.chart.show_price(b.open, decimals)}  H ${charts.chart.show_price(b.high, decimals)}  L ${charts.chart.show_price(b.low, decimals)}  C ${charts.chart.show_price(b.close, decimals)}", x: 8.0, y: line, room: w - 12.0, ink })
-        out.words.push(Word { text: "${charts.chart.show_percent(change, 2)}  Vol ${charts.chart.show_volume(b.volume)}", x: 8.0, y: line + 16.0, room: w - 12.0, ink })
-        line += 32.0
-    }
-    for i in 0..series.len() {
-        let kind = series[i].spec.kind
-        if !kind.over_price() { continue }
-        let text = if kind != .Profile { legend(series[i], bars, shown, view.step_ms, decimals) }
-            else if traded is .Some(f) { "Volume profile  most at ${charts.chart.show_price(f.top_price(), decimals)}" }
-            else { "Volume profile  nothing traded here" }
-        out.words.push(Word { text, x: 8.0, y: line, room: w - 12.0, ink: INKS[i] })
-        line += 16.0
-    }
-    for p in under { out.words.push(Word { text: legend(series[p.i], bars, shown, view.step_ms, decimals), x: 8.0, y: p.pane.top + 12.0, room: w - 12.0, ink: INKS[p.i] }) }
+/// Everything on the screen in the order to paint it: the charts, a shade over them, and the sheet.
+pub fn Phone.painting(p: Phone, picture: bool) -> Vec<u32> {
+    if picture { return p.photo.out.clone() }
+    let out = p.under.out.clone()
+    if p.over.out.is_empty() { return out }
+    let (x, y, zoom) = p.sheet_place()
+    let shift = p.under.text.len().to_f32()
+    let place: [f32; 6] = [x, y, zoom, shift, p.s.w.to_f32(), p.s.h.to_f32()]
+    out.push(PLACE)
+    out.push(0x00000073)
+    for i in 0..RECORD - 2 { out.push(if i < 6 { place[i].to_bits() } else { 0 }) }
+    for v in p.over.out { out.push(v) }
     out
+}
+
+/// The text for that. The sheet's comes after the screen's.
+pub fn Phone.wording(p: Phone, picture: bool) -> Vec<u8> {
+    if picture { return p.photo.text.clone() }
+    let out = p.under.text.clone()
+    if !p.over.out.is_empty() { out.push_bytes(p.over.text.view_of()) }
+    out
+}
+
+pub fn Phone.said(mut p: Phone, text: str, now_ms: i64) {
+    p.s.now_ms = now_ms
+    p.say(text)
+}
+
+/// What the page saved before it had the whole program: one text with everything.
+@derive(std.Json)
+struct Old { symbol: str = "BTCUSDT", tf: str = "1h", watch: Vec<str> = [], specs: Vec<OldSpec> = [], look: u64 = 0, log: bool = false, percent: bool = false, blood: bool = false, drawings: Vec<OldDrawing> = [], alerts: Vec<OldAlert> = [] }
+@derive(std.Json)
+struct OldSpec { kind: u64, text: str }
+@derive(std.Json)
+struct OldDrawing { id: u64, symbol: str, shape: u64, a: Vec<f64>, b: Vec<f64> }
+@derive(std.Json)
+struct OldAlert { id: u64, symbol: str, tf: str, drawing: u64, above: bool, about: str, from: f64, fired: f64 = 0.0, price: f64 = 0.0 }
+
+/// The settings of the earlier page as the program saves them, or none when they can't be read.
+fn from_old(text: str) -> Vec<(str, str)> {
+    let o: Old = try { std.json.decode<Old>(text)? } catch { _ => return [] }
+    let specs: Vec<charts.indicators.Spec> = []
+    for x in o.specs { if x.kind < charts.indicators.KINDS.len && charts.indicators.parse(charts.indicators.KINDS[x.kind], x.text) is .Some(spec) { specs.push(spec) } }
+    let drawings: Vec<charts.chart.Drawing> = []
+    for d in o.drawings {
+        if d.a.len() != 2 || d.b.len() != 2 { continue }
+        let shape: charts.chart.Shape = if d.shape == 2 { .Zone } else if d.shape == 1 { .Level } else { .Line }
+        drawings.push(charts.chart.Drawing { id: d.id, symbol: d.symbol.clone(), shape, a: charts.chart.Point { ms: d.a[0].to_i64(), price: d.a[1] }, b: charts.chart.Point { ms: d.b[0].to_i64(), price: d.b[1] } })
+    }
+    let alerts: Vec<charts.alerts.Alert> = []
+    for a in o.alerts { alerts.push(charts.alerts.Alert { id: a.id, symbol: a.symbol.clone(), tf: a.tf.clone(), drawing: a.drawing, above: a.above, about: a.about.clone(), from_ms: a.from.to_i64(), fired_ms: a.fired.to_i64(), price: a.price }) }
+    let habits = charts.desk.Habits { look: if o.look == 1 { .HeikinAshi } else if o.look == 2 { .Line } else { .Candles }, theme: if o.blood { .Blood } else { .Dark } }
+    [
+        ("symbol", o.symbol.clone())
+        ("timeframe", o.tf.clone())
+        ("watchlist", std.text.join(o.watch, ","))
+        ("alerts", charts.alerts.write(alerts))
+        ("indicators", std.json.encode(specs))
+        ("drawings", std.json.encode(drawings))
+        ("log", std.json.encode(o.log))
+        ("percent", std.json.encode(o.percent))
+        ("tools", std.json.encode(habits))
+    ]
 }

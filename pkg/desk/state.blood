@@ -29,6 +29,11 @@ const SPLIT_FROM: f64 = 560.0
 /// Height of the name above each of two charts.
 pub const STRIP: f32 = 26.0
 
+/// Height of the buttons under the chart on a small screen, and the least height of one of two charts
+/// there, one above the other.
+pub const BAR: f32 = 52.0
+const STACK_FROM: f64 = 200.0
+
 /// What the mouse does over a chart.
 @derive(Copy, Eq, Show)
 pub enum Act {
@@ -39,7 +44,17 @@ pub enum Act {
     Leave
     /// An alert at a height in the plot, or a choice of alerts on the drawing there.
     AlertAt { x: f32, y: f32 }
+    /// Two fingers move the chart this far.
+    Slide { dx: f32, dy: f32 }
 }
+
+/// What covers part of a small screen, besides the menus that a big one has too.
+@derive(Copy, Eq, Show)
+pub enum Sheet { Shut, Draw, Side, Frames, More }
+
+/// What only the program around this can do, because it means choosing a file.
+@derive(Copy, Eq, Show)
+pub enum Errand { Candles, Script }
 
 pub enum Msg {
     /// The mouse over the left or the right chart. With one chart, both mean that one.
@@ -170,6 +185,14 @@ pub enum Msg {
     /// Opens the search for a pair to compare with, and stops comparing with one.
     OpenCompare
     DropOther(u64)
+    /// Opens a part of a small screen, or shuts whatever is open there.
+    Sheet(Sheet)
+    /// Has the user choose a file, on a small screen.
+    ChooseFile(Errand)
+    /// Forgets the Lua indicator from this file, on a small screen.
+    ForgetLua(str)
+    /// Writes the picked text drawing again.
+    Rewrite
 }
 
 @derive(Copy, Eq, Show)
@@ -265,6 +288,12 @@ pub struct State {
     /// The clock changes where the user is, oldest first. Without any, times are UTC. The program that
     /// shows the charts knows them.
     pub clocks: Vec<charts.chart.Shift> = []
+    /// The screen is a phone's: a finger instead of a mouse, and one thing at a time.
+    pub small: bool = false
+    pub sheet: Sheet = .Shut
+    /// The main loop must have the user choose a file, or forget a Lua file.
+    pub errand: Option<Errand> = .None
+    pub forget: Option<str> = .None
     /// The window's size.
     pub w: f64 = 0.0
     pub h: f64 = 0.0
@@ -374,10 +403,19 @@ pub struct State {
     pub lua_skipped: u64 = 0
 }
 
-pub fn State.side(s: State) -> f64 { if s.w < SIDE_FROM { 0.0 } else { SIDE } }
+pub fn State.side(s: State) -> f64 { if s.small || s.w < SIDE_FROM { 0.0 } else { SIDE } }
+
+/// Room for the drawing tools beside the charts. A small screen has them in a sheet.
+fn State.rail(s: State) -> f64 { if s.small { 0.0 } else { TOOLS } }
+
+/// Whether two charts go one above the other.
+pub fn State.stacked(s: State) -> bool { s.small && s.w < s.h }
 
 /// Whether there is room for two charts.
-pub fn State.roomy(s: State) -> bool { s.w - s.side() - TOOLS >= SPLIT_FROM }
+pub fn State.roomy(s: State) -> bool {
+    if s.stacked() { return s.h - (HEADER + BAR + STRIP * 2.0).to_f64() >= STACK_FROM * 2.0 }
+    s.w - s.side() - s.rail() >= SPLIT_FROM
+}
 
 /// Whether two charts show. A replay hides the other one, which would tell what happens next.
 pub fn State.split(s: State) -> bool { s.beside.len() > 0 && s.roomy() && !s.replay.on }
@@ -385,9 +423,15 @@ pub fn State.split(s: State) -> bool { s.beside.len() > 0 && s.roomy() && !s.rep
 /// Gives the charts their room. Call it after anything that changes it.
 pub fn State.arrange(mut s: State) {
     let split = s.split()
-    let room = s.w - s.side() - TOOLS
-    s.chart.w = if split { ((room - 1.0) / 2.0).floor() } else { room }
-    s.chart.h = s.h - HEADER.to_f64() - if split { STRIP.to_f64() } else { 0.0 }
+    let room = s.w - s.side() - s.rail()
+    let tall = s.h - HEADER.to_f64() - if s.small { BAR.to_f64() } else { 0.0 }
+    if split && s.stacked() {
+        s.chart.w = room
+        s.chart.h = ((tall - 1.0) / 2.0).floor() - STRIP.to_f64()
+    } else {
+        s.chart.w = if split { ((room - 1.0) / 2.0).floor() } else { room }
+        s.chart.h = tall - if split { STRIP.to_f64() } else { 0.0 }
+    }
     s.chart.bare = s.habits.bare
     s.chart.cam.look = s.habits.look
     if s.beside.len() > 0 {
@@ -698,6 +742,16 @@ pub fn State.restore(mut s: State, saved: [(str, str)], lua: Scan) {
     s.relist = true
 }
 
+/// The program with a chart from a CSV file, or why the file can't be read.
+pub fn from_csv(name: str, data: [u8]) -> State fails { charts.core.CsvError } {
+    let bars = charts.core.parse_csv(data)?
+    let step: i64 = if bars.len() > 1 { bars[1].open_ms - bars[0].open_ms } else { DAY_MS }
+    for i in 1..bars.len() { step = std.num.min<i64>(step, bars[i].open_ms - bars[i - 1].open_ms) }
+    let s = State { chart: Chart { symbol: name.clone(), file: true, step_ms: step, note: "${bars.len()} candles from a file" } }
+    s.take(bars)
+    s
+}
+
 /// Takes in downloaded or saved candles. A replay only wants older ones than it has.
 pub fn State.take(mut s: State, fresh: [charts.core.Bar]) {
     if !s.replay.on {
@@ -834,6 +888,7 @@ pub fn Chart.keep_off_stocks(mut c: Chart) -> bool {
 /// Handles one message. Returns whether the search or a text on the chart was opened and needs the
 /// keyboard.
 pub fn State.on(mut s: State, move msg: Msg) -> bool {
+    if s.small && msg.leaves_sheet() { s.sheet = .Shut }
     let typing = s.react(move msg)
     if s.focus {
         s.focus = false
@@ -850,6 +905,17 @@ pub fn State.on(mut s: State, move msg: Msg) -> bool {
     typing
 }
 
+/// Whether what was chosen shows on the chart, so that a sheet over it has to go.
+fn Msg.leaves_sheet(m: Msg) -> bool {
+    match m {
+        .Tool(_) | .Mark { .. } | .Measure | .Zoom | .ZoomBack | .Cursor | .Point(_) | .Frame(_) | .OpenWatched(_) | .OpenAlert(_) | .OpenPair(_) | .PickReplay | .Split | .Picture | .Look(_) | .Menu(_) | .OpenFind | .OpenCompare | .Open(_) | .Bin | .DropDrawings | .DropIndicators { .. } | .ChooseFile(_) => true
+        _ => false
+    }
+}
+
+/// Whether something covers part of a small screen.
+pub fn State.covered(s: State) -> bool { s.sheet != .Shut || s.menu != .Shut || s.fly != .Shut || s.find is .Some(_) }
+
 /// The mouse over the left or the right chart. Pressing a chart makes it the active one; it can be
 /// zoomed and looked at without that.
 fn State.over(mut s: State, right: bool, act: Act) {
@@ -857,6 +923,10 @@ fn State.over(mut s: State, right: bool, act: Act) {
         match act {
             .Zoom { dy, x, y } => {
                 s.beside[0].wheel(s.log, dy, x, y)
+                return
+            }
+            .Slide { dx, dy } => {
+                s.beside[0].slide(s.log, dx.to_f64(), dy.to_f64())
                 return
             }
             .Move { x, y, .. } => {
@@ -878,6 +948,7 @@ fn State.over(mut s: State, right: bool, act: Act) {
 fn State.act(mut s: State, act: Act) {
     match act {
         .Zoom { dy, x, y } => s.chart.wheel(s.log, dy, x, y)
+        .Slide { dx, dy } => s.chart.slide(s.log, dx.to_f64(), dy.to_f64())
         .Grab { x, y, clicks, shift, ctrl } => {
             s.end_words()
             s.fly = .Shut
@@ -955,10 +1026,8 @@ fn State.act(mut s: State, act: Act) {
                 s.squeezing = .Some(p.1)
             }
             if s.held is .Some(from) {
-                s.chart.cam.right -= (x - from.0).to_f64() / s.chart.cam.per_bar
-                s.chart.lift(s.log, (y - from.1).to_f64())
+                s.chart.slide(s.log, (x - from.0).to_f64(), (y - from.1).to_f64())
                 s.held = .Some((x, y))
-                s.chart.moved()
             }
             s.chart.at = .Some((x, y))
         }
@@ -990,7 +1059,9 @@ fn State.act(mut s: State, act: Act) {
             else if s.busy() { s.put_down() }
             else if s.scale() is .Some(sc) && p.1 < s.chart.plot_h() {
                 let price = s.chart.rounded(sc.price(p.1))
+                // A finger that rests too long shouldn't add an alert by itself, so it is asked first.
                 if s.alertable(p) is .Some(id) { s.fly = .Alert { drawing: id, x, y, price } }
+                else if s.small { if !s.chart.file && !s.replay.on { s.fly = .Alert { drawing: 0, x, y, price } } }
                 else { s.add_alert(price) }
             }
         }
@@ -1130,6 +1201,22 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .Menu(m) => {
             s.menu = if s.menu == m { .Shut } else { m }
             s.layout_why = ""
+        }
+        .Sheet(sheet) => {
+            s.menu = .Shut
+            s.fly = .Shut
+            s.find = .None
+            s.layout_why = ""
+            s.sheet = if s.sheet == sheet { .Shut } else { sheet }
+        }
+        .ChooseFile(errand) => s.errand = .Some(errand)
+        .ForgetLua(file) => s.forget = .Some(file)
+        .Rewrite => {
+            if s.held_drawing() is .Some(i) && s.drawings[i].shape.writes() {
+                s.record(s.mine())
+                s.words = .Some(s.drawings[i].id)
+                return true
+            }
         }
         .Escape => {
             if s.menu != .Shut { s.menu = .Shut }

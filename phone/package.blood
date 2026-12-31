@@ -1,12 +1,18 @@
-/// The phone page's chart, built for WebAssembly: candles in, everything to paint out. Pure.
+/// The program on a phone, built for WebAssembly: the same charts, tools and lists as the Windows app,
+/// for fingers. Pure. The page passes on touches and what the network answers, and gets back what to
+/// paint, to ask for and to save.
 Package {
     name: "charts.phone"
     caps: []
-    ffi: Ffi { symbols: ["chart_frame", "chart_indicators", "chart_settings", "chart_point", "chart_hit", "chart_edge"] }
+    ffi: Ffi { symbols: ["room", "start", "frame", "touch", "paint", "words", "field", "type_in", "asks", "answer", "live", "stream", "file_came", "shared"] }
     deps: [
         Dep { name: "charts.core", caps: [] }
+        Dep { name: "charts.alerts", caps: [] }
         Dep { name: "charts.chart", caps: [], allow_ffi: true }
         Dep { name: "charts.indicators", caps: [] }
+        Dep { name: "charts.script", caps: [] }
+        Dep { name: "charts.market", caps: [] }
+        Dep { name: "charts.desk", caps: [], allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
 }

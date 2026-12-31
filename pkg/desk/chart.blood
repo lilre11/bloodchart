@@ -454,6 +454,13 @@ fn Chart.wheel(mut c: Chart, log: bool, dy: f32, x: f32, y: f32) {
     c.moved()
 }
 
+/// Moves the chart along with what drags it.
+fn Chart.slide(mut c: Chart, log: bool, dx: f64, dy: f64) {
+    c.cam.right -= dx / c.cam.per_bar
+    c.lift(log, dy)
+    c.moved()
+}
+
 fn Chart.moved(mut c: Chart) {
     c.cam.keep_in_view(c.bars.len(), c.plot_w())
     if c.older == .Failed { c.older = .Ready }

@@ -1,160 +1,177 @@
-/// What the page calls. Numbers and text cross over in plain memory, so a picture is a list of
-/// records of `RECORD` numbers: what it is, six numbers about it, and its colour.
+/// What the page calls. The program stays in memory that the page made room for: `at` is where the page
+/// wrote the place of that memory and a 1, both as eight bytes. Text comes and goes as UTF-8.
 namespace charts.phone
 
-const RECORD: u64 = 11
-/// Numbers a candle, an indicator and a clock change take on the way in.
-const BAR: u64 = 6
-const SPEC: u64 = 5
-/// And a drawing: 0 for a line, 1 for a horizontal one or 2 for a rectangle, the time and price of its
-/// two points, and whether those show.
-const DRAWING: u64 = 6
-/// Numbers a view takes.
-const VIEW: u64 = 13
+/// How many bytes the program needs. The page fills them with zeros, which means an empty one.
+@export("room")
+pub fn room() -> u32 { std.mem.size_of<std.sync.Mutex<Vec<Phone>>>().to_u32() }
 
-/// Records and text on their way out, as far as there is room, in the theme's colours.
-struct Pen { records: u64 = 0, bytes: u64 = 0, theme: charts.chart.Theme = .Dark }
+fn held(at: u32) -> [std.sync.Mutex<Vec<Phone>>] needs { std.Unsafe } { std.ffi.Ptr.read<[std.sync.Mutex<Vec<Phone>>]>(std.ffi.Ptr.from_raw<[std.sync.Mutex<Vec<Phone>>]>(at.to_u64())) }
 
-fn Pen.put(mut p: Pen, mut out: [f64], what: f64, about: [f64; 6], ink: ui.Color) {
-    let at = p.records * RECORD
-    if at + RECORD > out.len { return }
-    let ink = p.theme.ink(ink)
-    out[at] = what
-    for i in 0..6u64 { out[at + 1 + i] = about[i] }
-    out[at + 7] = ink.r.to_f64()
-    out[at + 8] = ink.g.to_f64()
-    out[at + 9] = ink.b.to_f64()
-    out[at + 10] = ink.a.to_f64()
-    p.records += 1
+fn read(bytes: [u8]) -> str { try { std.text.from_utf8_slice(bytes)? } catch { _ => "" } }
+
+/// Copies bytes out as far as there is room, and returns how many there are.
+fn write(from: [u8], mut out: [u8]) -> u32 {
+    for i in 0..std.num.min<u64>(from.len, out.len) { out[i] = from[i] }
+    from.len.to_u32()
 }
 
-fn Pen.rect(mut p: Pen, mut out: [f64], what: f64, r: ui.PaintRect) {
-    p.put(mut out, what, [r.at.x.to_f64(), r.at.y.to_f64(), r.at.w.to_f64(), r.at.h.to_f64(), 0.0, 0.0], r.fill)
-}
-
-/// Adds text, and returns how many bytes it took, or 0 without room.
-fn Pen.write(mut p: Pen, mut text: [u8], what: str) -> u64 {
-    let from = std.bytes.of_str(what)
-    if p.bytes + from.len() > text.len { return 0 }
-    for i in 0..from.len() { text[p.bytes + i] = from[i] }
-    p.bytes += from.len()
-    from.len()
-}
-
-fn kind_at(i: f64) -> charts.indicators.Kind { charts.indicators.KINDS[std.num.clamp<f64>(i, 0.0, (charts.indicators.KINDS.len - 1).to_f64()).to_u64()] }
-
-fn read_bars(bars: [f64]) -> Vec<charts.core.Bar> {
-    let all: Vec<charts.core.Bar> = Vec.with_capacity<charts.core.Bar>(bars.len / BAR)
-    for i in 0..bars.len / BAR {
-        let at = i * BAR
-        all.push(charts.core.Bar { open_ms: bars[at].to_i64(), open: bars[at + 1], high: bars[at + 2], low: bars[at + 3], close: bars[at + 4], volume: bars[at + 5] })
-    }
-    all
-}
-
-fn read_specs(specs: [f64]) -> Vec<charts.indicators.Spec> {
-    let wanted: Vec<charts.indicators.Spec> = []
-    for i in 0..specs.len / SPEC {
-        let at = i * SPEC
-        wanted.push(charts.indicators.Spec { kind: kind_at(specs[at]), a: specs[at + 1].to_u64(), b: specs[at + 2].to_u64(), c: specs[at + 3].to_u64(), width: specs[at + 4] })
-    }
-    wanted
-}
-
-fn read_drawings(from: [f64]) -> Vec<Drawn> {
-    let out: Vec<Drawn> = []
-    for i in 0..from.len / DRAWING {
-        let at = i * DRAWING
-        let shape: charts.chart.Shape = if from[at] == 2.0 { .Zone } else if from[at] == 1.0 { .Level } else { .Line }
-        let a = charts.chart.Point { ms: from[at + 1].to_i64(), price: from[at + 2] }
-        let b = charts.chart.Point { ms: from[at + 3].to_i64(), price: from[at + 4] }
-        out.push(Drawn { what: charts.chart.Drawing { id: i + 1, symbol: "", shape, a, b }, marked: from[at + 5] != 0.0 })
-    }
-    out
-}
-
-fn read_view(view: [f64]) -> View {
-    let look: charts.chart.Look = if view[2] == 1.0 { .HeikinAshi } else if view[2] == 2.0 { .Line } else { .Candles }
-    View {
-        cam: charts.chart.Camera { right: view[0], per_bar: std.num.clamp<f64>(view[1], 0.05, 80.0), look }
-        w: view[3], h: view[4], step_ms: view[5].to_i64(), log: view[6] != 0.0, percent: view[7] != 0.0, now_ms: view[8].to_i64()
-        cross: if view[9] != 0.0 { .Some((view[10], view[11])) } else { .None }
-        theme: if view[12] == 1.0 { .Blood } else { .Dark }
-    }
-}
-
-/// Finds the time and price at a place of the chart. Returns whether there is one.
-@export("chart_point")
-pub fn chart_point(bars: [f64], specs: [f64], view: [f64], x: f64, y: f64, mut out: [f64]) -> u32 {
-    if view.len < VIEW || out.len < 2 { return 0 }
-    let .Some(p) = point(read_bars(bars), read_specs(specs), read_view(view), x, y) else { return 0 }
-    out[0] = p.ms.to_f64()
-    out[1] = p.price
-    1
-}
-
-/// Which drawing is at a place of the chart, counted from 1, or 0.
-@export("chart_hit")
-pub fn chart_hit(bars: [f64], specs: [f64], drawings: [f64], view: [f64], x: f64, y: f64) -> u32 {
-    if view.len < VIEW { return 0 }
-    if touched(read_bars(bars), read_specs(specs), read_drawings(drawings), read_view(view), x, y) is .Some(i) { i.to_u32() + 1 } else { 0 }
-}
-
-/// The price of a drawing at a time, or of a rectangle's top or bottom. Not a number if it has none.
-@export("chart_edge")
-pub fn chart_edge(drawing: [f64], above: u32, ms: f64, log: u32) -> f64 {
-    if drawing.len < DRAWING { return std.f64.NAN }
-    read_drawings(drawing)[0].what.edge(above != 0, ms.to_i64(), log != 0) ?? std.f64.NAN
-}
-
-/// Lays out a chart, and returns how many records are in `out`. The first one is the view:
-/// the bar at its right edge, a bar's width, and the plot's size.
-///
-/// `bars`: open time, open, high, low, close and volume of each. `specs`: kind, three lengths and
-/// width of each. `drawings`: `DRAWING` numbers of each. `zone`: time and offset of each clock change. `view`: right edge, bar width, look,
-/// width, height, candle length, log, percent, time, whether there is a crosshair, with its place, and the
-/// theme.
-@export("chart_frame")
-pub fn chart_frame(bars: [f64], specs: [f64], drawings: [f64], zone: [f64], view: [f64], mut out: [f64], mut text: [u8]) -> u32 {
-    if view.len < VIEW { return 0 }
+/// Starts the program. `saved` is a JSON list of names and texts, `clocks` has the time and offset of
+/// each clock change, and `letters` how wide the letters are.
+@export("start")
+pub fn start(at: u32, saved: [u8], clocks: [f64], letters: [f32], now: f64) {
+    let kept: Vec<(str, str)> = []
+    let all: Vec<str> = try { std.json.decode<Vec<str>>(read(saved))? } catch { _ => [] }
+    for i in 0..all.len() / 2 { kept.push((all[i * 2].clone(), all[i * 2 + 1].clone())) }
     let shifts: Vec<charts.chart.Shift> = []
-    for i in 0..zone.len / 2 { shifts.push(charts.chart.Shift { from_ms: zone[i * 2].to_i64(), offset_ms: zone[i * 2 + 1].to_i64() }) }
-    let seen = read_view(view)
-    let p = picture(read_bars(bars), read_specs(specs), read_drawings(drawings), shifts, seen)
-    let pen = Pen { theme: seen.theme }
-    pen.put(mut out, 0.0, [p.cam.right, p.cam.per_bar, p.w, p.h, 0.0, 0.0], WHITE)
-    for t in p.tris { pen.put(mut out, 1.0, [t.0.0, t.0.1, t.1.0, t.1.1, t.2.0, t.2.1], t.3) }
-    for r in p.rects { pen.rect(mut out, 2.0, r) }
-    for k in p.strokes { pen.put(mut out, 3.0, [k.x0, k.y0, k.x1, k.y1, k.top, k.bottom], k.ink) }
-    for r in p.marks { pen.rect(mut out, 4.0, r) }
-    for x in p.words {
-        let from = pen.bytes
-        let n = pen.write(mut text, x.text)
-        if n > 0 { pen.put(mut out, 5.0, [x.x, x.y, if x.mid { 1.0 } else { 0.0 }, x.room, from.to_f64(), n.to_f64()], x.ink) }
+    for i in 0..clocks.len / 2 { shifts.push(charts.chart.Shift { from_ms: clocks[i * 2].to_i64(), offset_ms: clocks[i * 2 + 1].to_i64() }) }
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| {
+            all.push(Phone {})
+            all[0].start(kept, shifts, letters.to_vec(), now.to_i64())
+        })
     }
-    pen.records.to_u32()
 }
 
-/// Writes every indicator there is, a line each: its name, a tab, and its usual settings. Returns
-/// how many bytes that took.
-@export("chart_indicators")
-pub fn chart_indicators(mut text: [u8]) -> u32 {
-    let pen = Pen {}
-    for k in charts.indicators.KINDS { let _ = pen.write(mut text, "${k.name()}\t${charts.indicators.usual(k).text()}\n") }
-    pen.bytes.to_u32()
+/// Does what is due and draws. Returns how many milliseconds later it should be called again, with
+/// a million more when there is something new to paint.
+@export("frame")
+pub fn frame(at: u32, w: f64, h: f64, now: f64) -> u32 {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| {
+            let r = all[0].frame(w, h, now.to_i64())
+            r.0.to_u32() + if r.1 { 1_000_000u32 } else { 0u32 }
+        })
+    }
 }
 
-/// Reads settings as people write them into the five numbers `chart_frame` takes, and returns
-/// whether they make sense.
-@export("chart_settings")
-pub fn chart_settings(kind: u32, typed: [u8], mut out: [f64]) -> u32 {
-    if out.len < SPEC || kind.to_u64() >= charts.indicators.KINDS.len { return 0 }
-    let text = try { std.text.from_utf8_slice(typed)? } catch { _ => return 0 }
-    let .Some(s) = charts.indicators.parse(charts.indicators.KINDS[kind.to_u64()], text) else { return 0 }
-    out[0] = kind.to_f64()
-    out[1] = s.a.to_f64()
-    out[2] = s.b.to_f64()
-    out[3] = s.c.to_f64()
-    out[4] = s.width
-    1
+/// Fingers on the screen: `what` is 0 when one comes down, 1 when they move, 2 when the last one lets
+/// go and 3 when the phone took them away. `n` is how many there are.
+@export("touch")
+pub fn touch(at: u32, what: u32, n: u32, x: f32, y: f32, x2: f32, y2: f32, now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| {
+            let second: Option<(f32, f32)> = if n > 1 { .Some((x2, y2)) } else { .None }
+            match what {
+                0 => all[0].finger_down((x, y), second, now.to_i64())
+                1 => all[0].finger_move((x, y), second, now.to_i64())
+                _ => all[0].finger_up(what == 3, now.to_i64())
+            }
+        })
+    }
+}
+
+/// Copies out what to paint, `RECORD` numbers each, and returns how many numbers there are: the screen,
+/// or with `what` 1 the last picture.
+@export("paint")
+pub fn paint(at: u32, what: u32, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        let place = held(at)
+        let from = std.sync.Mutex.with(place[0], |mut all| all[0].painting(what == 1))
+        for i in 0..std.num.min<u64>(from.len(), out.len) { out[i] = from[i] }
+        from.len().to_u32()
+    }
+}
+
+/// Copies out the text that `paint` speaks of, and returns how many bytes there are.
+@export("words")
+pub fn words(at: u32, what: u32, mut out: [u8]) -> u32 {
+    provide { std.Unsafe } {
+        let place = held(at)
+        let bytes = std.sync.Mutex.with(place[0], |mut all| all[0].wording(what == 1))
+        write(bytes.view_of(), mut out)
+    }
+}
+
+/// Where the box is that the keyboard writes in: left, top, width, height, and red, green and blue as
+/// one number. Its text goes to `text`. Returns how many bytes that has and one more, or 0 without a box.
+@export("field")
+pub fn field(at: u32, mut out: [f32], mut text: [u8]) -> u32 {
+    provide { std.Unsafe } {
+        let place = held(at)
+        let found = std.sync.Mutex.with(place[0], |mut all| all[0].field())
+        let .Some(f) = found else { return 0 }
+        if out.len < 5 { return 0 }
+        out[0] = f.0.x
+        out[1] = f.0.y
+        out[2] = f.0.w
+        out[3] = f.0.h
+        out[4] = (f.1 >> 8).to_f32()
+        write(std.bytes.of_str(f.2)[0..], mut text) + 1
+    }
+}
+
+/// The user wrote `text`, or with `what` 1 pressed Enter, or with 2 put the keyboard away.
+@export("type_in")
+pub fn type_in(at: u32, what: u32, text: [u8], now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| all[0].type_in(what, read(text), now.to_i64()))
+    }
+}
+
+/// Copies out what the page is asked to do, a JSON list of `Ask`, and returns how many bytes there are. They
+/// are forgotten once they fit.
+@export("asks")
+pub fn asks(at: u32, mut out: [u8]) -> u32 {
+    provide { std.Unsafe } {
+        let place = held(at)
+        let most = out.len
+        let text = std.sync.Mutex.with(place[0], |mut all| {
+            if all[0].net.asks.is_empty() { "" } else {
+                let text = std.json.encode(all[0].net.asks)
+                if text.len() <= most { all[0].net.asks.clear() }
+                text
+            }
+        })
+        write(std.bytes.of_str(text)[0..], mut out)
+    }
+}
+
+/// The answer to question `id`: see `Phone.answer`.
+@export("answer")
+pub fn answer(at: u32, id: u32, status: u32, text: [u8], now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| all[0].answer(id.to_u64(), status, read(text), now.to_i64()))
+    }
+}
+
+/// A message on the connection for spot pairs, or with `contracts` for futures.
+@export("live")
+pub fn live(at: u32, contracts: u32, text: [u8], now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| all[0].live(contracts != 0, read(text), now.to_i64()))
+    }
+}
+
+/// That connection opened or closed.
+@export("stream")
+pub fn stream(at: u32, contracts: u32, up: u32, now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| all[0].stream(contracts != 0, up != 0, now.to_i64()))
+    }
+}
+
+/// The user chose a file: candles, or with `script` a Lua indicator.
+@export("file_came")
+pub fn file_came(at: u32, script: u32, name: [u8], data: [u8], now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| all[0].file_came(script != 0, read(name), data, now.to_i64()))
+    }
+}
+
+/// What became of the picture, to show for a few seconds.
+@export("shared")
+pub fn shared(at: u32, text: [u8], now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| all[0].said(read(text), now.to_i64()))
+    }
 }

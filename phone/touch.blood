@@ -1,0 +1,250 @@
+/// What fingers on the screen mean.
+namespace charts.phone
+
+/// A finger that moves less than this hasn't moved.
+const STILL: f32 = 9.0
+/// How long to hold a finger still to read a candle, and most time and distance between two taps.
+const HOLD_MS: i64 = 400
+const TWICE_MS: i64 = 320
+const TWICE_APART: f32 = 30.0
+/// How much of its speed something thrown keeps in a millisecond, and when it stops, in points a millisecond.
+const COAST: f64 = 0.996
+const SLOWEST: f64 = 0.03
+
+fn nowhere() -> (f32, f32) { (0.0, 0.0) }
+fn still() -> (f64, f64) { (0.0, 0.0) }
+
+enum Mode {
+    Idle
+    /// On a button or a list of the sheet, or of the screen under it.
+    Press { sheet: bool }
+    /// A list that moves with the finger.
+    Scroll { sheet: bool }
+    /// Beside the sheet, which a tap there closes.
+    Beside
+    /// Moves the chart, a drawing or the price axis, or draws.
+    Grab { right: bool }
+    /// Looks where a point would go, which is placed when the finger lets go.
+    Aim { right: bool }
+    /// Reads candles after a long press.
+    Read { right: bool }
+    Pinch { right: bool }
+}
+
+pub struct Touch {
+    mode: Mode = .Idle
+    from: (f32, f32) = nowhere()
+    at: (f32, f32) = nowhere()
+    /// The distance between two fingers.
+    apart: f32 = 0.0
+    moved: bool = false
+    since_ms: i64 = 0
+    last_ms: i64 = 0
+    tapped_ms: i64 = 0
+    tapped: (f32, f32) = nowhere()
+    /// How fast the finger goes, in points a millisecond, and what goes on moving after it.
+    speed: (f64, f64) = still()
+    coast: Option<Mode> = .None
+}
+
+fn far(a: (f32, f32), b: (f32, f32)) -> f32 { ((a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)).sqrt() }
+
+/// Where the sheet is on the screen: its left, its top and how much bigger it shows.
+fn Phone.sheet_place(p: Phone) -> (f32, f32, f32) {
+    let r = p.room
+    (((p.s.w - r.w * r.zoom) / 2.0).to_f32(), (p.s.h - r.h * r.zoom).to_f32(), r.zoom.to_f32())
+}
+
+/// A place on the screen as the sheet counts it.
+fn Phone.in_sheet(p: Phone, at: (f32, f32)) -> (f32, f32) {
+    let (x, y, zoom) = p.sheet_place()
+    ((at.0 - x) / zoom, (at.1 - y) / zoom)
+}
+
+fn Phone.chart_act(mut p: Phone, right: bool, act: charts.desk.Act) {
+    if p.s.on(.On { right, act }) { p.s.focus = true }
+    p.stale = true
+}
+
+/// A place on the screen as chart `right` counts it.
+fn Phone.on_chart(p: Phone, right: bool, at: (f32, f32)) -> (f32, f32) {
+    let c = p.s.chart_corner(right)
+    (at.0 - c.0.to_f32(), at.1 - c.1.to_f32())
+}
+
+/// Whether a panel or a button over the charts is there.
+fn Phone.on_panel(p: Phone, at: (f32, f32)) -> bool {
+    if p.top.pick(.Control, at.0, at.1) is .Some(_) { return true }
+    let low = ui.key("root").child("low")
+    let all: Vec<ui.Id> = [low.child("hint"), low.child("inks"), low.child("widths"), low.child("stake"), low.child("bar"), ui.key("root").child("words"), ui.key("root").child("fired").child("fills")]
+    for id in all { if p.top.rect_of(id) is .Some(r) && at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h { return true } }
+    false
+}
+
+/// One finger came down at `a`, or a second one at `b`.
+pub fn Phone.finger_down(mut p: Phone, a: (f32, f32), b: Option<(f32, f32)>, now_ms: i64) {
+    p.s.now_ms = now_ms
+    p.touch.coast = .None
+    if b is .Some(second) {
+        p.give_up()
+        let mid = ((a.0 + second.0) / 2.0, (a.1 + second.1) / 2.0)
+        if p.s.covered() { return }
+        if p.s.chart_under(mid.0.to_f64(), mid.1.to_f64()) is .Some(on) {
+            p.touch.mode = .Pinch { right: on.0 }
+            p.touch.apart = std.num.max<f32>(far(a, second), 1.0)
+            p.touch.at = mid
+        }
+        return
+    }
+    p.touch.from = a
+    p.touch.at = a
+    p.touch.moved = false
+    p.touch.since_ms = now_ms
+    p.touch.last_ms = now_ms
+    p.touch.speed = (0.0, 0.0)
+    if p.s.covered() {
+        let (_, top, _) = p.sheet_place()
+        if a.1 < top {
+            p.touch.mode = .Beside
+            return
+        }
+        p.touch.mode = .Press { sheet: true }
+        p.press(true, a, true)
+        return
+    }
+    let on = p.s.chart_under(a.0.to_f64(), a.1.to_f64())
+    if on is .None || p.on_panel(a) {
+        p.touch.mode = .Press { sheet: false }
+        p.press(false, a, true)
+        return
+    }
+    let .Some(place) = on else { return }
+    if p.s.aims() {
+        p.touch.mode = .Aim { right: place.0 }
+        p.chart_act(place.0, .Move { x: place.1.to_f32(), y: place.2.to_f32(), shift: false, ctrl: false })
+        return
+    }
+    p.touch.mode = .Grab { right: place.0 }
+    let twice = now_ms - p.touch.tapped_ms < TWICE_MS && far(a, p.touch.tapped) < TWICE_APART
+    p.chart_act(place.0, .Grab { x: place.1.to_f32(), y: place.2.to_f32(), clicks: if twice { 2 } else { 1 }, shift: false, ctrl: false })
+}
+
+/// Ends what one finger was doing, without a tap.
+fn Phone.give_up(mut p: Phone) {
+    match p.touch.mode {
+        .Press { sheet } => p.press_off(sheet)
+        .Grab { right } | .Aim { right } | .Read { right } => {
+            p.chart_act(right, .Drop)
+            p.chart_act(right, .Leave)
+        }
+        _ => {}
+    }
+    p.touch.mode = .Idle
+}
+
+pub fn Phone.finger_move(mut p: Phone, a: (f32, f32), b: Option<(f32, f32)>, now_ms: i64) {
+    p.s.now_ms = now_ms
+    if b is .Some(second) {
+        let .Pinch { right } = p.touch.mode else { return }
+        let mid = ((a.0 + second.0) / 2.0, (a.1 + second.1) / 2.0)
+        let apart = std.num.max<f32>(far(a, second), 1.0)
+        let at = p.on_chart(right, mid)
+        p.chart_act(right, .Slide { dx: mid.0 - p.touch.at.0, dy: mid.1 - p.touch.at.1 })
+        p.chart_act(right, .Zoom { dy: (-(apart / p.touch.apart).to_f64().ln() / 0.002).to_f32(), x: at.0, y: at.1 })
+        p.touch.apart = apart
+        p.touch.at = mid
+        return
+    }
+    let (dx, dy) = (a.0 - p.touch.at.0, a.1 - p.touch.at.1)
+    if !p.touch.moved {
+        if far(a, p.touch.from) < STILL { return }
+        p.touch.moved = true
+        if p.touch.mode is .Press { sheet } {
+            p.press_off(sheet)
+            p.touch.mode = .Scroll { sheet }
+        }
+    }
+    let took = std.num.max<i64>(now_ms - p.touch.last_ms, 1).to_f64()
+    if now_ms > p.touch.last_ms { p.touch.speed = (p.touch.speed.0 * 0.4 + dx.to_f64() / took * 0.6, p.touch.speed.1 * 0.4 + dy.to_f64() / took * 0.6) }
+    p.touch.last_ms = now_ms
+    p.touch.at = a
+    match p.touch.mode {
+        .Scroll { sheet } => p.scroll(sheet, dy)
+        .Grab { right } | .Aim { right } | .Read { right } => {
+            let at = p.on_chart(right, a)
+            p.chart_act(right, .Move { x: at.0, y: at.1, shift: false, ctrl: false })
+        }
+        _ => {}
+    }
+}
+
+/// The last finger let go, or with `lost` the phone took it away.
+pub fn Phone.finger_up(mut p: Phone, lost: bool, now_ms: i64) {
+    p.s.now_ms = now_ms
+    if lost {
+        p.give_up()
+        return
+    }
+    let (mode, a) = (p.touch.mode, p.touch.at)
+    p.touch.mode = .Idle
+    let thrown = p.touch.moved && now_ms - p.touch.last_ms < 60
+    match mode {
+        .Press { sheet } => p.press(sheet, p.touch.from, false)
+        .Scroll { .. } => if thrown { p.touch.coast = .Some(mode) }
+        .Beside => if !p.touch.moved {
+            let _ = p.s.on(.Sheet(.Shut))
+            p.stale = true
+        }
+        .Grab { right } => {
+            // What only moved the chart may go on; a drawing stays where it is let go.
+            let free = p.s.held is .Some(_)
+            p.chart_act(right, .Drop)
+            p.chart_act(right, .Leave)
+            if p.touch.moved { if thrown && free { p.touch.coast = .Some(mode) } }
+            else {
+                p.touch.tapped_ms = now_ms
+                p.touch.tapped = a
+            }
+        }
+        .Aim { right } => {
+            let at = p.on_chart(right, if p.touch.moved { a } else { p.touch.from })
+            p.chart_act(right, .Grab { x: at.0, y: at.1, clicks: 1, shift: false, ctrl: false })
+            p.chart_act(right, .Drop)
+            // The first point stays in view until there is a second.
+            if !p.s.aims() { p.chart_act(right, .Leave) }
+            p.settle()
+        }
+        .Read { right } => {
+            let at = p.on_chart(right, a)
+            if !p.touch.moved { p.chart_act(right, .AlertAt { x: at.0, y: at.1 }) }
+            p.chart_act(right, .Leave)
+        }
+        _ => {}
+    }
+}
+
+/// What time does to a finger that rests, and to what was thrown. Returns whether something still moves.
+fn Phone.go_on(mut p: Phone, took_ms: i64) -> bool {
+    if p.touch.mode is .Grab { right } && !p.touch.moved && p.s.now_ms - p.touch.since_ms >= HOLD_MS && !p.s.painting && !p.s.erasing {
+        p.chart_act(right, .Drop)
+        p.touch.mode = .Read { right }
+        let at = p.on_chart(right, p.touch.at)
+        p.chart_act(right, .Move { x: at.0, y: at.1, shift: false, ctrl: false })
+        p.asks_buzz()
+    }
+    let .Some(mode) = p.touch.coast else { return false }
+    let took = std.num.clamp<i64>(took_ms, 1, 50).to_f64()
+    let (x, y) = p.touch.speed
+    match mode {
+        .Scroll { sheet } => p.scroll(sheet, (y * took).to_f32())
+        .Grab { right } => p.chart_act(right, .Slide { dx: (x * took).to_f32(), dy: 0.0 })
+        _ => {}
+    }
+    let left = COAST.pow(took)
+    p.touch.speed = (x * left, y * left)
+    if p.touch.speed.0.abs() < SLOWEST && p.touch.speed.1.abs() < SLOWEST { p.touch.coast = .None }
+    true
+}
+
+/// When a resting finger becomes a long press, or 0.
+fn Touch.due(t: Touch) -> i64 { if t.mode is .Grab { .. } && !t.moved { t.since_ms + HOLD_MS } else { 0 } }

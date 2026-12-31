@@ -829,3 +829,18 @@ test "the menu of a drawing's alerts opens at the mouse and works" {
     let low = w.rect_of(items) ?? fail std.Malformed { at: 0 }
     assert low.x + low.w <= 1174.0 && low.y + low.h <= 600.0
 }
+
+test "on a phone two charts stand over each other, or beside each other when it lies on its side" {
+    for size in [(390.0f64, 800.0f64), (900.0, 400.0)] {
+        let s = State { small: true, w: size.0, h: size.1, ..shown(0, 300) }
+        s.arrange()
+        assert s.chart_under(50.0, 20.0) is .None && s.chart_under(50.0, size.1 - 5.0) is .None
+        let _ = s.on(.Split)
+        assert s.split() && s.stacked() == (size.0 < size.1)
+        for right in [false, true] {
+            let c = s.chart_corner(right)
+            let on = s.chart_under(c.0 + 30.0, c.1 + 40.0) ?? fail std.Malformed { at: 0 }
+            assert on.0 == right && on.1 == 30.0 && on.2 == 40.0
+        }
+    }
+}

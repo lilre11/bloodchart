@@ -275,12 +275,7 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
 /// Reads a CSV file into a chart, or says why it can't.
 fn open_file(path: str) -> charts.desk.State needs { std.sys.Fs } fails { charts.core.CsvError } {
     let data = try { std.sys.Fs.read_regular_bounded(path, 268_435_456)? } catch { _ => fail charts.core.CsvError { line: 0, why: "the file can't be opened" } }
-    let bars = charts.core.parse_csv(data.view_of())?
-    let step: i64 = if bars.len() > 1 { bars[1].open_ms - bars[0].open_ms } else { charts.desk.DAY_MS }
-    for i in 1..bars.len() { step = std.num.min<i64>(step, bars[i].open_ms - bars[i - 1].open_ms) }
-    let s = charts.desk.State { chart: charts.desk.Chart { symbol: try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() }, file: true, step_ms: step, note: "${bars.len()} candles from a file" } }
-    s.take(bars)
-    s
+    charts.desk.from_csv(try { std.path.file_name_in(.Windows, path)? } catch { _ => path.clone() }, data.view_of())?
 }
 
 pub fn main() -> u8 {
