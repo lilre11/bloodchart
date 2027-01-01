@@ -255,6 +255,7 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
     let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let input = typed(mut v, 13.0)
     v.scroll("side", ui.Box { w: .Fixed { pt: SIDE.to_f32() }, h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0, 8.0), style: side }) { mut v =>
+        if s.small { draw_offer(s, mut v) }
         v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
             for x in [(Tab.Watch, "Watchlist"), (Tab.Paper, "Paper")] {
                 choice_button(x.1, x.1, s.tab == x.0, .Fill, .Tab(x.0), mut v)

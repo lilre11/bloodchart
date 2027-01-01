@@ -807,11 +807,16 @@ Not published yet. Devices on the same alarm server now share one list of alerts
 - **Only `https`,** or the same computer. A new server listens on 127.0.0.1. An address without `https` that an older version saved isn't used any more, except to say goodbye to it.
 - **The key on the PC** is sealed with Windows' own protection (DPAPI) in `pkg/vault`. A little C does that, because Blood would need unsafe code for it.
 - **Messages** don't say which alert went off on new servers, because ntfy can read them.
+- **Setting up** was some eight steps on the first real phone. `server/setup.mjs` now does those on the PC: it runs the server, gives it Tailscale's address and opens the app with a link (`--connect`). The app follows such a link by itself only to the same computer.
+- **A phone scans a code** (`pkg/desk/qr.blood`, written here from the standard). It holds the page's address and, after the #, the server's and a one-time code. The page asks first, because anyone can make such a code. Only a PC connected with a link from the server itself may ask for one (`POST /invite`), so a lost phone can't let others in.
 - **Every 15 seconds** an open app asks for news, where it was once a minute.
 
 | Check | Result |
 |---|---|
-| Tests | 409 pass, and 62 for the alarm server |
+| Tests | 421 pass, and 68 for the alarm server |
+| 41 codes of every size, in 492 tilted, blurred pictures | OpenCV read 460 of mine and 453 of its own, and none wrong |
+| `setup.mjs`, the real app, the code read from its screen, and the page in a phone-sized browser | Connected after one tap, and nothing was asked before it. The PC noticed and hid the code |
+| Made-up and broken codes | Not offered, and nothing was asked |
 | The real window, hidden, and the phone page in a headless browser on one server, with live prices | Alerts went both ways, one that went off gave one message, and deleting on the PC and dismissing on the phone reached the other |
 | The real app at a server with a made-up certificate | It refused, and sent nothing |
 | At a server that sends it on to another address | It didn't follow, and the other address got nothing |

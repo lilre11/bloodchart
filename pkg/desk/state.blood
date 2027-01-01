@@ -223,6 +223,12 @@ pub enum Msg {
     ServerForget
     /// Has the server send a message to try.
     ServerTest
+    /// Shows a code for a phone to scan, or hides it.
+    ServerInvite(bool)
+    /// Uses the link that this phone scanned, or puts it away.
+    ServerOffer(bool)
+    /// Opens the app that gets the messages, on a phone.
+    ServerMessages
     /// Deletes the candles saved on disk. The first press only asks.
     ClearCandles
 }
@@ -301,6 +307,8 @@ pub struct State {
     /// The main loop must have the user choose a file, or forget a Lua file.
     pub errand: Option<Errand> = .None
     pub forget: Option<str> = .None
+    /// A link to open outside the program, on a small screen.
+    pub visit: Option<str> = .None
     /// The window's size.
     pub w: f64 = 0.0
     pub h: f64 = 0.0
@@ -1429,6 +1437,27 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .ServerTest => {
             s.courier.trying = true
             s.courier.tried = "Sending"
+        }
+        .ServerInvite(on) => {
+            s.courier.inviting = on
+            s.courier.invite = .None
+            s.courier.invite_why = ""
+        }
+        .ServerOffer(yes) => {
+            if yes && s.courier.offer is .Some(link) {
+                s.courier.link = link.clone()
+                s.join()
+            } else {
+                // An answer that is on its way still counts, but this is out of the way.
+                s.courier.offer = .None
+                s.courier.fresh = false
+                s.courier.link = ""
+                s.courier.link_why = ""
+            }
+        }
+        .ServerMessages => {
+            let link = ntfy_link(s.courier.server.messages)
+            if !link.is_empty() { s.visit = .Some(link) }
         }
         .AlertPrice(price) => {
             s.fly = .Shut

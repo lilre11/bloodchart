@@ -418,6 +418,7 @@ function obey() {
       else if (x.what === 'say') announce(x.text);
       else if (x.what === 'buzz') navigator.vibrate?.(10);
       else if (x.what === 'choose') choose(x.name);
+      else if (x.what === 'visit') { if (x.url.startsWith('ntfy://')) location.href = x.url; }
       else if (x.what === 'picture') picture(x.name, +x.list[0], +x.list[1]);
     }
   }
@@ -587,7 +588,16 @@ $('picture').onclick = (e) => { if (e.target === $('picture')) shut(); };
 
 // ---- Start ----
 
-load().then(() => { note(''); try { localStorage.removeItem('last'); } catch { /* Nothing was kept. */ } turn(); }).catch((e) => note(`The charts can't start: ${e.message}`));
+/** What a scanned code has after the #. It leaves the address bar at once, and with it the history. */
+function scanned() {
+  const text = location.hash.slice(1);
+  if (!text) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  lend(text.slice(0, 1000), (p, n) => wasm.scanned(at, p, n, Date.now()));
+  wake();
+}
+
+load().then(() => { addEventListener('hashchange', scanned); scanned(); note(''); try { localStorage.removeItem('last'); } catch { /* Nothing was kept. */ } turn(); }).catch((e) => note(`The charts can't start: ${e.message}`));
 /** Says something in place of the charts, or that nothing is loading any more. */
 function note(text) {
   $('note').classList.remove('busy');

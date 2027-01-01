@@ -85,7 +85,7 @@ An alert that goes off shows in the window, and in its title in the taskbar. The
 
 This is optional, and off until you set it up. A small server that you run yourself, on an old PC, a Raspberry Pi or a rented server, watches your alerts and sends a message to your phone. Blood Charts has no server of its own for this and gets nothing from yours.
 
-[`server/`](server/README.md) says how to set it up. Then connect with **Alarm server** under the alerts, on the PC, the phone or both.
+[`server/`](server/README.md) says how to set it up: one command on the PC, and a code to scan with the phone.
 
 All devices on the same server have the same alerts. One that you add, delete or dismiss on the PC changes on the phone within about 15 seconds while the app is open there, and the other way round. Drawings aren't shared: an alert on a line you drew shows its price on the other device, but not the line.
 
@@ -200,7 +200,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
 | Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
-| Automated tests | 409 pass, and 62 for the alarm server |
+| Automated tests | 421 pass, and 68 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

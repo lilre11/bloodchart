@@ -410,3 +410,136 @@ test "a server from before alerts were shared still watches them" {
     s.now_ms = s.post_due()
     assert (s.next_post() ?? NO_POST).url.contains("/shared/")
 }
+
+const MADE: str = "fedcba9876543210fedcba9876543210"
+fn invitation(address: str) -> str { "{\"why\":\"\",\"key\":\"$MADE\",\"address\":\"$address\",\"page\":\"https://p.example/\",\"devices\":1}" }
+
+/// A PC that asked for a phone's link and got this answer.
+fn inviting(address: str, status: u32, answer: str) -> State {
+    let s = joined()
+    s.courier.server.address = address.clone()
+    let _ = s.next_post()
+    s.posted_back(200, news("", ""))
+    let _ = s.on(.ServerInvite(true))
+    assert s.next_post() == .Some(Post { method: "POST", url: "$address/invite", key: KEY })
+    s.posted_back(status, answer)
+    s
+}
+
+test "a PC shows a code for a phone, until one comes" {
+    let s = inviting("http://127.0.0.1:8787", 200, invitation("https://a.example:8443"))
+    let want = qr("https://p.example/#a.example:8443/$MADE")
+    let .Some(i) = s.courier.invite else { assert false; return }
+    assert want == .Some(i.code.clone()) && s.courier.invite_why.is_empty()
+    // It isn't saved, and looks for news more often.
+    for x in s.saves() { assert !x.1.contains(MADE) }
+    assert s.post_due() == s.now_ms + INVITED_AGAIN_MS
+    s.now_ms += INVITED_AGAIN_MS
+    let _ = s.next_post()
+    s.posted_back(200, "{\"why\":\"\",\"alerts\":[],\"gone\":[],\"devices\":1}")
+    assert s.courier.invite is .Some(_)
+    s.now_ms += INVITED_AGAIN_MS
+    let _ = s.next_post()
+    s.posted_back(200, "{\"why\":\"\",\"alerts\":[],\"gone\":[],\"devices\":2}")
+    assert s.courier.invite is .None && s.courier.tried.contains("connected") && s.post_due() == s.now_ms + SHARE_AGAIN_MS
+}
+
+test "the code goes away when it is too old" {
+    let s = inviting("https://a.example", 200, invitation(""))
+    assert s.courier.invite is .Some(_)
+    s.now_ms += INVITE_MS
+    let _ = s.next_post()
+    s.posted_back(200, news("", ""))
+    assert s.courier.invite is .None && s.courier.invite_why.contains("too old")
+}
+
+test "a PC says why there is no code" {
+    for x in [
+        ("http://127.0.0.1:8787", 200u32, invitation(""), "setup.mjs")
+        ("http://127.0.0.1:8787", 200u32, invitation("http://a.example"), "setup.mjs")
+        ("https://a.example", 404u32, "{\"error\":\"it doesn't know that question\"}", "Update")
+        ("https://a.example", 403u32, "{\"error\":\"only a PC\"}", "only a PC")
+        ("https://a.example", 200u32, "{\"why\":\"\"}", "none")
+        ("https://a.example", 0u32, "", "can't be reached")
+    ] {
+        let s = inviting(x.0, x.1, x.2)
+        assert s.courier.invite is .None && s.courier.invite_why.contains(x.3)
+    }
+}
+
+fn phone_with(text: str) -> State {
+    let s = shown(0, 300)
+    s.now_ms = 1_000_000
+    s.small = true
+    s.scanned(text)
+    s
+}
+
+test "a phone that scanned a code asks before it connects" {
+    let s = phone_with("a.example:8443/$KEY")
+    assert s.courier.offer == .Some("https://a.example:8443/#$KEY") && s.sheet == .Side && s.next_post() is .None
+    let _ = s.on(.ServerOffer(true))
+    assert s.next_post() == .Some(Post { method: "POST", url: "https://a.example:8443/join", key: KEY, body: "{\"name\":\"phone-1000000\"}" })
+    s.posted_back(200, "{\"why\":\"\",\"key\":\"$MADE\",\"messages\":\"https://ntfy.sh/charts-1\"}")
+    assert s.courier.server.address == "https://a.example:8443" && s.courier.fresh && s.courier.offer is .None
+    let _ = s.on(.ServerMessages)
+    assert s.visit == .Some("ntfy://ntfy.sh/charts-1?display=Blood+Charts")
+    let _ = s.on(.ServerOffer(false))
+    assert !s.courier.fresh && !s.courier.server.address.is_empty()
+}
+
+test "a phone that says no connects to nothing, and nonsense isn't offered" {
+    let s = phone_with("a.example/$KEY")
+    let _ = s.on(.ServerOffer(false))
+    assert s.courier.offer is .None && s.next_post() is .None && s.courier.server.address.is_empty()
+    for bad in ["", "x", "a.example/short", "/$KEY", "user@a.example/$KEY", "a.example?x/$KEY", "a.example#b/$KEY", "javascript:alert(1)/$KEY x"] {
+        let t = phone_with(bad)
+        assert t.courier.offer is .None && t.sheet == .Shut
+    }
+}
+
+test "a phone leaves the server before only once the new one took it" {
+    let s = joined()
+    s.small = true
+    s.scanned("b.example/$KEY")
+    let _ = s.on(.ServerOffer(true))
+    let _ = s.next_post()
+    s.posted_back(401, "{\"error\":\"no\"}")
+    assert s.courier.server.address == "https://a.example" && s.courier.offer is .Some(_) && s.courier.link_why.contains("used already")
+    let _ = s.on(.ServerOffer(true))
+    let _ = s.next_post()
+    s.posted_back(200, "{\"why\":\"\",\"key\":\"$MADE\"}")
+    assert s.courier.server.address == "https://b.example" && s.courier.leaving.len() == 1 && s.courier.leaving[0].address == "https://a.example"
+    // The same code again only says that it is connected.
+    s.scanned("b.example/$KEY")
+    assert s.courier.offer is .None && s.courier.fresh
+}
+
+test "only what can be a topic is opened" {
+    for bad in ["", "javascript:alert(1)", "https://ntfy.sh/a?b", "https://ntfy.sh/a b", "ftp://x/y"] { assert ntfy_link(bad).is_empty() }
+    assert ntfy_link("http://10.0.0.2:8080/t").ends_with("secure=false")
+}
+
+test "the program connects by itself only to a server on the same computer" {
+    let s = shown(0, 300)
+    s.connect("https://a.example/#$KEY")
+    assert s.next_post() is .None && s.courier.open && s.courier.link.contains("a.example")
+    let t = shown(0, 300)
+    t.connect("http://127.0.0.1:8787/#$KEY")
+    assert (t.next_post() ?? NO_POST).url == "http://127.0.0.1:8787/join"
+    // Nor does it leave a server for another.
+    let u = joined()
+    u.connect("http://127.0.0.1:8787/#$KEY")
+    assert u.courier.joining is .None && u.courier.server.address == "https://a.example" && !u.trouble.is_empty()
+}
+
+test "the code and the question show" {
+    let s = inviting("https://a.example", 200, invitation(""))
+    s.courier.open = true
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let side = ui.key("root").child("main").child("body").child("side")
+    let at = w.rect_of(side.child("code row").child("code")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert at.w == at.h && at.w > 180.0 && at.w <= CODE_W.to_f32()
+}

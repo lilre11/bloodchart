@@ -151,6 +151,15 @@ pub fn type_in(at: u32, what: u32, text: [u8], now: f64) {
     }
 }
 
+/// The page was opened with `text` after the # of its address.
+@export("scanned")
+pub fn scanned(at: u32, text: [u8], now: f64) {
+    provide { std.Unsafe } {
+        let place = held(at)
+        std.sync.Mutex.with(place[0], |mut all| all[0].scanned(read(text), now.to_i64()))
+    }
+}
+
 /// Copies out what the page is asked to do, a JSON list of `Ask`, and returns how many bytes there are. They
 /// are forgotten once they fit.
 @export("asks")

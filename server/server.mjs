@@ -1,7 +1,7 @@
 // The alarm server: watches Binance for the alerts of Blood Charts, and sends a phone message through ntfy
 // when one goes off, also while the app is closed. Everyone runs their own. Needs Node 22 or newer and
 // nothing else. `node server.mjs` runs it, `node server.mjs link` makes a link that connects one device, and
-// `devices` and `remove NAME` show and remove those.
+// `devices` and `remove NAME` show and remove those. `node setup.mjs` runs it too, and sets everything up.
 import http from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
@@ -16,6 +16,10 @@ const DEFAULTS = {
   host: "",
   /** Whether messages leave out which alert it was, because ntfy's server can read them. */
   private: false,
+  /** Its https address, where phones reach it. `setup.mjs` finds it out. */
+  address: "",
+  /** The phone version, which opens when a phone scans the code in the app. */
+  page: "https://bloodcharts.github.io/",
   ntfy: "https://ntfy.sh",
   ntfy_token: "",
   spot: { rest: "https://api.binance.com/api/v3", live: "wss://stream.binance.com:9443" },
@@ -48,7 +52,7 @@ function writeWhole(file, value) {
 }
 
 /** The settings in `dir`, and whether this is the first run. */
-function settings(dir) {
+export function settings(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, "config.json");
   const first = !existsSync(file);
@@ -63,6 +67,13 @@ function settings(dir) {
   return { cfg, first };
 }
 
+/** Changes some of the settings in `dir`. */
+export function configure(dir, more) {
+  settings(dir);
+  const file = path.join(dir, "config.json");
+  writeWhole(file, { ...JSON.parse(readFileSync(file, "utf8")), ...more });
+}
+
 const hash = (key) => createHash("sha256").update(key).digest();
 const equal = (key, hex) => timingSafeEqual(hash(key), Buffer.from(hex, "hex"));
 
@@ -71,15 +82,19 @@ const equal = (key, hex) => timingSafeEqual(hash(key), Buffer.from(hex, "hex"));
  * their hashes, so the file lets nobody in. It is read for every request, so a change counts at once.
  */
 const keysFile = (dir) => path.join(dir, "devices.json");
-function readKeys(dir) {
+export function readKeys(dir) {
   const file = keysFile(dir);
   return { link: null, devices: {}, ...(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}) };
 }
 
-/** Makes the code for a new link, which takes the place of the one before. */
-export function newLink(dir, now = Date.now()) {
+/**
+ * Makes the code for a new link, which takes the place of the one before. `by` is the device that asked for
+ * it, or empty for a link made here. Only a PC that connected with one of those may ask for more, so what is
+ * found on a lost phone can't let others in.
+ */
+export function newLink(dir, now = Date.now(), by = "") {
   const code = randomBytes(24).toString("hex");
-  writeWhole(keysFile(dir), { ...readKeys(dir), link: { hash: hash(code).toString("hex"), until: now + LINK_MS } });
+  writeWhole(keysFile(dir), { ...readKeys(dir), link: { hash: hash(code).toString("hex"), until: now + LINK_MS, by } });
   return code;
 }
 
@@ -88,6 +103,7 @@ export function removeDevice(dir, name) {
   const keys = readKeys(dir);
   if (!Object.hasOwn(keys.devices, name)) return false;
   delete keys.devices[name];
+  if (keys.link?.by === name) keys.link = null;
   writeWhole(keysFile(dir), keys);
   return true;
 }
@@ -387,13 +403,22 @@ export async function start(dir) {
   /** Gives the device that has the link a key of its own. Nothing else can come between here. */
   function welcome(key, name) {
     if (!fits(key)) return [401, { error: "the link was used or is too old" }];
-    const { devices } = readKeys(dir);
+    const { devices, link } = readKeys(dir);
     if (Object.hasOwn(devices, name)) return [409, { error: "it already has a device with that name" }];
     if (Object.keys(devices).length >= MOST_LISTS) return [409, { error: `it already has ${MOST_LISTS} devices` }];
     const own = randomBytes(32).toString("hex");
-    writeWhole(keysFile(dir), { link: null, devices: { ...devices, [name]: { hash: hash(own).toString("hex"), since: Date.now() } } });
+    writeWhole(keysFile(dir), { link: null, devices: { ...devices, [name]: { hash: hash(own).toString("hex"), since: Date.now(), adds: !link.by && name.startsWith("pc-") } } });
     log("connected:", name);
-    return [200, { why: "", key: own }];
+    return [200, { why: "", key: own, messages: `${cfg.ntfy.replace(/\/+$/, "")}/${cfg.topic}` }];
+  }
+  /** Makes a link for a phone, which a PC shows as a code to scan. */
+  function invite(name) {
+    const { devices } = readKeys(dir);
+    if (!devices[name]?.adds) return [403, { error: "only a PC that was connected with a link from the server itself can add a phone" }];
+    if (Object.keys(devices).length >= MOST_LISTS) return [409, { error: `it already has ${MOST_LISTS} devices` }];
+    // `setup.mjs` may have changed them since the start.
+    const { address, page } = settings(dir).cfg;
+    return [200, { why: "", key: newLink(dir, Date.now(), name), address, page, devices: Object.keys(devices).length }];
   }
   /** The wrong keys of each address: how many, and when its minute ends. The oldest is first. */
   const tries = new Map();
@@ -455,6 +480,7 @@ export async function start(dir) {
       if (s.outbox.length > 0) send();
       return answer(200, { why: "" });
     }
+    if (req.method === "POST" && req.url === "/invite" && who.name) return answer(...invite(who.name));
     const name = /^\/alerts\/([a-z0-9-]{1,40})$/.exec(req.url)?.[1];
     if (name && req.method === "DELETE" && (who.old || who.name === name)) {
       // Older apps have a list, and the others a key.
@@ -490,7 +516,7 @@ export async function start(dir) {
       if (!takeShared(sharer, sent, deleted)) return answer(409, { error: `it already has ${MOST_ALERTS} alerts` });
       const text = uncovered(s.shared.alerts);
       const gone = new Set(s.shared.gone);
-      const both = { alerts: s.shared.alerts, gone: uids.filter((x) => gone.has(x)) };
+      const both = { alerts: s.shared.alerts, gone: uids.filter((x) => gone.has(x)), devices: Object.keys(readKeys(dir).devices).length };
       return answer(200, text === CONNECTING ? { why: "", busy: true, ...both } : { why: text, ...both });
     }
     answer(404, { error: "it doesn't know that question" });
@@ -509,7 +535,7 @@ export async function start(dir) {
   });
   server.requestTimeout = 30_000;
   await new Promise((resolve, reject) => {
-    server.once("error", reject);
+    server.once("error", (e) => { clearInterval(beat); reject(e); });
     if (cfg.host) server.listen(cfg.port, cfg.host, resolve); else server.listen(cfg.port, resolve);
   });
   log("started on port", server.address().port, "with", waiting().length, "alerts waiting");

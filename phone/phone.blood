@@ -63,6 +63,13 @@ pub fn Phone.start(mut p: Phone, saved: [(str, str)], clocks: Vec<charts.chart.S
     p.sheet.prefer(.Instant)
 }
 
+/// The page was opened with this after the # of its address, as in the code that the Windows app shows.
+pub fn Phone.scanned(mut p: Phone, text: str, now_ms: i64) {
+    p.s.now_ms = now_ms
+    p.s.scanned(text)
+    p.stale = true
+}
+
 fn Phone.scan(p: Phone) -> charts.desk.Scan {
     let out = charts.desk.Scan {}
     for i in 0..p.scripts.len() {
@@ -321,6 +328,8 @@ fn Phone.keep(mut p: Phone, name: str, text: str) {
 fn Phone.run_errands(mut p: Phone) {
     let errand: Option<charts.desk.Errand> = std.mem.replace(mut p.s.errand, .None)
     if errand is .Some(e) { p.net.asks.push(Ask { what: "choose", name: match e { .Candles => "candles", .Script => "script" } }) }
+    let visit: Option<str> = std.mem.replace(mut p.s.visit, .None)
+    if visit is .Some(link) { p.net.asks.push(Ask { what: "visit", url: link }) }
     let forget: Option<str> = std.mem.replace(mut p.s.forget, .None)
     if forget is .Some(file) {
         p.scripts.retain(|x| x.file != file)

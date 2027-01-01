@@ -6,24 +6,34 @@ You run it yourself, on anything that stays on: an old PC, a Raspberry Pi, a hom
 
 ## Set it up
 
-**1. Start the server.** Get this repository and open a terminal in the folder `server`. With [Node](https://nodejs.org) 22 or newer:
+You need [Node](https://nodejs.org) 22 or newer, and [Tailscale](https://tailscale.com) on the computer and the phone, signed in to the same account. Tailscale lets your own devices reach the server, and nobody else.
+
+**1. On the PC,** get this repository, open a terminal in the folder `server` and run:
 
 ```sh
-node server.mjs
+node setup.mjs --app C:\path\to\BloodCharts.exe
 ```
 
-Or with Docker:
+It runs the server, gives it a private address, and opens Blood Charts connected to it. The first time, Tailscale has you allow that on a page, which makes the computer's name in Tailscale public. Without `--app` it shows a link to paste in Blood Charts instead, under **Alarm server**. On Windows it asks whether to start with the PC from then on; `node setup.mjs autostart off` ends that.
+
+**2. Add your phone.** In Blood Charts open **Alarm server**, choose **Add a phone** and scan the code with the phone's camera. Tap **Connect** on the page that opens.
+
+**3. For the messages,** install the [ntfy app](https://ntfy.sh/docs/subscribe/phone/) on the phone and choose **Open in ntfy** on the page. On an iPhone that may do nothing: subscribe to the topic that it shows.
+
+Then try **Send a test message**.
+
+### By hand, or with Docker
+
+`node server.mjs` only runs the server. In Docker:
 
 ```sh
 docker compose up -d --build
 docker compose exec alarms node server.mjs link
 ```
 
-Either way it shows a **topic** and a **link**. The link connects one device, once, within an hour. Run `node server.mjs link` for a new one, with `docker compose exec alarms` before it in Docker.
+Either way it shows a **topic** for ntfy and a **link**. The link connects one device, once, within an hour. Run `node server.mjs link` for a new one, with `docker compose exec alarms` before it in Docker. In Blood Charts, open **Alarm server** under the alerts. Paste the link with your server's [`https` address](#the-https-address) in place of `ADDRESS`, and choose **Connect**. On the server's own computer, `http://127.0.0.1:8787/#…` works too. Make a new link for each PC; phones can come through **Add a phone**.
 
-**2. On your phone,** install the [ntfy app](https://ntfy.sh/docs/subscribe/phone/) and subscribe to the topic.
-
-**3. In Blood Charts,** open **Alarm server** under the alerts. Paste the link with your server's [`https` address](#the-https-address) in place of `ADDRESS`, and choose **Connect**. On the server's own computer, `http://127.0.0.1:8787/#…` works too. Then try **Send a test message**. Make a new link for each device.
+### Sharing
 
 All PCs and phones that connect share one list of alerts. What you add, delete or dismiss on one changes on the others within about 15 seconds, or when the app is next opened there. Up to ten devices can connect.
 
@@ -31,17 +41,19 @@ Connecting a device adds its alerts to the shared list, so the same alert made o
 
 ## The https address
 
-Without `https`, others on the way could read your alerts and the device's key, so the app refuses to connect. A new server can only be reached from its own computer until you put one of these in front:
+Without `https`, others on the way could read your alerts and the device's key, so the app refuses to connect. A new server can only be reached from its own computer until one of these is in front:
 
-- **[Tailscale](https://tailscale.com)**, without opening anything to the internet. With it on the server and on your phone, run `tailscale serve --bg 8787` on the server. Use the `https://….ts.net` address that it shows, on the PC too. Your browser may ask whether the page may reach your local network: allow it.
-- **Your own domain**, with a web server such as [Caddy](https://caddyserver.com) in front: `caddy reverse-proxy --from alarms.example.com --to localhost:8787`.
+- **[Tailscale](https://tailscale.com)**, without opening anything to the internet. `setup.mjs` does this. By hand, run `tailscale serve --bg 8787` on the server. Use the `https://….ts.net` address that it shows, on the PC too. Your browser may ask whether the page may reach your local network: allow it.
+- **Your own domain**, with a web server such as [Caddy](https://caddyserver.com) in front: `caddy reverse-proxy --from alarms.example.com --to localhost:8787`. Put the address in `config.json` as `address`, and `setup.mjs` leaves it alone.
 
 Don't open port 8787 to the internet itself. Tailscale is the safer one, because only your own devices reach the server at all.
 
 ## Keep it safe
 
 - **Each device has a key of its own.** `node server.mjs devices` shows them, and `node server.mjs remove NAME` ends the access of one that you lost, without touching the others. Its alerts stay on your other devices. The server only keeps a hash of each key.
-- **A link that wasn't used yet** lets anyone connect who has it, and then see and change your alerts. Don't share it or a picture of it. A new link ends the one before.
+- **A link that wasn't used yet** lets anyone connect who has it, and then see and change your alerts. Don't share it or a picture of it. A new link ends the one before. The code under **Add a phone** is such a link.
+- **Only a PC** that connected with a link from the server itself can add phones. A phone can't let others in.
+- **The phone asks** before it connects to what it scanned. Only agree if the code is from your own PC.
 - **The topic** lets anyone read your messages, and so can whoever runs the ntfy server. New servers therefore send messages that don't say which alert went off. For messages with the pair and the price, set `private` to `false`, if possible with your own ntfy server.
 - **On a PC** the key is kept so that only your Windows account can read it. On a phone it is in the browser's storage for the page, which has no such protection. A program that runs as you on the PC, or someone with your unlocked phone, can get at the alerts. Remove that device then.
 - **The phone page** comes from GitHub. Whoever controls its account could change the page and use your device's key.
@@ -73,6 +85,8 @@ They are in `config.json`, in the folder `data` beside the server, or in the Doc
 | `key` | Only on servers from before 1.7: the one key of devices with an older Blood Charts |
 | `private` | `true` for messages that don't say which alert went off, as on new servers |
 | `topic` | The ntfy topic |
+| `address` | The server's `https` address, which goes into the code for phones. `setup.mjs` fills it in. |
+| `page` | The phone version that the code opens, <https://bloodcharts.github.io/> unless you change it |
 | `port` | 8787, unless you change it. With Docker, change the first number under `ports` in `compose.yaml` instead. |
 | `host` | The address it listens on, `"127.0.0.1"` on new servers, so that only what runs on the same computer reaches it, such as Tailscale or Caddy. Empty is all of them. In Docker, `compose.yaml` decides this instead. |
 | `ntfy` | Your own ntfy server, such as `https://ntfy.example.com` |
@@ -81,14 +95,15 @@ They are in `config.json`, in the folder `data` beside the server, or in the Doc
 
 ## For developers
 
-`rules.mjs` decides when an alert goes off, with the same rules as [`pkg/alerts`](../pkg/alerts/alerts.blood); keep them the same. `server.mjs` does the rest. There are no packages to install. Run the tests with `node --test server.test.mjs`.
+`rules.mjs` decides when an alert goes off, with the same rules as [`pkg/alerts`](../pkg/alerts/alerts.blood); keep them the same. `server.mjs` does the rest, and `setup.mjs` sets it up. There are no packages to install. Run the tests with `node --test server.test.mjs`.
 
 Every request but `GET /` needs the header `Authorization: Bearer KEY`, with the key of that device. It only gets at its own NAME. `devices.json` has the hashes of the keys.
 
 | Request | Does |
 |---|---|
-| `POST /join` | With the code of a link as the key and `{"name": "NAME"}`: answers with the device's own `key`. The code then no longer works. |
-| `PUT /shared/NAME` | Adds a device's alerts to the shared list, `{"alerts": […], "gone": […]}`. Each has a `uid`, and `gone` has the `uid` of those deleted there. The answer has the whole list in `alerts`, those of this device that were deleted elsewhere in `gone`, and `why` and `busy` as below. |
+| `POST /join` | With the code of a link as the key and `{"name": "NAME"}`: answers with the device's own `key`, and in `messages` where ntfy has its topic. The code then no longer works. |
+| `POST /invite` | For a PC that may add phones: answers with the code of a new link as `key`, and with `address`, `page` and how many `devices` there are |
+| `PUT /shared/NAME` | Adds a device's alerts to the shared list, `{"alerts": […], "gone": […]}`. Each has a `uid`, and `gone` has the `uid` of those deleted there. The answer has the whole list in `alerts`, those of this device that were deleted elsewhere in `gone`, how many `devices` there are, and `why` and `busy` as below. |
 | `PUT /alerts/NAME` | For Blood Charts 1.6 and older, with the one key of older servers: replaces a device's own list, `{"alerts": […]}`. The answer's `why` is empty, or says why they aren't watched. `busy` means that it is still connecting to Binance. |
 | `DELETE /alerts/NAME` | Forgets the device and its key |
 | `POST /test` | Sends a test message |

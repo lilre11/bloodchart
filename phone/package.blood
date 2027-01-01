@@ -4,7 +4,7 @@
 Package {
     name: "charts.phone"
     caps: []
-    ffi: Ffi { symbols: ["room", "start", "frame", "touch", "wheel", "hover", "key", "menu", "paint", "words", "field", "type_in", "asks", "answer", "live", "stream", "file_came", "shared"] }
+    ffi: Ffi { symbols: ["room", "start", "frame", "touch", "wheel", "hover", "key", "menu", "paint", "words", "field", "type_in", "scanned", "asks", "answer", "live", "stream", "file_came", "shared"] }
     deps: [
         Dep { name: "charts.core", caps: [] }
         Dep { name: "charts.alerts", caps: [] }

@@ -14,18 +14,29 @@ const FIRED_SENT: u64 = 40
 /// Most deleted alerts that are kept to tell the server. It takes no more at once.
 const MOST_GONE: u64 = 1000
 
+/// While a code to scan shows, to notice soon that a phone came.
+const INVITED_AGAIN_MS: i64 = 3000
+/// How long the code of a phone can be used, a little less than on the server.
+const INVITE_MS: i64 = 3_500_000
+/// How wide the code is at most, in the panel beside the charts.
+const CODE_W: f64 = 228.0
+
 /// The user's alarm server, with the name this device has there. Without one, `address` is empty.
+/// `messages` is where ntfy has its messages.
 @derive(Eq, Show, std.Json)
-pub struct Server { pub address: str = "", pub key: str = "", pub name: str = "" }
+pub struct Server { pub address: str = "", pub key: str = "", pub name: str = "", pub messages: str = "" }
+
+/// A link for a phone: the code to scan, until when it works, and how many devices there were before.
+pub struct Invite { code: Qr, until_ms: i64, devices: u64 }
 
 /// A request to the alarm server. The key goes in the header `Authorization: Bearer KEY`.
 @derive(Eq, Show)
 pub struct Post { pub method: str, pub url: str, pub key: str, pub body: str = "" }
 
-/// What a request is about: connecting, the alerts, by what they wait for, a message to try, or goodbye. The
-/// answer to an old one doesn't matter any more.
+/// What a request is about: connecting, the alerts, by what they wait for, a message to try, a link for a
+/// phone, or goodbye. The answer to an old one doesn't matter any more.
 @derive(Eq, Show)
-enum Parcel { Join, Alerts(str), Test, Bye, Old }
+enum Parcel { Join, Alerts(str), Test, Invite, Bye, Old }
 
 /// What is saved about alarm servers: the one in use, those that must still forget this device, and the
 /// shared alerts that were deleted here and that the one in use hasn't heard of.
@@ -63,6 +74,13 @@ pub struct Courier {
     /// A message to try was asked for, and what became of the last one.
     trying: bool = false
     tried: str = ""
+    /// A link for a phone was asked for, why there is none, and the one that shows.
+    inviting: bool = false
+    invite_why: str = ""
+    invite: Option<Invite> = .None
+    /// The link that this phone scanned, until the user says whether to use it, and whether that just worked.
+    offer: Option<str> = .None
+    fresh: bool = false
     /// Servers that must forget this device. A failure is tried again as with the alerts.
     leaving: Vec<Server> = []
     bye_ms: i64 = 0
@@ -84,7 +102,7 @@ struct Hello { name: str }
 struct SentList { alerts: Vec<SentAlert>, gone: Vec<str> }
 /// `alerts` is the whole shared list, and `gone` those of this device that were deleted on another.
 @derive(std.Json)
-struct Reply { key: str = "", why: str = "", error: str = "", busy: bool = false, alerts: Option<Vec<SentAlert>> = .None, gone: Vec<str> = [] }
+struct Reply { key: str = "", messages: str = "", address: str = "", page: str = "", devices: u64 = 0, why: str = "", error: str = "", busy: bool = false, alerts: Option<Vec<SentAlert>> = .None, gone: Vec<str> = [] }
 
 /// The address and the key in a link like `http://192.168.1.5:8787/#KEY`, or `.None`.
 pub fn parse_link(text: str) -> Option<(str, str)> {
@@ -97,6 +115,27 @@ pub fn parse_link(text: str) -> Option<(str, str)> {
     for b in std.bytes.of_str(address) { if b <= ' ' || b > '~' || b == '"' || b == '?' || b == '@' || b == '\\' { return .None } }
     if !is_key(parts[1]) { return .None }
     .Some((address, parts[1].clone()))
+}
+
+/// The link in what a phone scanned, `a.example:8443/KEY`, which comes after the # of the page's address.
+/// Without another # and always with https, because phones may cut off or refuse the rest.
+fn scanned_link(text: str) -> Option<str> {
+    let parts = text.trim().split("/")
+    if parts.len() < 2 { return .None }
+    let link = "https://${std.text.join(parts[0..parts.len() - 1].to_vec(), "/")}/#${parts[parts.len() - 1]}"
+    if parse_link(link) is .None { return .None }
+    .Some(link)
+}
+
+/// What to call a server where there is little room.
+fn host_of(address: str) -> str { if address.starts_with("https://") { address[8..address.len()].clone() } else { address.clone() } }
+
+/// Where a phone opens ntfy on the topic of the messages, or empty if that can't be.
+fn ntfy_link(messages: str) -> str {
+    for b in std.bytes.of_str(messages) { if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == ':' || b == '/') { return "" } }
+    if messages.starts_with("https://") { "ntfy://${messages[8..messages.len()]}?display=Blood+Charts" }
+    else if messages.starts_with("http://") { "ntfy://${messages[7..messages.len()]}?display=Blood+Charts&secure=false" }
+    else { "" }
 }
 
 fn is_key(text: str) -> bool {
@@ -227,6 +266,11 @@ pub fn State.next_post(mut s: State) -> Option<Post> {
         s.courier.out = .Some(.Test)
         return .Some(Post { method: "POST", url: "${to.address}/test", key: to.key.clone() })
     }
+    if s.courier.inviting {
+        s.courier.inviting = false
+        s.courier.out = .Some(.Invite)
+        return .Some(Post { method: "POST", url: "${to.address}/invite", key: to.key.clone() })
+    }
     let due = s.now_ms >= s.courier.again_ms
     if (!s.courier.changed && !due) || !s.sendable() { return .None }
     if !s.courier.old { s.name_alerts() }
@@ -255,6 +299,7 @@ pub fn State.parting(mut s: State) -> Option<Post> {
     s.courier.again_ms = 0
     s.courier.joining = .None
     s.courier.trying = false
+    s.courier.inviting = false
     s.courier.bye_ms = std.i64.MAX
     s.next_post()
 }
@@ -276,12 +321,19 @@ pub fn State.posted_back(mut s: State, status: u32, text: str) {
         .Old => {}
         .Join => {
             let .Some(to) = std.mem.replace(mut s.courier.joining, .None) else { return }
-            let own = if reply is .Some(r) { r.key.clone() } else { "" }
-            if took && is_key(own) { s.courier.server = Server { address: to.address.clone(), key: own, name: to.name.clone() } }
+            let (own, messages) = if reply is .Some(r) { (r.key.clone(), r.messages.clone()) } else { ("", "") }
+            let offered = s.courier.offer is .Some(_)
+            let keyed = took && is_key(own)
             // A server from before devices had keys of their own. Its link has the key for all of them.
-            else if status == 404 && reply is .Some(_) {
-                s.courier.server = to
-                s.courier.old = true
+            let old = !keyed && status == 404 && reply is .Some(_)
+            if keyed || old {
+                // Only now is the one before left.
+                let open = s.courier.open
+                s.part()
+                s.courier.open = open
+                s.courier.server = if keyed { Server { address: to.address.clone(), key: own, name: to.name.clone(), messages } } else { to }
+                s.courier.old = old
+                s.courier.fresh = offered
             } else {
                 s.courier.link_why = if status == 401 { "This link was used already, or is older than an hour. Make a new one on the server." } else if took { "That address isn't an alarm server." } else { "Not connected: $why." }
                 return
@@ -302,6 +354,7 @@ pub fn State.posted_back(mut s: State, status: u32, text: str) {
                 s.courier.bye_wait_ms = std.num.min<i64>(s.courier.bye_wait_ms * 2, SEND_AGAIN_MS)
             }
         }
+        .Invite => s.invited(took, status, reply, why)
         .Test => s.courier.tried = if why.is_empty() { "Sent. Look at your phone." } else { "Not sent: $why" }
         .Alerts(key) => {
             // A server from before alerts were shared is asked at once in the way that it knows. One that
@@ -320,6 +373,11 @@ pub fn State.posted_back(mut s: State, status: u32, text: str) {
                 s.courier.gone = s.courier.gone[s.courier.told..s.courier.gone.len()].to_vec()
                 s.take_shared(list, r.gone)
                 if same { key = s.sent_alerts().0 } else { s.courier.changed = true }
+                let came = if s.courier.invite is .Some(i) { r.devices > i.devices } else { false }
+                let late = if s.courier.invite is .Some(i) { s.now_ms >= i.until_ms } else { false }
+                if came { s.courier.tried = "The new device is connected." }
+                if late && !came { s.courier.invite_why = "That code is too old now. Make a new one." }
+                if came || late { s.courier.invite = .None }
             } else if took { s.courier.shares = false }
             s.courier.why = why.clone()
             s.courier.down = !took
@@ -327,13 +385,66 @@ pub fn State.posted_back(mut s: State, status: u32, text: str) {
             s.courier.covered = if took { .Some(key) } else { .None }
             if why.is_empty() {
                 s.courier.wait_ms = SEND_RETRY_MS
-                s.courier.again_ms = s.now_ms + if busy { SEND_RETRY_MS } else if s.courier.shares { SHARE_AGAIN_MS } else { SEND_AGAIN_MS }
+                s.courier.again_ms = s.now_ms + if busy { SEND_RETRY_MS } else if s.courier.invite is .Some(_) { INVITED_AGAIN_MS } else if s.courier.shares { SHARE_AGAIN_MS } else { SEND_AGAIN_MS }
             } else {
                 s.courier.again_ms = s.now_ms + s.courier.wait_ms
                 s.courier.wait_ms = std.num.min<i64>(s.courier.wait_ms * 2, SEND_AGAIN_MS)
             }
         }
     }
+}
+
+/// Shows the link that the server made for a phone, or says why there is none.
+fn State.invited(mut s: State, took: bool, status: u32, reply: Option<Reply>, why: str) {
+    let .Some(r) = reply else {
+        s.courier.invite_why = "No code: $why."
+        return
+    }
+    if !took || !is_key(r.key) {
+        s.courier.invite_why = if status == 404 { "Update the alarm server first, and then connect this PC to it again." } else { "No code: ${if took { "the server sent none" } else { why }}." }
+        return
+    }
+    // The server may not know its address, when it isn't Tailscale's. This PC may use the same.
+    let address = if r.address.is_empty() { s.courier.server.address.clone() } else { r.address.clone() }
+    if !address.starts_with("https://") {
+        s.courier.invite_why = "Phones can't reach your alarm server yet. Run its setup.mjs, which gives it an https address."
+        return
+    }
+    let code: Option<Qr> = if r.page.starts_with("https://") && parse_link("$address/#${r.key}") is .Some(x) { qr("${r.page}#${host_of(x.0)}/${x.1}") } else { .None }
+    let .Some(q) = move code else {
+        s.courier.invite_why = "No code: the server's address can't be used."
+        return
+    }
+    s.courier.invite = .Some(Invite { code: q, until_ms: s.now_ms + INVITE_MS, devices: r.devices })
+    s.courier.tried = ""
+    s.courier.again_ms = s.now_ms + INVITED_AGAIN_MS
+}
+
+/// A phone opened the page with what it scanned after the #. Nothing happens before the user agrees, because
+/// anyone can make such a code.
+pub fn State.scanned(mut s: State, text: str) {
+    let .Some(link) = scanned_link(text) else { return }
+    let same = if parse_link(link) is .Some(x) { x.0 == s.courier.server.address } else { false }
+    s.courier.offer = if same { .None } else { .Some(link) }
+    s.courier.fresh = same
+    s.courier.link_why = ""
+    s.sheet = .Shut
+    let _ = s.on(.Tab(.Watch))
+    let _ = s.on(.Sheet(.Side))
+}
+
+/// Connects a PC with a link that `setup.mjs` gave the program. It does so by itself only for a server on the
+/// same computer.
+pub fn State.connect(mut s: State, link: str) {
+    let .Some((address, _)) = parse_link(link) else { return }
+    if s.courier.server.address == address { return }
+    s.courier.open = true
+    if !s.courier.server.address.is_empty() {
+        s.trouble = "Blood Charts is connected to another alarm server. Disconnect from it first."
+        return
+    }
+    s.courier.link = link.clone()
+    if !address.starts_with("https://") { s.join() }
 }
 
 /// When there may be something to send although nothing changed, or 0.
@@ -362,17 +473,15 @@ fn State.join(mut s: State) {
         s.courier.link_why = "The link has to start with https://, or others on the way could read your alerts"
         return
     }
-    let (open, out) = (s.courier.open, s.courier.ignored())
     let to = Server { address, key, name: "${if s.small { "phone" } else { "pc" }}-${s.now_ms}" }
-    s.courier = Courier { joining: .Some(to), link: s.courier.link.clone(), open, out, leaving: s.courier.leaving.clone() }
-    s.resave = true
+    s.courier.joining = .Some(to)
+    s.courier.link_why = ""
 }
 
-/// Leaves the server, which must then forget the alerts.
+/// Leaves the server, if there is one, which must then forget the alerts.
 fn State.part(mut s: State) {
-    if s.courier.server.address.is_empty() { return }
     let leaving = s.courier.leaving.clone()
-    leaving.push(s.courier.server.clone())
+    if !s.courier.server.address.is_empty() { leaving.push(s.courier.server.clone()) }
     s.courier = Courier { leaving, open: true, out: s.courier.ignored() }
     s.resave = true
 }
@@ -394,6 +503,54 @@ pub fn State.server_note(s: State) -> (str, bool) {
     let watches = if stocks { if others { "Your alarm server watches these too, but not the stocks." } else { "Your alarm server can't watch stocks." } }
     else if others { "Your alarm server watches these too." } else { "Your alarm server is connected." }
     ("$watches${if s.courier.shares { " Your other devices on it have the same alerts." } else { "" }}", false)
+}
+
+/// The code of a link, dark on white in every theme, as readers want it.
+fn draw_code(q: Qr, mut v: ui.View<Msg>) {
+    let each = (CODE_W / (q.side + 8).to_f64()).floor()
+    let all = (each * (q.side + 8).to_f64()).to_f32()
+    v.row("code row", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        v.stack("code", ui.Box { w: .Fixed { pt: all }, h: .Fixed { pt: all } }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: all, h: all }, fill: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, radius: 4.0 })
+            for y in 0..q.side {
+                let x: u64 = 0
+                while x < q.side {
+                    let from = x
+                    while x < q.side && q.dark[y * q.side + x] { x += 1 }
+                    if x > from { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: ((from + 4).to_f64() * each).to_f32(), y: ((y + 4).to_f64() * each).to_f32(), w: ((x - from).to_f64() * each).to_f32(), h: each.to_f32() }, fill: ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }) }
+                    x += 1
+                }
+            }
+        }
+        v.describe_image("A code for the phone to scan")
+    }
+}
+
+/// What a phone asks after it scanned a code, and what is left to do then. Above everything else in the panel.
+fn draw_offer(s: State, mut v: ui.View<Msg>) {
+    let c = s.courier
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    if c.offer is .Some(link) {
+        let address = if parse_link(link) is .Some(x) { host_of(x.0) } else { "" }
+        heading("offer title", "Connect this phone?", mut v)
+        aside("offer", "To the alarm server at $address. It will get the alerts on this phone, and can change them. Only connect if the code is from your own PC.", dim, mut v)
+        if !c.server.address.is_empty() { aside("offer leaves", "This phone then leaves ${host_of(c.server.address)}.", dim, mut v) }
+        if !c.link_why.is_empty() { aside("offer why", c.link_why, bad, mut v) }
+        if c.joining is .Some(_) { aside("offer joining", "Connecting", dim, mut v) }
+        else { full_button("offer yes", "Connect", .Primary, .ServerOffer(true), mut v) }
+        full_button("offer no", "Not now", .Secondary, .ServerOffer(false), mut v)
+    } else if c.fresh {
+        heading("offer title", "This phone is connected", mut v)
+        if !c.server.messages.is_empty() {
+            aside("fresh", "For messages while this page is closed, install the app ntfy, and then open your topic in it.", dim, mut v)
+            full_button("fresh ntfy", "Open in ntfy", .Primary, .ServerMessages, mut v)
+            aside("fresh topic", "If nothing opens, subscribe to this in ntfy: ${host_of(c.server.messages)}", dim, mut v)
+        }
+        full_button("fresh done", "Done", .Secondary, .ServerOffer(false), mut v)
+    } else { return }
+    v.spacer("after offer", .Fill, .Fixed { pt: 8.0 })
+    ui.kit.divider_h(mut v, "offer rule", .Dark)
 }
 
 /// The alarm server's part of the panel, under the alerts.
@@ -424,6 +581,15 @@ fn draw_server(s: State, mut v: ui.View<Msg>) {
     aside("server at", c.server.address, dim, mut v)
     if c.old { aside("server old", "This device has a list of its own there. To have the same alerts on all your devices, update the server, disconnect here and connect with a new link.", dim, mut v) }
     if !c.tried.is_empty() { aside("server said", c.tried, if c.tried.starts_with("Not") { bad } else { dim }, mut v) }
+    if c.invite is .Some(i) {
+        draw_code(i.code, mut v)
+        aside("invite how", "Scan this with the phone's camera. It connects one phone, within an hour. Don't show it to others.${if c.server.address.contains(".ts.net") || !c.server.address.starts_with("https://") { " Tailscale has to be on there." } else { "" }}", dim, mut v)
+        full_button("invite done", "Hide the code", .Secondary, .ServerInvite(false), mut v)
+    } else if !s.small && !c.old {
+        if !c.invite_why.is_empty() { aside("invite why", c.invite_why, bad, mut v) }
+        full_button("invite", "Add a phone", .Secondary, .ServerInvite(true), mut v)
+    }
+    if s.small && !c.server.messages.is_empty() && !c.fresh { full_button("ntfy", "Open in ntfy", .Secondary, .ServerMessages, mut v) }
     full_button("test", "Send a test message", .Secondary, .ServerTest, mut v)
     full_button("part", "Disconnect", .Secondary, .ServerPart, mut v)
 }

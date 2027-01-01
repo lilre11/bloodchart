@@ -473,3 +473,18 @@ test "a screen reader hears of each alert once" {
     let told = asked(mut p, "say")
     assert told.len() == 1 && told[0].text == "Picture saved"
 }
+
+test "a scanned code connects after a tap, and ntfy opens on the topic" {
+    let p = opened([])
+    p.scanned("a.example/0123456789abcdef", NOW + 10)
+    let _ = p.frame(390.0, 760.0, NOW + 20)
+    assert shows(p, "Connect this phone?") && asked(mut p, "send").is_empty()
+    assert hit(mut p, "Connect", NOW + 100)
+    let sent = asked(mut p, "send")
+    assert sent.len() == 1 && sent[0].url == "https://a.example/join"
+    p.answer(sent[0].id, 200, "{\"why\":\"\",\"key\":\"fedcba9876543210\",\"messages\":\"https://ntfy.sh/charts-1\"}", NOW + 200)
+    let _ = p.frame(390.0, 760.0, NOW + 210)
+    assert hit(mut p, "Open in ntfy", NOW + 300)
+    let _ = p.frame(390.0, 760.0, NOW + 310)
+    assert asked(mut p, "visit").len() == 1 && hit(mut p, "Done", NOW + 400)
+}

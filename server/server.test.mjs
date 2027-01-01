@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { MINUTE, check, level, merge, message, opening, readAlerts, readGone, share } from "./rules.mjs";
-import { newLink, removeDevice, start } from "./server.mjs";
+import { newLink, readKeys, removeDevice, start } from "./server.mjs";
+import { freePort, served, share as address, startupText } from "./setup.mjs";
 
 const bar = (m, low, high, close, closed) => ({ open_ms: m * MINUTE, high, low, close, closed });
 const flat = (price) => ({ a_ms: 0, a: price, b_ms: 1, b: price, log: false });
@@ -471,11 +472,11 @@ test("the first run makes up a topic and a link and is closed to others, and a w
   const lines = [];
   const shown = t.mock.method(console, "log", (...x) => lines.push(x.join(" ")));
   // The usual port may be taken here, and then it still has its settings.
-  await start(dir).then((app) => app.stop(), () => {});
+  const ran = await start(dir).then(async (app) => { await app.stop(); return true; }, () => false);
   shown.mock.restore();
   const made = JSON.parse(readFileSync(file, "utf8"));
   assert.deepEqual([made.key, made.host, made.private], [undefined, "127.0.0.1", true]);
-  assert.match(lines.join(), /https:\/\/ADDRESS\/#[0-9a-f]{48}/);
+  if (ran) assert.match(lines.join(), /https:\/\/ADDRESS\/#[0-9a-f]{48}/);
   assert.match(made.topic, /^charts-[0-9a-f]{24}$/);
 });
 
@@ -612,4 +613,83 @@ test("lists that came with the old key go when that is taken away", async (t) =>
     writeFileSync(path.join(dir, "config.json"), JSON.stringify(rest));
   });
   assert.deepEqual(saved().lists, {});
+});
+
+test("a PC that was connected here can add a phone, but a phone can't add anything", async (t) => {
+  const { dir, ask } = await rig(t, { address: "https://pc.example.ts.net" });
+  const pc = await join(ask, dir, "pc-1");
+  const got = await ask("POST", "/invite", undefined, pc);
+  assert.deepEqual([got.code, got.address, got.page, got.devices], [200, "https://pc.example.ts.net", "https://bloodcharts.github.io/", 1]);
+  const phone = await ask("POST", "/join", { name: "phone-1" }, got.key);
+  assert.equal(phone.code, 200);
+  assert.match(phone.messages, /^http:\/\/127\.0\.0\.1:\d+\/t$/);
+  assert.equal((await ask("PUT", "/shared/phone-1", { alerts: [] }, phone.key)).devices, 2);
+  assert.equal((await ask("POST", "/join", { name: "phone-2" }, got.key)).code, 401);
+  assert.equal((await ask("POST", "/invite", undefined, phone.key)).code, 403);
+  assert.equal((await ask("POST", "/invite")).code, 404, "the one key of older servers");
+  assert.equal((await ask("POST", "/invite", undefined, "0".repeat(64))).code, 401);
+  // Not by calling itself a PC either.
+  const other = await ask("POST", "/join", { name: "pc-2" }, (await ask("POST", "/invite", undefined, pc)).key);
+  assert.equal((await ask("POST", "/invite", undefined, other.key)).code, 403);
+});
+
+test("the link of a device that is removed goes with it", async (t) => {
+  const { dir, ask } = await rig(t);
+  const pc = await join(ask, dir, "pc-1");
+  const { key } = await ask("POST", "/invite", undefined, pc);
+  removeDevice(dir, "pc-1");
+  assert.equal(readKeys(dir).link, null);
+  assert.equal((await ask("POST", "/join", { name: "phone-1" }, key)).code, 401);
+});
+
+test("no more phones than there is room for", async (t) => {
+  const { dir, ask } = await rig(t);
+  const pc = await join(ask, dir, "pc-1");
+  for (let i = 0; i < 9; i++) await join(ask, dir, `phone-${i}`);
+  assert.equal((await ask("POST", "/invite", undefined, pc)).code, 409);
+});
+
+/** Tailscale's command with these settings. It answers as the real one does. */
+function tail(config, { state = "Running", asks = false } = {}) {
+  const calls = [];
+  return { calls, call: async (args, hear) => {
+    calls.push(args.join(" "));
+    if (args[0] === "status") return { code: 0, out: JSON.stringify({ BackendState: state }) };
+    if (args[1] === "status") return { code: 0, out: JSON.stringify(config) };
+    if (asks) { hear("Serve is not enabled on your tailnet.\nTo enable, visit:\n"); hear("To enable, visit:\n\n  https://login.tailscale.com/f/serve?node=x\n"); hear("https://login.tailscale.com/f/serve?node=x\n."); }
+    const port = /^--https=(\d+)$/.exec(args[2])[1];
+    (config.TCP ??= {})[port] = { HTTPS: true };
+    (config.Web ??= {})[`pc.x.ts.net:${port}`] = { Handlers: { "/": { Proxy: `http://127.0.0.1:${args[3]}` } } };
+    return { code: 0, out: "" };
+  } };
+}
+const site = (port, to) => ({ TCP: { [port]: { HTTPS: true } }, Web: { [`pc.x.ts.net:${port}`]: { Handlers: { "/": { Proxy: to } } } } });
+
+test("setting up finds an address that is free, and uses the one that is there", async () => {
+  const fresh = tail({});
+  assert.equal(await address(8787, assert.fail, fresh.call), "https://pc.x.ts.net");
+  const calls = fresh.calls.length;
+  assert.equal(await address(8787, assert.fail, fresh.call), "https://pc.x.ts.net");
+  assert(!fresh.calls.slice(calls).some((c) => c.includes("--bg")), "nothing to do the second time");
+  // What the user has there already stays.
+  const busy = tail(site(443, "http://127.0.0.1:3000"));
+  assert.equal(await address(8787, assert.fail, busy.call), "https://pc.x.ts.net:8443");
+  assert.equal(freePort({ TCP: { 443: {}, 8443: {}, 10000: {} } }), undefined);
+  assert.equal(served({}, 8787), null);
+});
+
+test("setting up says what the user has to do", async () => {
+  const said = [];
+  assert.equal(await address(8787, (x) => said.push(x), tail({}, { asks: true }).call), "https://pc.x.ts.net");
+  assert.equal(said.length, 1);
+  assert.match(said[0], /https:\/\/login\.tailscale\.com\/f\/serve\?node=x\n/);
+  await assert.rejects(address(8787, assert.fail, tail({}, { state: "NeedsLogin" }).call), /sign in/);
+  await assert.rejects(address(8787, assert.fail, async () => ({ code: -1, out: "" })), /isn't installed/);
+  const open = { ...site(443, "http://127.0.0.1:8787"), AllowFunnel: { "pc.x.ts.net:443": true } };
+  await assert.rejects(address(8787, assert.fail, tail(open).call), /whole internet/);
+});
+
+test("what starts it with Windows keeps odd folder names", () => {
+  const text = startupText("C:\\100% mine\\setup.mjs", "C:\\data");
+  assert(text.includes("100%% mine") && text.includes("--quiet") && text.includes('set "DATA='));
 });

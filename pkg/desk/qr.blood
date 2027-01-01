@@ -1,0 +1,249 @@
+/// Makes QR codes, for a phone to scan from the screen (ISO/IEC 18004). Only what a link needs: text as
+/// bytes, up to version 10, with error correction M, which still reads with 15% of it wrong.
+namespace charts.desk
+
+/// For each version: how many correction bytes a block has, how many blocks there are, and where the middles
+/// of the small squares are. The first is version 1.
+const QR_FIX: [u64; 10] = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26]
+const QR_BLOCKS: [u64; 10] = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5]
+const QR_MARKS: [[u64; 3]; 10] = [[0, 0, 0], [6, 18, 0], [6, 22, 0], [6, 26, 0], [6, 30, 0], [6, 34, 0], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]]
+
+/// A code: `dark` has `side` rows of `side` squares.
+@derive(Eq, Show)
+pub struct Qr { pub side: u64, pub dark: Vec<bool>, fixed: Vec<bool> }
+
+/// How many bytes a version has in all, with those for correction.
+fn qr_bytes(version: u64) -> u64 {
+    let bits = (16 * version + 128) * version + 64
+    if version >= 2 {
+        let marks = version / 7 + 2
+        bits -= (25 * marks - 10) * marks - 55
+        if version >= 7 { bits -= 36 }
+    }
+    bits / 8
+}
+
+/// Multiplies in the field that the correction counts in.
+fn qr_times(a: u32, b: u32) -> u32 {
+    let out: u32 = 0
+    let i: u32 = 8
+    while i > 0 {
+        i -= 1
+        out = (out << 1) ^ ((out >> 7) * 0x11D)
+        if (b >> i) & 1 == 1 { out ^= a }
+    }
+    out & 0xFF
+}
+
+/// The correction bytes of a block.
+fn qr_fix(block: [u32], count: u64) -> Vec<u32> {
+    // The divisor, without its first number, which is 1.
+    let by: Vec<u32> = []
+    for i in 0..count { by.push(if i + 1 == count { 1 } else { 0 }) }
+    let root: u32 = 1
+    for _ in 0..count {
+        for j in 0..count {
+            by[j] = qr_times(by[j], root)
+            if j + 1 < count { by[j] = by[j] ^ by[j + 1] }
+        }
+        root = qr_times(root, 2)
+    }
+    let left: Vec<u32> = []
+    for _ in 0..count { left.push(0) }
+    for x in block {
+        let factor = x ^ left[0]
+        for j in 0..count { left[j] = (if j + 1 < count { left[j + 1] } else { 0 }) ^ qr_times(by[j], factor) }
+    }
+    left
+}
+
+/// The bytes of a code of this version, or `None` if the text is too long for it.
+fn qr_data(text: str, version: u64) -> Option<Vec<u32>> {
+    let (fix, blocks) = (QR_FIX[version - 1], QR_BLOCKS[version - 1])
+    let all = qr_bytes(version)
+    let room = all - fix * blocks
+    let wide: u64 = if version < 10 { 8 } else { 16 }
+    if (4 + wide + text.len() * 8 + 7) / 8 > room { return .None }
+    let bits: Vec<bool> = []
+    for i in 0..4u64 { bits.push(i == 1) }
+    for i in 0..wide { bits.push((text.len() >> (wide - 1 - i).to_u32()) & 1 == 1) }
+    for b in std.bytes.of_str(text) { for i in 0..8u32 { bits.push((b.to_u32() >> (7 - i)) & 1 == 1) } }
+    for _ in 0..4u64 { if bits.len() < room * 8 { bits.push(false) } }
+    while bits.len() % 8 != 0 { bits.push(false) }
+    let data: Vec<u32> = []
+    for i in 0..bits.len() / 8 {
+        let byte: u32 = 0
+        for j in 0..8u64 { byte = (byte << 1) | if bits[i * 8 + j] { 1u32 } else { 0u32 } }
+        data.push(byte)
+    }
+    let pad: u32 = 0xEC
+    while data.len() < room {
+        data.push(pad)
+        pad ^= 0xEC ^ 0x11
+    }
+    // The last blocks may have one byte more. The blocks take turns.
+    let short = room / blocks
+    let shorts = blocks - room % blocks
+    let parts: Vec<Vec<u32>> = []
+    let fixes: Vec<Vec<u32>> = []
+    let at: u64 = 0
+    for i in 0..blocks {
+        let n = if i < shorts { short } else { short + 1 }
+        fixes.push(qr_fix(data[at..at + n], fix))
+        parts.push(data[at..at + n].to_vec())
+        at += n
+    }
+    let out: Vec<u32> = []
+    for i in 0..short + 1 { for p in parts { if i < p.len() { out.push(p[i]) } } }
+    for i in 0..fix { for p in fixes { out.push(p[i]) } }
+    .Some(out)
+}
+
+fn Qr.set(mut q: Qr, x: u64, y: u64, dark: bool) {
+    q.dark[y * q.side + x] = dark
+    q.fixed[y * q.side + x] = true
+}
+
+/// One of the three big squares, with the empty line around it. `x` and `y` are its middle.
+fn Qr.corner(mut q: Qr, x: i64, y: i64) {
+    for j in -4i64..5 {
+        for i in -4i64..5 {
+            let (u, w) = (x + i, y + j)
+            if u < 0 || w < 0 || u >= q.side.to_i64() || w >= q.side.to_i64() { continue }
+            let far = std.num.max<i64>(std.num.max<i64>(i, -i), std.num.max<i64>(j, -j))
+            q.set(u.to_u64(), w.to_u64(), far != 2 && far != 4)
+        }
+    }
+}
+
+/// Everything that doesn't depend on the text.
+fn Qr.frame(mut q: Qr, version: u64) {
+    let n = q.side
+    for i in 0..n {
+        q.set(6, i, i % 2 == 0)
+        q.set(i, 6, i % 2 == 0)
+    }
+    q.corner(3, 3)
+    q.corner(n.to_i64() - 4, 3)
+    q.corner(3, n.to_i64() - 4)
+    let marks = QR_MARKS[version - 1]
+    let count: u64 = if version == 1 { 0 } else if version < 7 { 2 } else { 3 }
+    for a in 0..count {
+        for b in 0..count {
+            if (a == 0 && b == 0) || (a == 0 && b + 1 == count) || (a + 1 == count && b == 0) { continue }
+            for j in 0..5u64 { for i in 0..5u64 { q.set(marks[a] + i - 2, marks[b] + j - 2, i == 0 || i == 4 || j == 0 || j == 4 || (i == 2 && j == 2)) } }
+        }
+    }
+    if version >= 7 {
+        let left = version.to_u32()
+        for _ in 0..12u64 { left = (left << 1) ^ ((left >> 11) * 0x1F25) }
+        let bits = (version.to_u32() << 12) | left
+        for i in 0..18u64 {
+            let dark = (bits >> i.to_u32()) & 1 == 1
+            q.set(n - 11 + i % 3, i / 3, dark)
+            q.set(i / 3, n - 11 + i % 3, dark)
+        }
+    }
+}
+
+/// Which way the squares are turned over, and the level of correction, twice.
+fn Qr.stamp(mut q: Qr, mask: u64) {
+    let n = q.side
+    let left = mask.to_u32()
+    for _ in 0..10u64 { left = (left << 1) ^ ((left >> 9) * 0x537) }
+    let bits = ((mask.to_u32() << 10) | left) ^ 0x5412
+    for i in 0..15u64 {
+        let dark = (bits >> i.to_u32()) & 1 == 1
+        let (x, y): (u64, u64) = if i < 6 { (8, i) } else if i < 8 { (8, i + 1) } else if i == 8 { (7, 8) } else { (14 - i, 8) }
+        q.set(x, y, dark)
+        if i < 8 { q.set(n - 1 - i, 8, dark) } else { q.set(8, n - 15 + i, dark) }
+    }
+    q.set(8, n - 8, true)
+}
+
+fn qr_turned(mask: u64, x: u64, y: u64) -> bool {
+    match mask {
+        0 => (x + y) % 2 == 0
+        1 => y % 2 == 0
+        2 => x % 3 == 0
+        3 => (x + y) % 3 == 0
+        4 => (x / 3 + y / 2) % 2 == 0
+        5 => x * y % 2 + x * y % 3 == 0
+        6 => (x * y % 2 + x * y % 3) % 2 == 0
+        _ => ((x + y) % 2 + x * y % 3) % 2 == 0
+    }
+}
+
+/// How hard it is to read: long lines, squares of four, what looks like a corner, and too much of one colour.
+fn Qr.trouble(q: Qr) -> u64 {
+    let n = q.side
+    let sum: u64 = 0
+    let dark: u64 = 0
+    for turn in 0..2u64 {
+        for a in 0..n {
+            let run: u64 = 0
+            let last = false
+            // The newest eleven squares, as bits.
+            let seen: u32 = 0
+            for b in 0..n {
+                let here = if turn == 0 { q.dark[a * n + b] } else { q.dark[b * n + a] }
+                if b > 0 && here == last { run += 1 } else { run = 1 }
+                last = here
+                if run == 5 { sum += 3 } else if run > 5 { sum += 1 }
+                seen = ((seen << 1) | if here { 1u32 } else { 0u32 }) & 0x7FF
+                if b >= 10 && (seen == 0x5D0 || seen == 0x05D) { sum += 40 }
+                if turn == 1 { continue }
+                if here { dark += 1 }
+                if a > 0 && b > 0 && here == q.dark[a * n + b - 1] && here == q.dark[(a - 1) * n + b] && here == q.dark[(a - 1) * n + b - 1] { sum += 3 }
+            }
+        }
+    }
+    let share = dark * 100 / (n * n)
+    sum + (if share > 50 { share - 50 } else { 50 - share }) / 5 * 10
+}
+
+/// The code of a text, or `None` if that is longer than 213 bytes.
+pub fn qr(text: str) -> Option<Qr> {
+    let version: u64 = 0
+    let bytes: Option<Vec<u32>> = .None
+    while bytes is .None {
+        version += 1
+        if version > 10 { return .None }
+        bytes = qr_data(text, version)
+    }
+    let data = bytes ?? []
+    let n = 17 + 4 * version
+    let blank: Vec<bool> = []
+    for _ in 0..n * n { blank.push(false) }
+    let q = Qr { side: n, dark: blank.clone(), fixed: blank }
+    q.frame(version)
+    q.stamp(0)
+    // Two columns at a time from the right, up and down in turn, past the line at 6.
+    let i: u64 = 0
+    let right = n - 1
+    let up = true
+    loop {
+        if right == 6 { right = 5 }
+        for k in 0..n {
+            let y = if up { n - 1 - k } else { k }
+            for x in [right, right - 1] {
+                if q.fixed[y * n + x] { continue }
+                if i < data.len() * 8 { q.dark[y * n + x] = (data[i / 8] >> (7 - i % 8).to_u32()) & 1 == 1 }
+                i += 1
+            }
+        }
+        up = !up
+        if right < 2 { break }
+        right -= 2
+    }
+    let best: Option<(u64, Qr)> = .None
+    for mask in 0..8u64 {
+        let t = q.clone()
+        for y in 0..n { for x in 0..n { if !t.fixed[y * n + x] && qr_turned(mask, x, y) { t.dark[y * n + x] = !t.dark[y * n + x] } } }
+        t.stamp(mask)
+        let bad = t.trouble()
+        if best is .Some(b) { if b.0 <= bad { continue } }
+        best = .Some((bad, t))
+    }
+    if best is .Some(b) { .Some(b.1.clone()) } else { .None }
+}
