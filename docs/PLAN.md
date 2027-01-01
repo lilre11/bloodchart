@@ -830,7 +830,7 @@ Published as version 1.7.0. Devices on the same alarm server now share one list 
 
 ## The big layout in a browser (1 January 2027)
 
-Not published yet. The page shows the layout of the Windows app when it is used with a mouse or trackpad and is at least 720 points wide (`small_for`). It changes along with the page, and what was open then shuts. Phones, tablets and narrow pages keep the small layout.
+Online since the same day, at <https://bloodcharts.github.io/>. The page shows the layout of the Windows app when it is used with a mouse or trackpad and is at least 720 points wide (`small_for`). It changes along with the page, and what was open then shuts. Phones, tablets and narrow pages keep the small layout.
 
 - **`web` is apart from `small`.** `small` says how it looks, and `web` that it runs in a page: the user chooses files, links need `https`, and there are no saved candles to clear.
 - **The mouse** goes straight to the scene, as on Windows. Blood lets a scene hear only of a left button without keys, so `meant` in `phone/touch.blood` puts Shift, Ctrl and the right button into the message afterwards.
