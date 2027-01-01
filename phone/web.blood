@@ -135,20 +135,22 @@ pub fn words(at: u32, what: u32, mut out: [u8]) -> u32 {
 }
 
 /// Where the box is that the keyboard writes in: left, top, width, height, and red, green and blue as
-/// one number, and which keyboard suits it. Its text goes to `text`. Returns how many bytes that has and one more, or 0 without a box.
+/// one number, which keyboard suits it, and the size of its letters. Its text goes to `text`. Returns how many bytes that has and one more, or 0 without a box.
 @export("field")
 pub fn field(at: u32, mut out: [f32], mut text: [u8]) -> u32 {
     provide { std.Unsafe } {
         let place = held(at)
-        let found = std.sync.Mutex.with(place[0], |mut all| all[0].field())
+        let (found, small) = std.sync.Mutex.with(place[0], |mut all| (all[0].field(), all[0].s.small))
         let .Some(f) = found else { return 0 }
-        if out.len < 6 { return 0 }
+        if out.len < 7 { return 0 }
         out[0] = f.0.x
         out[1] = f.0.y
         out[2] = f.0.w
         out[3] = f.0.h
         out[4] = (f.1 >> 8).to_f32()
         out[5] = f.3.to_f32()
+        // As the styles of the boxes in `pkg/desk` have it: the search is a little larger.
+        out[6] = if small { 16.0 } else if f.3 == 1 { 14.0 } else { 13.0 }
         write(std.bytes.of_str(f.2)[0..], mut text) + 1
     }
 }

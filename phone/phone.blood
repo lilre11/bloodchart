@@ -51,7 +51,7 @@ fn react(mut s: charts.desk.State, move m: charts.desk.Msg, move cmds: ui.Cmds<c
 
 /// Starts with what was saved. `saved` has names and texts, `clocks` the clock changes where the user is.
 pub fn Phone.start(mut p: Phone, saved: [(str, str)], clocks: Vec<charts.chart.Shift>, letters: Vec<f32>, now_ms: i64) {
-    p.letters = Letters { wide: letters.clone() }
+    p.letters = Letters.of(letters)
     p.s.clocks = clocks.clone()
     p.s.now_ms = now_ms
     p.kept = saved.to_vec()

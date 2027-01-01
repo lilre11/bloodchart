@@ -114,6 +114,9 @@ fn find_backup(mut s: charts.desk.State, dir: str) needs { std.sys.Fs } {
 
 /// Saves the Lua files that came with a backup to where the others are. One that is there stays.
 fn add_lua(files: [charts.desk.Found], dir: str) needs { std.sys.Fs } {
+    if files.len == 0 { return }
+    // With `--data`, nothing may have been saved there yet.
+    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => {} }
     for f in files {
         let path = "$dir\\${f.file}"
         if (try { std.sys.Fs.exists(path)? } catch { _ => true }) { continue }

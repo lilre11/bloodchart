@@ -36,13 +36,56 @@ function fetchOut(room, size, call) {
   }
 }
 
-/** How wide the letters are for their size: regular ones, then bolder ones. */
-function letters() {
-  const all = [];
-  for (const face of ['400', '600']) {
-    pen.font = `${face} 100px system-ui, sans-serif`;
-    for (let c = 32; c < 127; c++) all.push(pen.measureText(String.fromCharCode(c)).width / 100);
+// ---- Letters ----
+
+/** Windows 11 draws small, normal and large letters differently, and so does the Windows app. Other systems have one way. */
+const CUTS = ['Small', 'Text', 'Display'], WEIGHTS = [400, 500, 600];
+let windows = false;
+/** What a line is like for a size of 1, as the program also has it: its height, where letters stand, how high capitals are. */
+let line = [1.33, 1.02, 0.71];
+/** The font for a text, and how much bigger it then has to be painted. Chrome only has the medium weight
+    of Windows through a font of the page, which picks its cut by the size that it is asked for. */
+function font(size, weight) {
+  const cut = size < 12 ? 0 : size < 20 ? 1 : 2;
+  if (!windows) return [`${WEIGHTS[weight]} ${size}px system-ui, sans-serif`, 1];
+  if (weight !== 1) return [`${WEIGHTS[weight]} ${size}px "Segoe UI Variable ${CUTS[cut]}", system-ui, sans-serif`, 1];
+  const drawn = [8, 10.5, 36][cut];
+  return [`500 ${drawn}px "Charts Medium", system-ui, sans-serif`, size / drawn];
+}
+/** Measures what `Letters.of` in phone/paint.blood reads. Pairs of letters take a moment, so they are kept. */
+async function letters() {
+  try {
+    const medium = new FontFace('Charts Medium', 'local("Segoe UI Variable Text")', { weight: '300 700' });
+    document.fonts.add(await medium.load());
+    windows = true;
+  } catch { /* Not Windows 11. */ }
+  const faces = [];
+  for (const size of [8, 13, 36]) for (const w of [0, 1, 2]) { const [face, bigger] = font(size, w); faces.push([face, size / bigger]); }
+  if (windows) {
+    pen.font = font(13, 0)[0].replace('13px', '2048px');
+    const m = pen.measureText('H');
+    line = [(m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) / 2048, m.fontBoundingBoxAscent / 2048, m.actualBoundingBoxAscent / 2048];
+    try {
+      const old = JSON.parse(localStorage.getItem('letters'));
+      if (old.by === navigator.userAgent) return new Float32Array(old.all);
+    } catch { /* The first time, or nothing is kept. */ }
   }
+  const all = [...line], pairs = [];
+  const wide = (...c) => pen.measureText(String.fromCharCode(...c)).width;
+  faces.forEach(([face, size], i) => {
+    pen.font = face;
+    const one = [];
+    pen.fontKerning = 'none';
+    for (let c = 32; c < 127; c++) { one[c] = wide(c); all.push(one[c] / size); }
+    if (!windows || i > 5) return;
+    pen.fontKerning = 'normal';
+    for (let a = 32; a < 127; a++) for (let b = 32; b < 127; b++) {
+      const k = (wide(a, b) - one[a] - one[b]) / size;
+      if (Math.abs(k) > 1e-4) pairs.push((i * 95 + a - 32) * 95 + b - 32, k);
+    }
+  });
+  all.push(...pairs);
+  if (windows) try { localStorage.setItem('letters', JSON.stringify({ by: navigator.userAgent, all: all.map((x) => +x.toFixed(6)) })); } catch { /* Then again next time. */ }
   return new Float32Array(all);
 }
 
@@ -86,7 +129,8 @@ async function load() {
   const slot = new DataView(wasm.memory.buffer, at, 16);
   slot.setBigUint64(0, BigInt(room), true);
   slot.setBigUint64(8, 1n, true);
-  lend(JSON.stringify(store.all()), (a, an) => lend(clocks(), (b, bn) => lend(letters(), (c, cn) => wasm.start(at, a, an, b, bn, c, cn, Date.now()))));
+  const wide = await letters();
+  lend(JSON.stringify(store.all()), (a, an) => lend(clocks(), (b, bn) => lend(wide, (c, cn) => wasm.start(at, a, an, b, bn, c, cn, Date.now()))));
 }
 
 // ---- When to do something ----
@@ -117,14 +161,104 @@ function turn() {
 
 // ---- Painting ----
 
-const RECORD = 17, RECT = 1, TRI = 2, LINE = 3, CURVE = 4, ARC = 5, TEXT = 6, PLACE = 7;
+/** Chrome takes the nearest quarter of a dot for a letter, and Windows the one before. */
+const EIGHTH = 0.125;
+/** The lightest that Chrome may take a letter's colour for, out of 255. */
+const HEAVY = 145;
+const RECORD = 17, RECT = 1, TRI = 2, LINE = 3, CURVE = 4, ARC = 5, TEXT = 6, PLACE = 7, SHADE = 8;
 const inks = new Map();
 function ink(c) {
   let s = inks.get(c);
   if (!s) { s = `rgb(${c >>> 24} ${(c >>> 16) & 255} ${(c >>> 8) & 255} / ${((c & 255) / 255).toFixed(3)})`; inks.set(c, s); }
   return s;
 }
-const FONTS = ['400', '600'].map((face) => (size) => `${face} ${size}px system-ui, sans-serif`);
+/** How much light a colour's number from 0 to 1 stands for, and back. */
+const light = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const number = (l) => (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055);
+const parts = (c) => [(c >>> 24) / 255, ((c >>> 16) & 255) / 255, ((c >>> 8) & 255) / 255];
+/** How much of a colour shows over another where it covers `a` of a place. Windows mixes light and a canvas
+    mixes numbers, so light lines on a dark ground need more here, and dark ones on a light ground less. */
+function cover(c, ground, a) {
+  const from = parts(ground), to = parts(c);
+  let gap = 0, much = a;
+  to.forEach((v, i) => {
+    if (Math.abs(v - from[i]) <= gap) return;
+    gap = Math.abs(v - from[i]);
+    much = (number(light(v) * a + light(from[i]) * (1 - a)) - from[i]) / (v - from[i]);
+  });
+  return much;
+}
+const washes = new Map();
+/** The ink for letters. Chrome makes them heavier the lighter their colour is, and more so than Windows. It goes by
+    the mean of a gradient's colours, so this one has a darker end, which is far outside of the screen. */
+function wash(g, c) {
+  const all = [c >>> 24, (c >>> 16) & 255, (c >>> 8) & 255];
+  if (!windows || Math.max(...all) <= HEAVY) return ink(c);
+  let w = washes.get(c);
+  if (!w) {
+    w = g.createLinearGradient(0, 0, 1e6, 0);
+    const end = `rgb(${all.map((v) => Math.min(v, 2 * HEAVY - v)).join(' ')} / ${(c & 255) / 255})`;
+    w.addColorStop(0, ink(c));
+    w.addColorStop(0.5, ink(c));
+    w.addColorStop(0.6, end);
+    w.addColorStop(1, end);
+    if (washes.size > 500) washes.clear();
+    washes.set(c, w);
+  }
+  return w;
+}
+/** What a see-through colour over `ground` looks like. */
+function blend(c, ground) {
+  const a = (c & 255) / 255, from = parts(ground);
+  const [r, g, b] = parts(c).map((v, i) => Math.round(number(light(v) * a + light(from[i]) * (1 - a)) * 255));
+  return ((r << 24) | (g << 16) | (b << 8) | 255) >>> 0;
+}
+/** Covers a picture with a see-through colour. Mixing light makes of each number nearly a line's height over the old
+    one, so the picture is made that much darker, and then lighter or darker by the same everywhere. */
+function dim(g, c, x, y, w, h) {
+  const a = (c & 255) / 255, of = (v, n) => number(light(n) * a + light(v) * (1 - a));
+  const ends = parts(c).map((n) => [of(0.04, n), of(0.65, n)]), steep = ends.map(([p, q]) => (q - p) / 0.61), rest = ends.map(([p], k) => p - steep[k] * 0.04);
+  const fill = (way, all) => {
+    g.globalCompositeOperation = way;
+    g.fillStyle = `rgb(${all.map((v) => Math.round(Math.max(v, 0) * 255)).join(' ')})`;
+    g.fillRect(x, y, w, h);
+  };
+  fill('multiply', steep);
+  fill('difference', rest.map((v) => -v));
+  fill('lighter', rest);
+  g.globalCompositeOperation = 'source-over';
+}
+const mixed = new Map();
+/** The ink for a see-through colour over `ground`, so that it looks as if light was mixed. */
+function over(c, ground) {
+  const a = (c & 255) / 255;
+  if (!a || a === 1 || ground === null) return c;
+  // Both as one number would be more than a number can hold exactly.
+  const key = `${c} ${ground}`, old = mixed.get(key);
+  if (old !== undefined) return old;
+  const from = parts(ground), want = parts(c).map((v, i) => number(light(v) * a + light(from[i]) * (1 - a)));
+  // As little more cover as it takes.
+  let much = a;
+  want.forEach((v, i) => { much = Math.max(much, v > from[i] ? (v - from[i]) / (1 - from[i]) : v < from[i] ? (from[i] - v) / from[i] : 0); });
+  const all = Math.min(Math.ceil(much * 255), 255), near = all / 255;
+  const [r, g, b] = want.map((v, i) => Math.round(Math.min(Math.max((v - from[i] * (1 - near)) / near, 0), 1) * 255));
+  const ink = ((r << 24) | (g << 16) | (b << 8) | all) >>> 0;
+  if (mixed.size > 5000) mixed.clear();
+  mixed.set(key, ink);
+  return ink;
+}
+const thicker = new Map();
+/** How many of the screen's dots wider a slanted line has to be, because its soft edges mix as numbers here. */
+function extra(c, ground) {
+  if (ground === null) return 0;
+  const key = (c >>> 8) * 16777216 + (ground >>> 8), old = thicker.get(key);
+  if (old !== undefined) return old;
+  const mean = (4 * cover(c, ground, 0.25) + 2 * cover(c, ground, 0.5) + 4 * cover(c, ground, 0.75) + 1) / 12;
+  const more = 1.5 * (mean - 0.5);
+  if (thicker.size > 5000) thicker.clear();
+  thicker.set(key, more);
+  return more;
+}
 
 /** Lines of a text no wider than `width`, broken as `Letters.wrap` in phone/paint.blood does. */
 function broken(g, text, width) {
@@ -154,10 +288,48 @@ function paint(g, what, w, h, ratio) {
   const words = fetchOut(bytes, 1, (p, room) => wasm.words(at, what, p, room));
   const u = new Uint32Array(wasm.memory.buffer, out.at, n), f = new Float32Array(wasm.memory.buffer, out.at, n), t = new Uint8Array(wasm.memory.buffer, bytes.at, words);
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
-  g.fontKerning = 'none';
-  g.textBaseline = 'alphabetic';
+  const tidy = () => { g.fontKerning = windows ? 'normal' : 'none'; g.textBaseline = 'alphabetic'; };
+  tidy();
   g.save();
-  let shift = 0, clip = '', style = '';
+  let shift = 0, clip = '';
+  // From points to dots: how much bigger, and where the corner is.
+  let zoom = ratio, left = 0, high = 0;
+  // The larger boxes so far, which are what see-through colours are in front of.
+  let grounds = [];
+  const ground = (x, y) => {
+    for (let k = grounds.length - 1; k >= 0; k--) { const b = grounds[k]; if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3]) return b[4]; }
+    return null;
+  };
+  // A level or upright line, one row of dots after the other, as strong as Windows makes each.
+  const flat = ([x0, y0, , , x1, y1, wide, period, dash, round], c, under) => {
+    const level = y0 === y1, middle = level ? y0 * zoom + high : x0 * zoom + left, half = wide * zoom / 2;
+    const from = Math.min(level ? x0 : y0, level ? x1 : y1), to = Math.max(level ? x0 : y0, level ? x1 : y1), at = level ? dotX : dotY;
+    // Dashes begin where the line does.
+    const back = level ? x1 < x0 : y1 < y0;
+    for (let row = Math.floor(middle - half - 0.4); row <= middle + half + 0.4; row++) {
+      const off = Math.abs(row + 0.5 - middle), side = (row - (level ? high : left)) / zoom;
+      const dip = (away) => {
+        const much = Math.min((half + 0.375 - away) / 0.75, 1);
+        if (much > 0.002) g.fillStyle = ink(over(((c & 0xffffff00) | Math.round((c & 255) * much)) >>> 0, under));
+        return much > 0.002;
+      };
+      // Round ends, dot by dot.
+      if (round) for (const [end, way] of [[from, -1], [to, 1]]) for (let k = 0; k < half + 1; k++) {
+        const spot = at(end) + (way < 0 ? -1 - k : k) / zoom;
+        if (!dip(Math.hypot(off, (spot - end) * zoom + 0.5))) continue;
+        if (level) g.fillRect(spot, side, 1 / zoom, 1 / zoom); else g.fillRect(side, spot, 1 / zoom, 1 / zoom);
+      }
+      if (!dip(off)) continue;
+      for (let s = 0; s < to - from; s += period > 0 ? period : Infinity) {
+        const e = period > 0 ? Math.min(s + dash, to - from) : to - from;
+        // A dot whose middle is just where the line begins isn't part of it.
+        const p = at((back ? to - e : from + s) + 0.01 / zoom), q = at(back ? to - s : from + e);
+        if (level) g.fillRect(p, side, q - p, 1 / zoom); else g.fillRect(side, p, 1 / zoom, q - p);
+      }
+    }
+  };
+  // Whole dots, as Windows fills them: those whose middle is inside.
+  const dotX = (x) => (Math.ceil(x * zoom + left - 0.5) - left) / zoom, dotY = (y) => (Math.ceil(y * zoom + high - 0.5) - high) / zoom;
   for (let i = 0; i < n; i += RECORD) {
     const kind = u[i], a = i + 2;
     if (kind === PLACE) {
@@ -166,7 +338,11 @@ function paint(g, what, w, h, ratio) {
       g.fillRect(0, 0, f[a + 4], f[a + 5]);
       shift = f[a + 3];
       g.save();
-      g.setTransform(ratio * f[a + 2], 0, 0, ratio * f[a + 2], ratio * f[a], ratio * f[a + 1]);
+      zoom = ratio * f[a + 2];
+      left = ratio * f[a];
+      high = ratio * f[a + 1];
+      g.setTransform(zoom, 0, 0, zoom, left, high);
+      grounds = (u[i + 1] & 255) === 255 ? [[-1e9, -1e9, 1e9, 1e9, u[i + 1]]] : [];
       g.save();
       clip = '';
       continue;
@@ -175,43 +351,90 @@ function paint(g, what, w, h, ratio) {
     if (limit !== clip) {
       g.restore();
       g.save();
-      g.fontKerning = 'none';
-      g.textBaseline = 'alphabetic';
+      tidy();
       clip = limit;
       if (limit) { g.beginPath(); g.rect(f[i + 13], f[i + 14], f[i + 15], f[i + 16]); g.clip(); }
     }
     if (kind === RECT) {
       const [x, y, rw, rh, round, border, ...each] = f.subarray(a, a + 10);
       // The corners differ only on a sheet, which is round at its top.
-      const same = each.every((r) => r === round);
+      const same = each.every((r) => r === round), solid = (u[i + 1] & 255) === 255;
+      const under = solid && !(u[i + 12] & 255) ? null : ground(x + rw / 2, y + rh / 2);
+      // What dims all the rest.
+      if (!solid && u[i + 1] & 255 && rw * rh * zoom * zoom > pw * ph * 0.7) { dim(g, u[i + 1], x, y, rw, rh); if (under !== null) grounds.push([x, y, x + rw, y + rh, blend(u[i + 1], under)]); continue; }
       if (u[i + 1] & 255) {
-        g.fillStyle = ink(u[i + 1]);
-        if (round > 0 || !same) { g.beginPath(); g.roundRect(x, y, rw, rh, same ? round : each); g.fill(); } else g.fillRect(x, y, rw, rh);
+        g.fillStyle = ink(over(u[i + 1], under));
+        if (round > 0 || !same) {
+          // An edge between two dots is lighter on Windows, as if the box reached further into the outer one.
+          const back = solid ? ground(x + rw / 2, y + rh / 2) : null, reach = (v) => back === null || !v ? v : cover(u[i + 1], back, v);
+          const low = (v, off) => { const d = v * zoom + off, e = Math.ceil(d - 1e-3); return (e - reach(Math.max(e - d, 0)) - off) / zoom; };
+          const top = (v, off) => { const d = v * zoom + off, e = Math.floor(d + 1e-3); return (e + reach(Math.max(d - e, 0)) - off) / zoom; };
+          const l = low(x, left), t = low(y, high);
+          g.beginPath();
+          g.roundRect(l, t, top(x + rw, left) - l, top(y + rh, high) - t, same ? round : each);
+          g.fill();
+        } else { const l = dotX(x), t = dotY(y); g.fillRect(l, t, dotX(x + rw) - l, dotY(y + rh) - t); }
+        if (rw >= 24 && rh >= 16 && (solid || under !== null)) grounds.push([x, y, x + rw, y + rh, solid ? u[i + 1] : blend(u[i + 1], under)]);
       }
       if (border > 0 && u[i + 12] & 255) {
-        g.strokeStyle = ink(u[i + 12]);
+        g.strokeStyle = ink(over(u[i + 12], solid ? u[i + 1] : under));
         g.lineWidth = border;
         g.setLineDash([]);
         g.beginPath();
         g.roundRect(x + border / 2, y + border / 2, Math.max(rw - border, 0), Math.max(rh - border, 0), same ? Math.max(round - border / 2, 0) : each.map((r) => Math.max(r - border / 2, 0)));
         g.stroke();
       }
+    } else if (kind === SHADE) {
+      const [x, y, rw, rh, round, blur, down, dark] = f.subarray(a, a + 8);
+      g.save();
+      // Only the shadow shows, because the box that casts it is far away.
+      const away = 1e4;
+      g.shadowColor = `rgb(0 0 0 / ${1 - (1 - dark) ** (1 / 2.2)})`;
+      g.shadowBlur = blur * zoom;
+      g.shadowOffsetX = away;
+      g.shadowOffsetY = down * zoom;
+      g.fillStyle = '#000';
+      g.beginPath();
+      g.roundRect(x - away / zoom, y, rw, rh, round);
+      g.fill();
+      g.restore();
     } else if (kind === TRI) {
       // Neighbours of one colour are filled together, without lines between them.
-      g.fillStyle = ink(u[i + 1]);
+      g.fillStyle = ink(over(u[i + 1], (u[i + 1] & 255) === 255 ? null : ground((f[a] + f[a + 2] + f[a + 4]) / 3, (f[a + 1] + f[a + 3] + f[a + 5]) / 3)));
       g.beginPath();
+      const more = extra(u[i + 1], ground(f[a], f[a + 1])) / 1.5, corner = (m, k) => [0, 2, 4].some((j) => f[m + 2 + j] === f[i + 2 + k] && f[m + 3 + j] === f[i + 3 + k]);
+      const next = (m) => m < n && u[m] === TRI && u[m + 1] === u[i + 1] && same(f, i + 13, m + 13) && (corner(m, 0) || corner(m, 2) || corner(m, 4)), near = next(i + RECORD);
       for (;;) {
         const b = i + 2;
+        if (!near && more > 0) {
+          // One by itself is that much larger all around, seen from the middle of the circle inside it.
+          const [ax, ay, bx, by, cx, cy] = f.subarray(b, b + 6);
+          const p = Math.hypot(bx - cx, by - cy), q = Math.hypot(ax - cx, ay - cy), r = Math.hypot(ax - bx, ay - by), all = p + q + r;
+          const mx = (p * ax + q * bx + r * cx) / all, my = (p * ay + q * by + r * cy) / all, inside = Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / all;
+          const k = inside > 0 ? 1 + more / zoom / inside : 1;
+          g.moveTo(mx + (ax - mx) * k, my + (ay - my) * k);
+          g.lineTo(mx + (bx - mx) * k, my + (by - my) * k);
+          g.lineTo(mx + (cx - mx) * k, my + (cy - my) * k);
+          break;
+        }
         g.moveTo(f[b], f[b + 1]);
         g.lineTo(f[b + 2], f[b + 3]);
         g.lineTo(f[b + 4], f[b + 5]);
         g.closePath();
-        if (i + RECORD < n && u[i + RECORD] === TRI && u[i + RECORD + 1] === u[i + 1] && same(f, i + 13, i + RECORD + 13)) i += RECORD; else break;
+        if (next(i + RECORD)) i += RECORD; else break;
       }
       g.fill();
+      // Their soft edges are lighter on Windows, as those of lines are.
+      if (near && more > 0 && (u[i + 1] & 255) === 255) { g.strokeStyle = g.fillStyle; g.lineWidth = 2 * more / zoom; g.setLineDash([]); g.lineJoin = 'miter'; g.stroke(); }
     } else if (kind === LINE || kind === CURVE || kind === ARC) {
-      g.strokeStyle = ink(u[i + 1]);
-      g.lineWidth = f[a + 6];
+      const under = kind === ARC ? ground(f[a], f[a + 1]) : ground((f[a] + f[a + 4]) / 2, (f[a + 1] + f[a + 5]) / 2);
+      const joined = (m) => m < n && u[m] === LINE && u[m + 1] === u[i + 1] && f[m + 8] === f[i + 8] && f[m + 9] === f[i + 9] && f[m + 10] === f[i + 10] && f[m + 11] === f[i + 11] && same(f, i + 13, m + 13);
+      // Whether one goes on where the one before it ended, and whether one is level or upright, and not dashed with more to come.
+      const meets = (m) => joined(m) && f[m + 2] === f[m + 6 - RECORD] && f[m + 3] === f[m + 7 - RECORD];
+      const alone = (m) => (f[m + 2] === f[m + 6] || f[m + 3] === f[m + 7]) && !(f[a + 7] > 0 && meets(m + RECORD));
+      if (kind === LINE && alone(i)) { flat(f.subarray(a, a + 10), u[i + 1], under); continue; }
+      g.strokeStyle = ink(over(u[i + 1], under));
+      g.lineWidth = f[a + 6] + extra(u[i + 1], under) / zoom;
       g.setLineDash(f[a + 7] > 0 ? [f[a + 8], f[a + 7] - f[a + 8]] : []);
       g.lineCap = f[a + 9] ? 'round' : 'butt';
       g.lineJoin = 'round';
@@ -227,33 +450,36 @@ function paint(g, what, w, h, ratio) {
           y = f[b + 5];
           g.lineTo(x, y);
           const m = i + RECORD;
-          if (m < n && u[m] === LINE && u[m + 1] === u[i + 1] && f[m + 8] === f[i + 8] && f[m + 9] === f[i + 9] && f[m + 10] === f[i + 10] && f[m + 11] === f[i + 11] && same(f, i + 13, m + 13)) i = m; else break;
+          if (joined(m) && ((f[a + 7] > 0 && meets(m)) || !alone(m))) i = m; else break;
         }
       }
       g.stroke();
     } else if (kind === TEXT) {
-      const [x, y, rw, rh, size, from, len, align, bold, trim] = f.subarray(a, a + 10);
+      const [x, y, rw, rh, size, from, len, align, weight, trim] = f.subarray(a, a + 10);
       const start = from + shift;
       const text = text8.decode(t.subarray(start, start + len));
-      const font = FONTS[bold ? 1 : 0](size);
-      if (g.font !== font) g.font = font;
-      g.fillStyle = ink(u[i + 1]);
+      const [face, bigger] = font(size, weight);
+      g.font = face;
+      g.fillStyle = wash(g, over(u[i + 1], (u[i + 1] & 255) === 255 ? null : ground(x + rw / 2, y + rh / 2)));
       g.textAlign = ['left', 'center', 'right'][align] || 'left';
-      const tx = align === 1 ? x + rw / 2 : align === 2 ? x + rw : x;
-      const line = 1.33 * size, base = trim ? line / 2 + 0.355 * size : 1.02 * size;
+      const tx = align === 1 ? x + rw / 2 : align === 2 ? x + rw : x, room = rw / bigger;
+      const tall = line[0] * size, base = trim ? (tall + line[2] * size) / 2 : line[1] * size;
       let rows;
-      if (!trim && (rh > 2.2 * size || text.includes('\n'))) rows = broken(g, text, rw);
+      if (!trim && (rh > 2.2 * size || text.includes('\n'))) rows = broken(g, text, room);
       else {
         let shown = text;
-        if (rw > 0 && g.measureText(text).width > rw + 1.5) {
-          while (shown.length > 1 && g.measureText(`${shown}…`).width > rw + 1) shown = shown.slice(0, -1);
+        if (rw > 0 && g.measureText(text).width > room + 1.5) {
+          while (shown.length > 1 && g.measureText(`${shown}…`).width > room + 1) shown = shown.slice(0, -1);
           shown += '…';
         }
         rows = [shown];
       }
       // Text stands in the middle of its height.
-      const top = y + (rh - rows.length * line) / 2 + base;
-      rows.forEach((row, k) => g.fillText(row, tx, top + k * line));
+      const top = y + (rh - rows.length * tall) / 2 + base;
+      if (bigger !== 1) { g.save(); g.scale(bigger, bigger); }
+      // Letters stand on whole dots, and begin at the quarter of one before their place.
+      rows.forEach((row, k) => g.fillText(row, (tx - EIGHTH / zoom) / bigger, (Math.round((top + k * tall) * zoom + high) - high) / zoom / bigger));
+      if (bigger !== 1) g.restore();
     }
   }
   g.restore();
@@ -338,11 +564,11 @@ window.visualViewport?.addEventListener('scroll', lift);
 function putAway() { shown = false; box.hidden = true; lift(); }
 /** Lays the phone's own text box over the one the program draws, so that the keyboard comes up. */
 function write() {
-  const spot = alloc(24), room = { at: 0, n: 0 };
-  const n = fetchOut(room, 1, (p, most) => wasm.field(at, spot, 6, p, most));
-  const [x, y, w, h, colour, kind] = new Float32Array(wasm.memory.buffer, spot, 6);
+  const spot = alloc(28), room = { at: 0, n: 0 };
+  const n = fetchOut(room, 1, (p, most) => wasm.field(at, spot, 7, p, most));
+  const [x, y, w, h, colour, kind, size] = new Float32Array(wasm.memory.buffer, spot, 7);
   const text = n ? text8.decode(new Uint8Array(wasm.memory.buffer, room.at, n - 1)) : '';
-  wasm.blood_free(spot, 24);
+  wasm.blood_free(spot, 28);
   if (room.at) wasm.blood_free(room.at, room.n);
   if (!n) {
     if (shown) { shown = false; box.blur(); putAway(); }
@@ -352,9 +578,28 @@ function write() {
   if (box.value !== text) box.value = text;
   [box.inputMode, box.enterKeyHint] = BOARDS[kind] ?? BOARDS[0];
   if (!shown) { shown = true; box.hidden = false; }
+  // With a mouse its words look like the program's.
+  box.style.font = mouse.matches ? font(size, 0)[0] : '';
   if (document.activeElement !== box) box.focus({ preventScroll: true });
   lift();
+  caret();
 }
+/** With a mouse, shows where the next letter goes as Windows does: taller than a browser's, and without blinking. */
+function caret() {
+  if (!shown || !mouse.matches) return;
+  const some = box.selectionStart !== box.selectionEnd;
+  pen.save();
+  pen.font = box.style.font;
+  pen.fontKerning = 'normal';
+  const at = box.offsetLeft + 10 + pen.measureText(box.value.slice(0, box.selectionEnd)).width - box.scrollLeft;
+  pen.restore();
+  // Whole dots.
+  const ratio = devicePixelRatio || 1, left = Math.round(at * ratio) / ratio;
+  box.style.setProperty('--caret', `${left - box.offsetLeft - 1}px`);
+  box.style.setProperty('--wide', `${some ? 0 : Math.round(1.5 * ratio) / ratio}px`);
+}
+document.addEventListener('selectionchange', caret);
+box.addEventListener('scroll', caret);
 function typed(what) {
   if (!shown) return;
   lend(what ? '' : box.value, (p, n) => wasm.type_in(at, what, p, n, Date.now()));

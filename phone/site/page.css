@@ -6,6 +6,10 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 #screen { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none }
 /* Lies exactly over the box that the program draws, whose words show through while it is empty. Under 16 pixels phones zoom in on it. */
 #field { position: absolute; border: 1px solid rgb(113 113 122 / .35); outline: 0; border-radius: 6px; padding: 0 9px; background: transparent; color: #fff; font: 16px system-ui, sans-serif; -webkit-user-select: text; user-select: text }
+@media (hover: hover) and (pointer: fine) {
+  #field { border-color: transparent; color: #f4f4f5; font-kerning: normal; caret-color: transparent; background: linear-gradient(#efeff0, #efeff0) no-repeat var(--caret, 9px) center / var(--wide, 0) calc(100% - 6px) padding-box }
+  #field::selection { background: rgb(88 132 255 / .45) }
+}
 #note { position: absolute; inset: 40% 24px auto; text-align: center }
 #note:empty { display: none }
 #note.busy::before { content: ""; display: block; width: 28px; height: 28px; margin: 0 auto 12px; border: 3px solid #3f3f46; border-top-color: #dc2626; border-radius: 50%; animation: turn .9s linear infinite }

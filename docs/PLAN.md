@@ -866,6 +866,26 @@ Not published yet. One file with everything that is saved, which the Windows app
 
 **Not tested:** a real phone, where the file goes through its share menu, and restoring while connected to a real alarm server, except by tests.
 
+## The page looks like the Windows app (1 January 2027)
+
+Not published yet. Both versions draw the same scene, but a browser paints it in its own way. `phone/site/page.js` now paints as Windows does.
+
+- **Letters** are Segoe UI Variable in the cut for their size, with the same widths, kerning and places. The page measures them and tells the program (`Letters`). Other systems keep their own font.
+- **Colours** are mixed by light, as on Windows, where a canvas mixes numbers: see-through boxes, soft edges, shadows, and the dark behind a dialog. `over`, `cover` and `extra` work out the colour that looks the same, from the box behind it.
+- **Lines and boxes** fill whole dots by the same rule.
+- **The box to write in** has the program's size of letters, colours and caret when a mouse is used. On phones it stays at 16 pixels, or they zoom in on it.
+- **Differences that stay:** the page has buttons to open CSV and Lua files and to remove a Lua line, and says where its data is. The Windows app can clear its saved candles instead. Letters in the box that is being written in are a little heavier.
+- **Fixed on the way:** with `--data`, a restore on a PC without the folder `BloodCharts` left the Lua files out (`add_lua`).
+
+| Check | Result |
+|---|---|
+| Tests | 443 pass, one of them new |
+| The real app in a hidden window and the page in headless Chrome, 1200 × 720, with the same CSV chart | 0.3% of the chart's dots differ by more than 24 of 255, 0.1% of the top bar's, and 1.1% of the tools', along the edges of slanted lines |
+| Search, Indicators, Layouts, a tool's menu, replay, the alarm server and the Paper tab, opened in both | Everything is in the same place. The dark behind dialogs is at most 6 of 255 off at the places measured |
+| Moving with 8 indicators, up to 2560 × 1440 and two charts | The page's own work is 1.5 to 7.4 ms for half of the frames, and under 13 ms for 99% |
+
+**Not tested:** other browsers, a phone, Windows 10, which doesn't have this font, and a screen at 150% next to the Windows app. There only the page was looked at.
+
 ## Setup
 
 See the [README](../README.md#build-it).

@@ -205,7 +205,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
 | Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
 | The same in the browser version, in Chrome on that PC | The page's own work takes under 3.1 ms for half of the frames and 4.9 ms for 99%. Zoomed out, 8.2 ms and 13.1 ms |
-| Automated tests | 442 pass, and 68 for the alarm server |
+| Automated tests | 443 pass, and 68 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 
