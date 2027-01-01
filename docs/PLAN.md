@@ -795,6 +795,24 @@ Published as version 1.6.0.
 
 **Not tested:** a real phone, its keyboards, a real screen reader, and the right-click menu and narrow windows in the real window.
 
+## The same alerts on every device (1 January 2027)
+
+Not published yet. Devices on the same alarm server now share one list of alerts.
+
+- **Each alert has a `uid`**, made from the device's name, the time and the id. Ids stay a device's own, because they are used again.
+- **Deleting is said, not guessed.** A device sends what it has and what was deleted there (`gone`). An alert that is only missing may be new to that device. The server remembers the last 2,000 deleted ones, or a device that was away would bring them back. What a device deletes while the server is away is saved until it has heard.
+- **Drawings aren't shared.** A closing alert goes with its line, which only the device with the drawing changes.
+- **Older versions still work.** Sharing has its own request, `PUT /shared/NAME`. An older app keeps its own list, and an older server answers 404, after which the app sends its alerts as before.
+- **Every 15 seconds** an open app asks for news, where it was once a minute.
+
+| Check | Result |
+|---|---|
+| Tests | 403 pass, and 57 for the alarm server |
+| The real window, hidden, and the phone page in a headless browser on one server, with live prices | Alerts went both ways, one that went off gave one message, and deleting on the PC and dismissing on the phone reached the other |
+| Both against the server of version 1.6.1 | They went back to lists of their own |
+
+**Not tested:** a real phone, Tailscale, and sharing for days.
+
 ## Setup
 
 See the [README](../README.md#build-it).

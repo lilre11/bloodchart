@@ -720,7 +720,7 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
         ("compare", std.json.encode(s.chart.other_names()))
         ("tools", std.json.encode(s.habits))
         ("shelf", std.json.encode(s.shelf))
-        ("server", std.json.encode(Servers { now: s.courier.server.clone(), leaving: s.courier.leaving.clone() }))
+        ("server", std.json.encode(Servers { now: s.courier.server.clone(), leaving: s.courier.leaving.clone(), gone: s.courier.gone.clone() }))
     ]
     for x in more { all.push(x.clone()) }
     let out: Vec<(str, str)> = []
@@ -763,11 +763,13 @@ pub fn State.restore(mut s: State, saved: [(str, str)], lua: Scan) {
     s.alerts.retain(|x| charts.market.usable(x.symbol))
     if read<Vec<charts.indicators.Spec>>(kept(saved, "indicators", "[]")) is .Some(list) { s.chart.use_indicators(list) } else { s.cannot_read("indicators") }
     if read<Vec<charts.chart.Drawing>>(kept(saved, "drawings", "[]")) is .Some(list) { s.drawings = list } else { s.cannot_read("drawings") }
-    s.prune_alerts()
     if read<Servers>(kept(saved, "server", "{}")) is .Some(x) {
         s.courier.server = x.now
         s.courier.leaving = x.leaving
+        s.courier.gone = x.gone
     } else { s.cannot_read("server") }
+    // After the server, which has to hear of them.
+    s.prune_alerts()
     if read<Vec<Layout>>(kept(saved, "layouts", "[]")) is .Some(list) { s.layouts = list } else { s.cannot_read("layouts") }
     s.layouts.retain(|x| charts.market.usable(x.symbol))
     let paper = kept(saved, "paper", "")
@@ -1406,17 +1408,10 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             else { s.alert_why = "Write a price like 1234.5" }
         }
         .DropAlert(id) => {
-            let i = s.alert_index(id) ?? return false
-            try { let _ = s.alerts.remove(i)? } catch { std.NotFound { .. } => {} }
-            s.relist = true
-            s.resave = true
+            s.keep_alerts(|a| a.id != id)
         }
         .DropFired => {
-            let left: Vec<charts.alerts.Alert> = []
-            for a in s.alerts { if a.fired_ms == 0 { left.push(a.clone()) } }
-            s.alerts = left
-            s.relist = true
-            s.resave = true
+            s.keep_alerts(|a| a.fired_ms == 0)
         }
         .ServerOpen => s.courier.open = !s.courier.open
         .ServerLink(text) => {

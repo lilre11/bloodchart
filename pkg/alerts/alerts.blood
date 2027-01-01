@@ -6,6 +6,17 @@ const MONDAY: i64 = 4 * 86_400_000
 /// The longest time without a trade after which the last price still counts as a candle's close.
 const QUIET_MS: i64 = 4 * 86_400_000
 
+/// Where a drawing's line is: its price at two times, and whether it is straight on a log scale.
+@derive(Eq, Show, std.Json)
+pub struct Line { pub a_ms: i64, pub a: f64, pub b_ms: i64, pub b: f64, pub log: bool }
+
+/// The price of a line at a time, also past its ends. The same sum as `Drawing.edge` in pkg/chart.
+pub fn Line.at(l: Line, ms: i64) -> Option<f64> {
+    if l.a_ms == l.b_ms { return .None }
+    let t = (ms - l.a_ms).to_f64() / (l.b_ms - l.a_ms).to_f64()
+    .Some(if l.log && l.a > 0.0 && l.b > 0.0 { l.a * ((l.b / l.a).ln() * t).exp() } else { l.a + (l.b - l.a) * t })
+}
+
 /// Goes off once, when the price reaches `price` from the side it was on. With a `tf` it is about a
 /// drawing instead, and goes off when a candle of that timeframe closes above or below it.
 @derive(Eq, Show, std.Json)
@@ -20,7 +31,8 @@ pub struct Alert {
     pub from_ms: i64 = 0
     /// The minute it went off, or the end of the candle that set it off, or 0.
     pub fired_ms: i64 = 0
-    /// The timeframe whose candles must close past the drawing, that drawing, and what to call it.
+    /// The timeframe whose candles must close past the drawing, that drawing, and what to call it. The
+    /// drawing is 0 for one on another device, and then `line` says where that is, unless it was deleted.
     pub tf: str = ""
     pub drawing: u64 = 0
     pub about: str = ""
@@ -29,6 +41,9 @@ pub struct Alert {
     pub held: f64 = 0.0
     /// When it was made. Ids are used again, so an alarm server tells alerts apart by this too.
     pub made_ms: i64 = 0
+    /// Its name on every device that shares it. Empty until it is first sent to an alarm server.
+    pub uid: str = ""
+    pub line: Option<Line> = .None
 }
 
 /// The highest and lowest price that count in one 1-minute candle, or `None` for one already checked.

@@ -8,13 +8,23 @@ const FRAMES = { "1m": MINUTE, "3m": 3 * MINUTE, "5m": 5 * MINUTE, "15m": 15 * M
 const MONDAY = 4 * DAY;
 /** The longest time without a trade after which the last price still counts as a candle's close. */
 const QUIET = 4 * DAY;
-/** Most alerts in one device's list. */
-const MOST_ALERTS = 200;
+/** Most alerts in one device's list, and most that wait in the shared one. */
+export const MOST_ALERTS = 200;
+/** Most alerts that went off and are kept in the shared list until someone dismisses them. */
+const MOST_FIRED = 100;
+/** Most deleted alerts that are remembered, and most that a device can tell of at once. */
+const MOST_GONE = 2000;
+const MOST_TOLD = 1000;
 
 const CONTRACT = ".P";
 export const isContract = (name) => name.endsWith(CONTRACT);
 /** The name Binance uses: Blood Charts ends a futures contract's name with ".P". */
 export const wireName = (name) => (isContract(name) ? name.slice(0, -CONTRACT.length) : name);
+
+/** Stocks come from Yahoo, so they are shared between devices but not watched here. */
+export const isStock = (name) => /\.(IS|US)$/.test(name);
+/** Whether prices can still set an alert off here. The line is gone while its drawing is deleted. */
+export const waits = (a) => a.fired_ms === 0 && !isStock(a.symbol) && (a.tf === "" || a.line !== null);
 
 /** The highest and lowest price that count in a 1-minute candle, or null for one already checked. */
 function reach(a, m) {
@@ -65,7 +75,7 @@ export function level(line, ms) {
 
 /** Checks one 1-minute candle. Returns whether the alert goes off now. */
 export function check(a, m) {
-  if (a.fired_ms !== 0) return false;
+  if (!waits(a)) return false;
   if (!a.tf) {
     const r = reach(a, m);
     if (!r || !(a.above ? r[0] >= a.price : r[1] <= a.price)) return false;
@@ -92,8 +102,14 @@ function readLine(l) {
   return { a_ms: l.a_ms, a: l.a, b_ms: l.b_ms, b: l.b, log: l.log === true };
 }
 
-/** The alerts in what the app sent, or throws saying what is wrong with them. */
-export function readAlerts(body) {
+const isUid = (x) => typeof x === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(x);
+
+/**
+ * The alerts in what the app sent, or throws saying what is wrong with them. In a shared list they have a
+ * `uid`, which is the same on every device, there can be stocks, and a line can be missing. `mine` is on
+ * the device that has the drawing.
+ */
+export function readAlerts(body, shared = false) {
   const list = body?.alerts;
   if (!Array.isArray(list)) throw new Error("alerts must be a list");
   if (list.length > MOST_ALERTS) throw new Error(`more than ${MOST_ALERTS} alerts`);
@@ -101,16 +117,35 @@ export function readAlerts(body) {
     const a = { made_ms: 0, from_ms: 0, fired_ms: 0, tf: "", about: "", held_ms: 0, held: 0, ...x };
     const line = a.tf === "" ? null : readLine(a.line);
     const ok = [a.id, a.made_ms, a.from_ms, a.fired_ms, a.held_ms].every(count) && typeof a.above === "boolean"
-      && typeof a.symbol === "string" && /^[A-Z0-9]{1,30}(\.P)?$/.test(a.symbol) && number(a.price) && number(a.held)
+      && typeof a.symbol === "string" && (/^[A-Z0-9]{1,30}(\.P)?$/.test(a.symbol) || (shared && /^[A-Z0-9-]{1,30}\.(IS|US)$/.test(a.symbol))) && number(a.price) && number(a.held)
       && typeof a.about === "string" && a.about.length <= 40
-      && (a.tf === "" ? a.price > 0 : Object.hasOwn(FRAMES, a.tf) && line);
+      && (a.tf === "" ? a.price > 0 : Object.hasOwn(FRAMES, a.tf) && (line || (shared && a.line === null)))
+      && (!shared || isUid(a.uid));
     if (!ok) throw new Error(`alert ${i} can't be read`);
-    return { id: a.id, made_ms: a.made_ms, symbol: a.symbol, price: a.price, above: a.above, from_ms: a.from_ms, fired_ms: a.fired_ms, tf: a.tf, about: a.about, held_ms: a.held_ms, held: a.held, line };
+    return { id: a.id, made_ms: a.made_ms, symbol: a.symbol, price: a.price, above: a.above, from_ms: a.from_ms, fired_ms: a.fired_ms, tf: a.tf, about: a.about, held_ms: a.held_ms, held: a.held, line, ...(shared ? { uid: a.uid, mine: a.mine === true } : {}) };
   });
+}
+
+/** The alerts that were deleted on a device, or throws. */
+export function readGone(body) {
+  const gone = body?.gone ?? [];
+  if (!Array.isArray(gone) || gone.length > MOST_TOLD || !gone.every(isUid)) throw new Error("the deleted alerts can't be read");
+  return gone;
 }
 
 // A closing alert's price is only known once it went off, and its line may be moved.
 const same = (a, b) => a.id === b.id && a.made_ms === b.made_ms && a.symbol === b.symbol && a.above === b.above && a.tf === b.tf && (a.tf !== "" || a.price === b.price);
+
+/** What to keep of an alert `m` here when a device sends it as `s`. */
+function known(m, s, news) {
+  if (m.fired_ms !== 0) return { price: m.price, from_ms: m.from_ms, fired_ms: m.fired_ms };
+  if (s.fired_ms !== 0) {
+    news.push(s);
+    return {};
+  }
+  // Whoever checked further knows how the unfinished candle stands.
+  return m.from_ms > s.from_ms ? { from_ms: m.from_ms, held_ms: m.held_ms, held: m.held } : {};
+}
 
 /**
  * Takes a device's list as the new one, but keeps what was already checked or fired here.
@@ -120,16 +155,30 @@ export function merge(mine, sent) {
   const news = [];
   const alerts = sent.map((s) => {
     const m = mine.find((x) => same(x, s));
-    if (!m) return { ...s };
-    if (m.fired_ms !== 0) return { ...s, price: m.price, from_ms: m.from_ms, fired_ms: m.fired_ms };
-    if (s.fired_ms !== 0) {
-      news.push(s);
-      return { ...s };
-    }
-    // Whoever checked further knows how the unfinished candle stands.
-    return m.from_ms > s.from_ms ? { ...s, from_ms: m.from_ms, held_ms: m.held_ms, held: m.held } : { ...s };
+    return m ? { ...s, ...known(m, s, news) } : { ...s };
   });
   return { alerts, news };
+}
+
+/**
+ * Takes what a device sent into the list that all of them share. An alert only leaves the list when a device
+ * says that it was deleted: one that is missing from `sent` may be new to that device. Deleted ones are
+ * remembered in `gone`, or a device that was away would bring them back.
+ */
+export function share(shared, sent, deleted) {
+  const news = [];
+  const gone = new Set(shared.gone);
+  for (const uid of deleted) gone.add(uid);
+  const all = new Map(shared.alerts.filter((a) => !gone.has(a.uid)).map((a) => [a.uid, a]));
+  for (const { mine, ...s } of sent) {
+    if (gone.has(s.uid)) continue;
+    const m = all.get(s.uid);
+    // Only the device with the drawing knows where that is now.
+    all.set(s.uid, m ? { ...s, id: m.id, line: mine ? s.line : m.line, ...known(m, s, news) } : s);
+  }
+  const fired = [...all.values()].filter((a) => a.fired_ms !== 0).sort((a, b) => b.fired_ms - a.fired_ms);
+  for (const a of fired.slice(MOST_FIRED)) all.delete(a.uid);
+  return { alerts: [...all.values()], gone: [...gone].slice(-MOST_GONE), news };
 }
 
 /** A price with the digits that matter. */

@@ -6,7 +6,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MINUTE, check, isContract, merge, message, readAlerts, wireName } from "./rules.mjs";
+import { MINUTE, MOST_ALERTS, check, isContract, isStock, merge, message, readAlerts, readGone, share, waits, wireName } from "./rules.mjs";
 
 /** What config.json can change. The key and the topic are made up on the first run. */
 const DEFAULTS = {
@@ -27,6 +27,8 @@ const MOST_BACK_MS = 20_000 * MINUTE;
 const MOST_BODY = 200_000;
 /** Most devices whose alerts are kept. */
 const MOST_LISTS = 10;
+/** A device that shared its alerts and wasn't heard of for this long doesn't count any more. */
+const AWAY_MS = 30 * 24 * 60 * MINUTE;
 /** Most wrong keys from one address in a minute, and most addresses that are counted. */
 const MOST_WRONG = 20;
 const MOST_ADDRESSES = 1000;
@@ -190,8 +192,12 @@ class Feed {
 export async function start(dir) {
   const { cfg, first } = settings(dir);
   const file = path.join(dir, "state.json");
-  /** `lists` has the alerts of each device by its name, and `outbox` the messages not sent yet. */
-  const s = { lists: {}, outbox: [], ...(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}) };
+  /**
+   * `shared` has the alerts that all devices share, the deleted ones, and when each device was last heard.
+   * `lists` has those of each device with Blood Charts 1.6 or older, by its name, and `outbox` the messages
+   * not sent yet.
+   */
+  const s = { lists: {}, shared: { alerts: [], gone: [], devices: {} }, outbox: [], ...(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}) };
   let trouble = "";
   let done = false;
   // Another program may hold the file for a moment, and a disk may be full. Watching goes on meanwhile.
@@ -255,20 +261,20 @@ export async function start(dir) {
   // How far the alerts were checked is only saved every minute. After a crash that minute is checked again.
   function onMinute(symbol, m) {
     const fired = [];
-    for (const list of Object.values(s.lists)) for (const a of list) if (a.symbol === symbol && check(a, m)) fired.push(a);
+    for (const a of everything()) if (a.symbol === symbol && check(a, m)) fired.push(a);
     if (fired.length === 0) return;
     for (const a of fired) log("went off:", a.symbol, a.tf, a.price);
     tell(fired.map((a) => message(a, Date.now())));
   }
 
-  const waits = (list) => list.filter((a) => a.fired_ms === 0);
-  const waiting = () => Object.values(s.lists).flatMap(waits);
+  const everything = () => [...Object.values(s.lists).flat(), ...s.shared.alerts];
+  const waiting = () => everything().filter(waits);
   const feeds = [new Feed(cfg, false, waiting, onMinute), new Feed(cfg, true, waiting, onMinute)];
   const beat = setInterval(save, MINUTE);
 
   /** Why some waiting alert in a list isn't covered now, or empty. The app shows this. */
   function uncovered(list) {
-    const names = new Set(waits(list).map((a) => a.symbol));
+    const names = new Set(list.filter(waits).map((a) => a.symbol));
     for (const f of feeds) {
       if (![...names].some((n) => isContract(n) === f.contracts)) continue;
       if (!f.up) return f.error ? `it can't reach Binance (${f.error})` : CONNECTING;
@@ -278,21 +284,58 @@ export async function start(dir) {
     return trouble ? `it can't send messages (${trouble})` : "";
   }
 
-  /** Takes a device's list, or forgets the device when that is empty. */
-  function take(name, sent) {
-    const mine = Object.hasOwn(s.lists, name) ? s.lists[name] : [];
+  /** Changes the alerts with `work`, which returns those that still need a message, and has the feeds follow. */
+  function change(work) {
     const watched = (f) => JSON.stringify(waiting().filter((a) => isContract(a.symbol) === f.contracts).map((a) => [a.id, a.made_ms, a.symbol, a.price, a.above, a.tf]));
     const before = feeds.map(watched);
-    // An alert that has seen no price yet counts from the minute it was made in, not from the first price
-    // that comes: that may be an old one that another alert missed. A device's clock may be ahead.
-    for (const a of sent) if (a.from_ms === 0) a.from_ms = Math.floor(Math.min(a.made_ms || Infinity, Date.now()) / MINUTE) * MINUTE + MINUTE;
-    const { alerts, news } = merge(mine, sent);
-    if (alerts.length > 0) s.lists[name] = alerts; else delete s.lists[name];
-    tell(news.map((a) => message(a, Date.now())));
+    tell(work().map((a) => message(a, Date.now())));
     const changed = feeds.filter((f, i) => watched(f) !== before[i]);
     if (changed.length === 0) return;
     for (const f of changed) f.refresh();
     log("new alerts:", waiting().length, "waiting");
+  }
+
+  /**
+   * An alert that has seen no price yet counts from the minute it was made in, not from the first price that
+   * comes: that may be an old one that another alert missed. A device's clock may be ahead.
+   */
+  function begin(sent) {
+    for (const a of sent) if (a.from_ms === 0 && !isStock(a.symbol)) a.from_ms = Math.floor(Math.min(a.made_ms || Infinity, Date.now()) / MINUTE) * MINUTE + MINUTE;
+  }
+
+  /** Takes the list of a device that doesn't share it. */
+  function take(name, sent) {
+    begin(sent);
+    change(() => {
+      const { alerts, news } = merge(Object.hasOwn(s.lists, name) ? s.lists[name] : [], sent);
+      if (alerts.length > 0) s.lists[name] = alerts; else delete s.lists[name];
+      return news;
+    });
+  }
+
+  /** Takes what a device has into the shared list. Returns false when that has no room. */
+  function takeShared(name, sent, deleted) {
+    begin(sent);
+    // The device may have been updated since it sent a list of its own.
+    const old = Object.hasOwn(s.lists, name) ? merge(s.lists[name], sent) : { alerts: sent, news: [] };
+    const { news, ...next } = share(s.shared, old.alerts, deleted);
+    if (next.alerts.filter((a) => a.fired_ms === 0).length > MOST_ALERTS) return false;
+    change(() => {
+      delete s.lists[name];
+      s.shared = { ...next, devices: { ...s.shared.devices, [name]: Date.now() } };
+      return [...old.news, ...news];
+    });
+    return true;
+  }
+
+  /** Forgets a device. What it shared stays for the others, until the last one leaves. */
+  function leave(name) {
+    change(() => {
+      delete s.lists[name];
+      const devices = Object.entries(s.shared.devices).filter(([n, heard]) => n !== name && Date.now() - heard < AWAY_MS);
+      s.shared = devices.length > 0 ? { ...s.shared, devices: Object.fromEntries(devices) } : { alerts: [], gone: [], devices: {} };
+      return [];
+    });
   }
 
   const key = Buffer.from(`Bearer ${cfg.key}`);
@@ -353,7 +396,7 @@ export async function start(dir) {
     }
     const name = /^\/alerts\/([a-z0-9-]{1,40})$/.exec(req.url)?.[1];
     if (name && req.method === "DELETE") {
-      take(name, []);
+      leave(name);
       return answer(200, { why: "" });
     }
     if (name && req.method === "PUT") {
@@ -365,6 +408,21 @@ export async function start(dir) {
       // What went off here isn't watched any more, even if the app doesn't know that yet.
       const text = uncovered(Object.hasOwn(s.lists, name) ? s.lists[name] : []);
       return answer(200, text === CONNECTING ? { why: "", busy: true } : { why: text });
+    }
+    const sharer = /^\/shared\/([a-z0-9-]{1,40})$/.exec(req.url)?.[1];
+    if (sharer && req.method === "PUT") {
+      let sent, deleted;
+      try {
+        const got = await body(req);
+        sent = readAlerts(got, true);
+        deleted = readGone(got);
+      } catch (e) { return answer(400, { error: e.message }); }
+      const uids = sent.map((a) => a.uid);
+      if (!takeShared(sharer, sent, deleted)) return answer(409, { error: `it already has ${MOST_ALERTS} alerts` });
+      const text = uncovered(s.shared.alerts);
+      const gone = new Set(s.shared.gone);
+      const both = { alerts: s.shared.alerts, gone: uids.filter((x) => gone.has(x)) };
+      return answer(200, text === CONNECTING ? { why: "", busy: true, ...both } : { why: text, ...both });
     }
     answer(404, { error: "it doesn't know that question" });
   }

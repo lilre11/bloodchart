@@ -29,17 +29,30 @@ fn State.push_alert(mut s: State, move a: charts.alerts.Alert) {
 /// An id for a new alert on the open pair, or `None` after saying why there can't be one.
 fn State.next_alert(mut s: State) -> Option<u64> {
     let waiting: u64 = 0
-    let id: u64 = 1
-    for a in s.alerts {
-        if a.fired_ms == 0 { waiting += 1 }
-        id = std.num.max<u64>(id, a.id + 1)
-    }
+    for a in s.alerts { if a.fired_ms == 0 { waiting += 1 } }
     if s.chart.file { s.alert_why = "Alerts need a live pair" }
     else if s.replay.on { s.alert_why = "Alerts need live prices. Leave the replay first." }
     else if s.chart.bars.is_empty() { s.alert_why = "Wait for the chart to load" }
     else if waiting >= MOST_ALERTS { s.alert_why = "That's the most alerts at once: $MOST_ALERTS" }
-    else { return .Some(id) }
+    else { return .Some(s.free_alert()) }
     .None
+}
+
+/// An id that no alert here has.
+fn State.free_alert(s: State) -> u64 {
+    let id: u64 = 1
+    for a in s.alerts { id = std.num.max<u64>(id, a.id + 1) }
+    id
+}
+
+/// Keeps the alerts that `stays` picks. The other devices are told to delete the rest too.
+fn State.keep_alerts(mut s: State, stays: |charts.alerts.Alert| -> bool) {
+    let left: Vec<charts.alerts.Alert> = []
+    for a in s.alerts { if stays(a) { left.push(a.clone()) } else { s.courier.deleted(a.uid) } }
+    if left.len() == s.alerts.len() { return }
+    s.alerts = move left
+    s.relist = true
+    s.resave = true
 }
 
 /// Whether alerts can wait for the prices on the active chart now.
@@ -104,6 +117,7 @@ fn State.toggle_close_alert(mut s: State, drawing: u64, above: bool) {
 /// chart shows that candle. `None` while the drawing is deleted.
 fn State.level_of(s: State, a: charts.alerts.Alert, open_ms: i64) -> Option<f64> {
     let tf = charts.core.timeframe(a.tf)?
+    if a.drawing == 0 { return a.line?.at(open_ms + tf.ms() / 2) }
     let d = s.drawings[s.drawing(a.drawing)?]
     if d.symbol != a.symbol { return .None }
     d.edge(a.above, open_ms + tf.ms() / 2, s.log)
@@ -118,10 +132,9 @@ pub fn State.level_now(s: State, a: charts.alerts.Alert) -> Option<f64> {
 /// bring the drawing back. After that its id can be used again.
 pub fn State.prune_alerts(mut s: State) {
     if s.unread.contains("drawings") { return }
-    let left: Vec<charts.alerts.Alert> = []
-    for a in s.alerts { if a.tf.is_empty() || a.fired_ms != 0 || s.drawing(a.drawing) is .Some(_) { left.push(a.clone()) } }
-    if left.len() != s.alerts.len() { s.resave = true }
-    s.alerts = move left
+    let there: Vec<u64> = [0]
+    for d in s.drawings { there.push(d.id) }
+    s.keep_alerts(|a| a.tf.is_empty() || a.fired_ms != 0 || there.contains(a.drawing))
 }
 
 /// Asks for a pair's minutes from `from_ms` on, or from earlier when another wait is further behind.

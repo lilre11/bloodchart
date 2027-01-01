@@ -2,6 +2,7 @@ namespace charts.desk
 
 const KEY: str = "0123456789abcdef"
 const OK: str = "{\"why\":\"\"}"
+const NO_POST: Post = Post { method: "", url: "", key: "" }
 
 fn joined() -> State {
     let s = shown(0, 300)
@@ -35,7 +36,7 @@ test "the alerts are sent when they change, and once a minute" {
     let s = joined()
     s.add_alert(500.0)
     let p = s.next_post() ?? Post { method: "", url: "", key: "" }
-    assert p.method == "PUT" && p.url == "http://192.168.1.5:8787/alerts/pc-1000000" && p.key == KEY
+    assert p.method == "PUT" && p.url == "http://192.168.1.5:8787/shared/pc-1000000" && p.key == KEY
     assert p.body.contains("\"symbol\":\"BTCUSDT\",\"price\":500") && p.body.contains("\"made_ms\":1000000")
     // One at a time.
     assert s.next_post() is .None && s.server_note().0.starts_with("Sending")
@@ -119,13 +120,22 @@ test "a closing alert goes with its line, but not once that is deleted" {
     s.drawings[0].b.price = 96.0
     assert s.sent_alerts().0 != key
     s.drawings = []
+    // The other devices learn that it is gone, but it may come back with undo. An old server can't know.
+    assert s.sent_alerts().1.contains("\"line\":null")
+    s.courier.old = true
     assert s.sent_alerts().0.is_empty()
 }
 
-test "stocks stay here, and that is said" {
+test "stocks are shared but not watched, and an old server doesn't get them" {
     let s = joined()
     s.alerts = [charts.alerts.Alert { id: 1, symbol: "THYAO.IS", price: 500.0, above: true }]
-    assert s.sent_alerts().1 == "{\"alerts\":[]}"
+    assert (s.next_post() ?? NO_POST).body.contains("THYAO.IS")
+    s.posted_back(200, "{\"why\":\"\",\"alerts\":[],\"gone\":[]}")
+    assert s.server_note().0 == "Your alarm server can't watch stocks. Your other devices on it have the same alerts."
+    let s = joined()
+    s.courier.old = true
+    s.alerts = [charts.alerts.Alert { id: 1, symbol: "THYAO.IS", price: 500.0, above: true }]
+    assert s.sent_alerts().1 == "{\"alerts\":[],\"gone\":[]}"
     let _ = s.next_post()
     s.posted_back(200, OK)
     assert s.server_note().0 == "Your alarm server can't watch stocks."
@@ -198,7 +208,7 @@ test "at the end only what the server doesn't know yet is sent" {
     x.add_alert(500.0)
     let _ = x.next_post()
     let _ = x.on(.DropAlert(1))
-    assert (x.parting() ?? Post { method: "", url: "", key: "" }).body == "{\"alerts\":[]}" && x.parting() is .None
+    assert (x.parting() ?? Post { method: "", url: "", key: "" }).body == "{\"alerts\":[],\"gone\":[\"pc-1000000.1000000.1\"]}" && x.parting() is .None
 }
 
 test "the panel connects, tries and disconnects through the real view" {
@@ -218,4 +228,132 @@ test "the panel connects, tries and disconnects through the real view" {
     assert s.courier.trying
     click(mut s, mut w, mut sh, text, side.child("part"))
     assert s.courier.server.address.is_empty() && s.courier.leaving.len() == 1
+}
+
+/// An alert as the server gives it back.
+fn there(uid: str) -> str { "{\"id\":1,\"made_ms\":5,\"symbol\":\"ETHUSDT\",\"price\":50,\"above\":true,\"from_ms\":9,\"fired_ms\":0,\"tf\":\"\",\"about\":\"\",\"held_ms\":0,\"held\":0,\"line\":null,\"uid\":\"$uid\"}" }
+fn news(alerts: str, gone: str) -> str { "{\"why\":\"\",\"alerts\":[$alerts],\"gone\":[$gone]}" }
+
+test "an alert of another device comes here, and isn't sent back as news" {
+    let s = joined()
+    s.add_alert(500.0)
+    let _ = s.next_post()
+    s.posted_back(200, news(there("phone-1.5.1"), ""))
+    assert s.alerts.len() == 2 && s.alerts[1].id == 2 && s.alerts[1].symbol == "ETHUSDT" && s.alerts[1].from_ms == 9 && s.relist && s.resave
+    // Its own alert stays, although the answer doesn't have it.
+    assert s.alerts[0].uid == "pc-1000000.1000000.1" && s.next_post() is .None
+    assert s.server_note().0 == "Your alarm server watches these too. Your other devices on it have the same alerts."
+    // News from the others is asked for more often than that.
+    assert s.post_due() == 1_015_000
+    s.resave = false
+    s.now_ms = 1_015_000
+    assert (s.next_post() ?? NO_POST).body.contains("phone-1.5.1")
+    s.posted_back(200, news(there("phone-1.5.1"), ""))
+    assert s.alerts.len() == 2 && !s.resave
+}
+
+test "one that is deleted on another device is deleted here" {
+    let s = joined()
+    let _ = s.next_post()
+    s.posted_back(200, news("${there("a.5.1")},${there("b.5.1")}", ""))
+    s.now_ms += 15_000
+    let _ = s.next_post()
+    s.posted_back(200, news(there("a.5.1"), "\"b.5.1\""))
+    assert s.alerts.len() == 1 && s.alerts[0].uid == "a.5.1"
+}
+
+test "one that went off on another device is shown as gone off" {
+    let s = joined()
+    let _ = s.next_post()
+    s.posted_back(200, news(there("a.5.1"), ""))
+    assert s.fired() == 0
+    s.now_ms += 15_000
+    let _ = s.next_post()
+    s.posted_back(200, news(there("a.5.1").replace("\"fired_ms\":0", "\"fired_ms\":77"), ""))
+    assert s.fired() == 1 && s.alerts[0].fired_ms == 77
+}
+
+test "one that was deleted here stays deleted, also while an answer is on its way or after a restart" {
+    let s = joined()
+    let _ = s.next_post()
+    s.posted_back(200, news(there("a.5.1"), ""))
+    s.now_ms += 15_000
+    let _ = s.next_post()
+    let _ = s.on(.DropAlert(1))
+    // This answer is from before the server knew.
+    s.posted_back(200, news(there("a.5.1"), ""))
+    assert s.alerts.is_empty()
+    let t = blank()
+    t.now_ms = 2_000_000
+    t.restore(s.saves(), Scan {})
+    told(mut s)
+    told(mut t)
+}
+
+/// The next request says what was deleted, and that is enough.
+fn told(mut s: State) {
+    assert (s.next_post() ?? NO_POST).body == "{\"alerts\":[],\"gone\":[\"a.5.1\"]}"
+    s.posted_back(200, news("", ""))
+    s.resave = false
+    assert s.courier.gone.is_empty() && s.alerts.is_empty() && s.next_post() is .None
+}
+
+test "dismissing all that went off is told too" {
+    let s = joined()
+    let _ = s.next_post()
+    s.posted_back(200, news(there("a.5.1").replace("\"fired_ms\":0", "\"fired_ms\":77"), ""))
+    let _ = s.on(.DropFired)
+    assert s.alerts.is_empty() && s.courier.gone == ["a.5.1"]
+}
+
+test "an alert on another device's line waits without the drawing" {
+    let line = "{\"a_ms\":0,\"a\":100,\"b_ms\":60000,\"b\":101,\"log\":false}"
+    let one = there("a.5.1").replace("\"tf\":\"\"", "\"tf\":\"1m\"").replace("\"price\":50", "\"price\":0").replace("\"about\":\"\"", "\"about\":\"line\"")
+    let s = joined()
+    let _ = s.next_post()
+    s.posted_back(200, news(one.replace("\"line\":null", "\"line\":$line"), ""))
+    let a = s.alerts[0].clone()
+    assert a.drawing == 0 && s.level_of(a, 600_000) == .Some(110.5)
+    // Only the device with the drawing says where it is.
+    assert s.sent_alerts().1.contains("\"mine\":false")
+    // It isn't taken for one whose drawing was deleted here.
+    let t = blank()
+    t.restore(s.saves(), Scan {})
+    assert t.alerts.len() == 1 && t.alerts[0].line == a.line && t.courier.gone.is_empty()
+    s.minute("ETHUSDT", charts.core.Bar { open_ms: 600_000, open: 111.0, high: 111.0, low: 111.0, close: 111.0, volume: 1.0, closed: true })
+    assert s.fired() == 1 && s.alerts[0].price == 110.5
+    // Deleted there, it waits for nothing.
+    let u = blank()
+    u.restore(t.saves(), Scan {})
+    u.now_ms = 1_000_000
+    let _ = u.next_post()
+    u.posted_back(200, news(one, ""))
+    assert u.alerts[0].line is .None && u.level_of(u.alerts[0], 600_000) is .None
+}
+
+test "what another device sends that can't be used here is left out" {
+    let s = joined()
+    let _ = s.next_post()
+    let odd = [there(""), there("a.5.1").replace("ETHUSDT", "eth/../x"), there("b.5.1").replace("\"price\":50", "\"price\":0"), there("c.5.1").replace("\"tf\":\"\"", "\"tf\":\"1M\"")]
+    s.posted_back(200, news(std.text.join(odd.to_vec(), ","), ""))
+    assert s.alerts.is_empty()
+}
+
+test "a server from before alerts were shared still watches them" {
+    let s = joined()
+    s.add_alert(500.0)
+    assert (s.next_post() ?? NO_POST).url.contains("/shared/")
+    s.posted_back(404, "{\"error\":\"it doesn't know that question\"}")
+    assert !s.server_note().1
+    let p = s.next_post() ?? NO_POST
+    assert p.url == "http://192.168.1.5:8787/alerts/pc-1000000" && p.body.contains("BTCUSDT")
+    s.posted_back(200, OK)
+    s.resave = false
+    assert s.server_note().0 == "Your alarm server watches these too." && s.next_post() is .None && s.post_due() == 1_060_000
+    // It may be a newer one after it was away.
+    s.now_ms = 1_060_000
+    let _ = s.next_post()
+    s.posted_back(0, "")
+    s.now_ms = s.post_due()
+    assert (s.next_post() ?? NO_POST).url.contains("/shared/")
 }

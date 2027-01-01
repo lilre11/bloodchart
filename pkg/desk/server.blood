@@ -1,14 +1,18 @@
-/// Copies the alerts to the user's own alarm server, which watches them while the program is closed: see
-/// `server/` in the repository. This decides what to send and when. The programs around it carry one
+/// Shares the alerts with the user's other devices through their own alarm server, which also watches them
+/// while the program is closed: see `server/` in the repository. This decides what to send and when. The programs around it carry one
 /// request at a time, from `State.next_post`, and bring the answer to `State.posted_back`.
 namespace charts.desk
 
 /// How often a list that arrived is sent again, to notice a server that went away.
 const SEND_AGAIN_MS: i64 = 60_000
+/// The same for a server that shares the alerts, which may have news from another device.
+const SHARE_AGAIN_MS: i64 = 15_000
 /// How long to wait after a failure. It doubles up to `SEND_AGAIN_MS`.
 const SEND_RETRY_MS: i64 = 2000
 /// Most alerts that went off and are told to the server, which may not have seen that yet.
 const FIRED_SENT: u64 = 40
+/// Most deleted alerts that are kept to tell the server. It takes no more at once.
+const MOST_GONE: u64 = 1000
 
 /// The user's alarm server, with the name this device has there. Without one, `address` is empty.
 @derive(Eq, Show, std.Json)
@@ -23,9 +27,10 @@ pub struct Post { pub method: str, pub url: str, pub key: str, pub body: str = "
 @derive(Eq, Show)
 enum Parcel { Alerts(str), Test, Bye, Old }
 
-/// What is saved about alarm servers: the one in use, and those that must still forget this device.
+/// What is saved about alarm servers: the one in use, those that must still forget this device, and the
+/// shared alerts that were deleted here and that the one in use hasn't heard of.
 @derive(Eq, Show, std.Json)
-pub struct Servers { pub now: Server = Server {}, pub leaving: Vec<Server> = [] }
+pub struct Servers { pub now: Server = Server {}, pub leaving: Vec<Server> = [], pub gone: Vec<str> = [] }
 
 /// What passes between the program and the alarm server.
 pub struct Courier {
@@ -44,6 +49,12 @@ pub struct Courier {
     /// Why it doesn't watch all it should, or empty, and whether that is because it took no list.
     why: str = ""
     down: bool = false
+    /// It shares the alerts with other devices, or it is older and only watches them.
+    shares: bool = false
+    old: bool = false
+    /// The shared alerts that were deleted here and that it hasn't heard of, and how many are on their way.
+    gone: Vec<str> = []
+    told: u64 = 0
     /// When to send the alerts again, and how long to wait after the next failure.
     again_ms: i64 = 0
     wait_ms: i64 = SEND_RETRY_MS
@@ -56,15 +67,20 @@ pub struct Courier {
     bye_wait_ms: i64 = SEND_RETRY_MS
 }
 
-/// Where a closing alert's drawing is: its price at two times, and whether it is straight on a log scale.
+/// Notes that a shared alert was deleted here.
+fn Courier.deleted(mut c: Courier, uid: str) {
+    if uid.is_empty() || c.server.address.is_empty() || c.gone.contains(uid) || c.gone.len() >= MOST_GONE { return }
+    c.gone.push(uid.clone())
+}
+
+/// `mine` is for the device that has the drawing, which is the only one to know where that is now.
 @derive(std.Json)
-struct SentLine { a_ms: i64, a: f64, b_ms: i64, b: f64, log: bool }
+struct SentAlert { id: u64, made_ms: i64, symbol: str, price: f64, above: bool, from_ms: i64, fired_ms: i64, tf: str, about: str, held_ms: i64, held: f64, line: Option<charts.alerts.Line>, uid: str = "", mine: bool = false }
 @derive(std.Json)
-struct SentAlert { id: u64, made_ms: i64, symbol: str, price: f64, above: bool, from_ms: i64, fired_ms: i64, tf: str, about: str, held_ms: i64, held: f64, line: Option<SentLine> }
+struct SentList { alerts: Vec<SentAlert>, gone: Vec<str> }
+/// `alerts` is the whole shared list, and `gone` those of this device that were deleted on another.
 @derive(std.Json)
-struct SentList { alerts: Vec<SentAlert> }
-@derive(std.Json)
-struct Reply { why: str = "", error: str = "", busy: bool = false }
+struct Reply { why: str = "", error: str = "", busy: bool = false, alerts: Option<Vec<SentAlert>> = .None, gone: Vec<str> = [] }
 
 /// The address and the key in a link like `http://192.168.1.5:8787/#KEY`, or `.None`.
 pub fn parse_link(text: str) -> Option<(str, str)> {
@@ -81,30 +97,31 @@ pub fn parse_link(text: str) -> Option<(str, str)> {
 }
 
 /// Where a closing alert's drawing is, or `None` while that is deleted.
-fn State.sent_line(s: State, a: charts.alerts.Alert) -> Option<SentLine> {
+fn State.sent_line(s: State, a: charts.alerts.Alert) -> Option<charts.alerts.Line> {
+    if a.drawing == 0 { return a.line.clone() }
     let d = s.drawings[s.drawing(a.drawing)?]
     if d.symbol != a.symbol { return .None }
     if d.shape.slopes() {
         if d.a.ms == d.b.ms { return .None }
-        return .Some(SentLine { a_ms: d.a.ms, a: d.a.price, b_ms: d.b.ms, b: d.b.price, log: s.log })
+        return .Some(charts.alerts.Line { a_ms: d.a.ms, a: d.a.price, b_ms: d.b.ms, b: d.b.price, log: s.log })
     }
     let at = d.edge(a.above, 0, false)?
-    .Some(SentLine { a_ms: 0, a: at, b_ms: 1, b: at, log: false })
+    .Some(charts.alerts.Line { a_ms: 0, a: at, b_ms: 1, b: at, log: false })
 }
 
 /// The alerts for the server, and what they wait for, which stays the same while only time goes by.
-/// Stocks aren't on Binance, so they aren't sent.
+/// An old server refuses stocks, which aren't on Binance, and alerts whose drawing is deleted.
 fn State.sent_alerts(s: State) -> (str, str) {
-    let key = ""
+    let key = if s.courier.old { "" } else { std.text.join(s.courier.gone, " ") }
     let all: Vec<SentAlert> = []
     let fired: u64 = 0
     let i = s.alerts.len()
     while i > 0 {
         i -= 1
         let a = s.alerts[i]
-        if charts.market.is_stock(a.symbol) { continue }
-        let line: Option<SentLine> = if a.tf.is_empty() { .None } else { s.sent_line(a) }
-        if !a.tf.is_empty() && line is .None { continue }
+        if s.courier.old && charts.market.is_stock(a.symbol) { continue }
+        let line: Option<charts.alerts.Line> = if a.tf.is_empty() { .None } else { s.sent_line(a) }
+        if s.courier.old && !a.tf.is_empty() && line is .None { continue }
         if a.fired_ms != 0 {
             fired += 1
             if fired > FIRED_SENT { continue }
@@ -113,13 +130,61 @@ fn State.sent_alerts(s: State) -> (str, str) {
             if line is .Some(l) { key = "$key ${l.a_ms} ${l.a} ${l.b_ms} ${l.b} ${l.log}" }
             key = "$key;"
         }
-        all.push(SentAlert { id: a.id, made_ms: a.made_ms, symbol: a.symbol.clone(), price: a.price, above: a.above, from_ms: a.from_ms, fired_ms: a.fired_ms, tf: a.tf.clone(), about: a.about.clone(), held_ms: a.held_ms, held: a.held, line })
+        all.push(SentAlert { id: a.id, made_ms: a.made_ms, symbol: a.symbol.clone(), price: a.price, above: a.above, from_ms: a.from_ms, fired_ms: a.fired_ms, tf: a.tf.clone(), about: a.about.clone(), held_ms: a.held_ms, held: a.held, line, uid: a.uid.clone(), mine: a.drawing != 0 })
     }
-    (key, std.json.encode(SentList { alerts: all }))
+    (key, std.json.encode(SentList { alerts: all, gone: s.courier.gone.clone() }))
 }
 
 /// Whether the alerts that were saved are all here. If not, sending the rest would drop the others.
 fn State.sendable(s: State) -> bool { !s.unread.contains("alerts") && !s.unread.contains("drawings") }
+
+/// Gives every alert the name that it has on all devices. It is the same again if it wasn't saved.
+fn State.name_alerts(mut s: State) {
+    for i in 0..s.alerts.len() {
+        if !s.alerts[i].uid.is_empty() { continue }
+        s.alerts[i].uid = "${s.courier.server.name}.${s.alerts[i].made_ms}.${s.alerts[i].id}"
+        s.resave = true
+    }
+}
+
+/// Takes over what other devices changed in the shared list. An alert of this device that isn't in it may
+/// be newer than the answer, so only `gone` deletes.
+fn State.take_shared(mut s: State, list: Vec<SentAlert>, gone: Vec<str>) {
+    let left: Vec<charts.alerts.Alert> = []
+    for a in s.alerts { if a.uid.is_empty() || !gone.contains(a.uid) { left.push(a.clone()) } }
+    let changed = left.len() != s.alerts.len()
+    s.alerts = move left
+    for x in list {
+        // Deleted here while the answer was on its way.
+        if x.uid.is_empty() || s.courier.gone.contains(x.uid) { continue }
+        let at: Option<u64> = .None
+        for i in 0..s.alerts.len() { if s.alerts[i].uid == x.uid { at = .Some(i) } }
+        if at is .Some(i) {
+            if x.fired_ms != 0 && s.alerts[i].fired_ms == 0 {
+                s.alerts[i].price = x.price
+                s.alerts[i].fired_ms = x.fired_ms
+                changed = true
+            }
+            if s.alerts[i].drawing == 0 && s.alerts[i].line != x.line {
+                s.alerts[i].line = x.line.clone()
+                changed = true
+            }
+            continue
+        }
+        let frame = charts.core.timeframe(x.tf)
+        if !charts.market.usable(x.symbol) || !x.price.is_finite() { continue }
+        if if x.tf.is_empty() { x.price <= 0.0 } else { frame is .None || frame == .Some(.Mo1) } { continue }
+        s.alerts.push(charts.alerts.Alert {
+            id: s.free_alert(), symbol: x.symbol.clone(), price: x.price, above: x.above, from_ms: x.from_ms, fired_ms: x.fired_ms
+            tf: x.tf.clone(), about: x.about.clone(), held_ms: x.held_ms, held: x.held, made_ms: x.made_ms, uid: x.uid.clone(), line: x.line.clone()
+        })
+        changed = true
+    }
+    if changed {
+        s.relist = true
+        s.resave = true
+    }
+}
 
 fn State.goodbye(mut s: State) -> Post {
     let old = s.courier.leaving[0].clone()
@@ -141,12 +206,14 @@ pub fn State.next_post(mut s: State) -> Option<Post> {
     }
     let due = s.now_ms >= s.courier.again_ms
     if (!s.courier.changed && !due) || !s.sendable() { return .None }
+    if !s.courier.old { s.name_alerts() }
     let (key, body) = s.sent_alerts()
     s.courier.changed = false
     // Only how far the alerts were checked is new, or the server is known not to take them. That can wait.
     if !due && (s.courier.covered == .Some(key.clone()) || s.courier.down) { return .None }
     s.courier.out = .Some(.Alerts(key))
-    .Some(Post { method: "PUT", url: "${to.address}/alerts/${to.name}", key: to.key.clone(), body })
+    s.courier.told = s.courier.gone.len()
+    .Some(Post { method: "PUT", url: "${to.address}/${if s.courier.old { "alerts" } else { "shared" }}/${to.name}", key: to.key.clone(), body })
 }
 
 /// What the server should still hear before the program ends, one request after another without waiting
@@ -197,13 +264,30 @@ pub fn State.posted_back(mut s: State, status: u32, text: str) {
         }
         .Test => s.courier.tried = if why.is_empty() { "Sent. Look at your phone." } else { "Not sent: $why" }
         .Alerts(key) => {
+            // A server from before alerts were shared is asked at once in the way that it knows. One that
+            // couldn't be reached may come back as a newer one.
+            if status == 404 && !s.courier.old {
+                s.courier.old = true
+                s.courier.changed = true
+                s.courier.again_ms = 0
+                return
+            }
+            if status == 0 { s.courier.old = false }
+            if took && reply is .Some(r) && r.alerts is .Some(list) {
+                // Without changes here since it was sent, the server has all there is after this.
+                let same = s.sent_alerts().0 == key
+                s.courier.shares = true
+                s.courier.gone = s.courier.gone[s.courier.told..s.courier.gone.len()].to_vec()
+                s.take_shared(list, r.gone)
+                if same { key = s.sent_alerts().0 } else { s.courier.changed = true }
+            } else if took { s.courier.shares = false }
             s.courier.why = why.clone()
             s.courier.down = !took
             s.courier.busy = busy
             s.courier.covered = if took { .Some(key) } else { .None }
             if why.is_empty() {
                 s.courier.wait_ms = SEND_RETRY_MS
-                s.courier.again_ms = s.now_ms + if busy { SEND_RETRY_MS } else { SEND_AGAIN_MS }
+                s.courier.again_ms = s.now_ms + if busy { SEND_RETRY_MS } else if s.courier.shares { SHARE_AGAIN_MS } else { SEND_AGAIN_MS }
             } else {
                 s.courier.again_ms = s.now_ms + s.courier.wait_ms
                 s.courier.wait_ms = std.num.min<i64>(s.courier.wait_ms * 2, SEND_AGAIN_MS)
@@ -256,9 +340,14 @@ pub fn State.server_note(s: State) -> (str, bool) {
     let (key, _) = s.sent_alerts()
     if s.courier.busy || s.courier.covered != .Some(key.clone()) { return ("Sending to your alarm server", false) }
     let stocks = false
-    for a in s.alerts { if a.fired_ms == 0 && charts.market.is_stock(a.symbol) { stocks = true } }
-    if stocks { return (if key.is_empty() { "Your alarm server can't watch stocks." } else { "Your alarm server watches these too, but not the stocks." }, false) }
-    (if key.is_empty() { "Your alarm server is connected." } else { "Your alarm server watches these too." }, false)
+    let others = false
+    for a in s.alerts {
+        if a.fired_ms != 0 { continue }
+        if charts.market.is_stock(a.symbol) { stocks = true } else { others = true }
+    }
+    let watches = if stocks { if others { "Your alarm server watches these too, but not the stocks." } else { "Your alarm server can't watch stocks." } }
+    else if others { "Your alarm server watches these too." } else { "Your alarm server is connected." }
+    ("$watches${if s.courier.shares { " Your other devices on it have the same alerts." } else { "" }}", false)
 }
 
 /// The alarm server's part of the panel, under the alerts.
@@ -277,7 +366,7 @@ fn draw_server(s: State, mut v: ui.View<Msg>) {
         full_button("forget", "Stop trying", .Secondary, .ServerForget, mut v)
     }
     if c.server.address.is_empty() {
-        aside("server about", "Sends alerts to your phone while this is closed. You run it yourself: see the folder server at github.com/lilre11/bloodchart.", dim, mut v)
+        aside("server about", "Sends alerts to your phone while this is closed, and keeps them the same on all your devices. You run it yourself: see the folder server at github.com/lilre11/bloodchart.", dim, mut v)
         v.field("link", "Its link", c.link, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: input }) { move t => .ServerLink(t) }
         v.on_key(.Enter, ui.Mods {}, .ServerJoin)
         stay(mut v)
@@ -286,6 +375,7 @@ fn draw_server(s: State, mut v: ui.View<Msg>) {
         return
     }
     aside("server at", c.server.address, dim, mut v)
+    if c.old { aside("server old", "This server is an older version. Update it to have the same alerts on all your devices.", dim, mut v) }
     if !c.tried.is_empty() { aside("server said", c.tried, if c.tried.starts_with("Not") { bad } else { dim }, mut v) }
     full_button("test", "Send a test message", .Secondary, .ServerTest, mut v)
     full_button("part", "Disconnect", .Secondary, .ServerPart, mut v)

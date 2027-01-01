@@ -369,7 +369,7 @@ test "text breaks into the lines that it is given room for" {
 test "the alerts go to an alarm server through the page, also after it was away" {
     let p = opened([("server", "{\"now\":{\"address\":\"https://a.example\",\"key\":\"0123456789abcdef\",\"name\":\"phone-1\"}}"), ("alerts", charts.alerts.write([charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 130.0, above: true, from_ms: NOW }]))])
     let sent = asked(mut p, "send")
-    assert sent.len() == 1 && sent[0].name == "PUT" && sent[0].url == "https://a.example/alerts/phone-1" && sent[0].list == ["0123456789abcdef"] && sent[0].text.contains("\"price\":130")
+    assert sent.len() == 1 && sent[0].name == "PUT" && sent[0].url == "https://a.example/shared/phone-1" && sent[0].list == ["0123456789abcdef"] && sent[0].text.contains("\"price\":130")
     p.answer(sent[0].id, 0, "", NOW)
     assert p.s.server_note().1
     // It wakes up by itself for the next try.

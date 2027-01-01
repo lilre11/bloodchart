@@ -87,6 +87,8 @@ This is optional, and off until you set it up. A small server that you run yours
 
 [`server/`](server/README.md) says how to set it up. Then connect with **Alarm server** under the alerts, on the PC, the phone or both.
 
+All devices on the same server have the same alerts. One that you add, delete or dismiss on the PC changes on the phone within about 15 seconds while the app is open there, and the other way round. Drawings aren't shared: an alert on a line you drew shows its price on the other device, but not the line.
+
 ## Stocks, ETFs, gold and currencies
 
 Press `/` and type a ticker, such as `AAPL`, `SPY` or `XAU`. There are two kinds:
@@ -118,7 +120,7 @@ The phone version is a web page that runs the same program as the Windows app, l
 - **Draw:** choose a tool, then tap where each point goes, or drag to aim and let go. Tap a drawing to change its colour or width, or to delete it.
 - **Alerts only go off while the page is open and on the screen.** When you come back, it checks the minutes you missed. [Your own alarm server](#alerts-while-the-app-is-closed) can watch them meanwhile.
 - **Stocks** come through a small relay, because Yahoo doesn't let web pages read its prices. It passes on what you search for and open, and keeps no record of it. Its code is in [`phone/worker/`](phone/worker/worker.js).
-- **Nothing is shared** between the phone and the PC. The phone keeps its settings, drawings, alerts and last charts in its browser.
+- **Nothing is shared** between the phone and the PC, except alerts if both use [your own alarm server](#alerts-while-the-app-is-closed). The phone keeps its settings, drawings, alerts and last charts in its browser.
 
 ## Paper trading and replay
 
@@ -147,7 +149,7 @@ Times are UTC: a date, a date and time, or Unix seconds or milliseconds. Prices 
 ## Your data
 
 - **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. **Clear saved candles** at the bottom of the Watchlist tab clears cached candles while keeping your settings, drawings, alerts and paper account. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
-- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. If you connect it to [your own alarm server](server/README.md), it sends your alerts there. It connects to nothing else. It has no accounts, keys, ads or tracking.
+- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. If you connect it to [your own alarm server](server/README.md), it sends your alerts there and gets those of your other devices. It connects to nothing else. It has no accounts, keys, ads or tracking.
 - **One window saves.** A second window on the same file still works, but says "Not saving" and keeps nothing.
 
 ## Build it
@@ -197,7 +199,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
 | Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
-| Automated tests | 395 pass, and 48 for the alarm server |
+| Automated tests | 403 pass, and 57 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

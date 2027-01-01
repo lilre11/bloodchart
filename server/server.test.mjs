@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MINUTE, check, level, merge, message, opening, readAlerts } from "./rules.mjs";
+import { MINUTE, check, level, merge, message, opening, readAlerts, readGone, share } from "./rules.mjs";
 import { start } from "./server.mjs";
 
 const bar = (m, low, high, close, closed) => ({ open_ms: m * MINUTE, high, low, close, closed });
@@ -107,6 +107,41 @@ test("damaged lists are refused", () => {
   for (const bad of [{ symbol: "btc/../x" }, { symbol: "THYAO.IS" }, { price: 0 }, { from_ms: 1.5 }, { tf: "1M", line: flat(1) }, { tf: "constructor", line: flat(1) }, { tf: "5m" }, { tf: "5m", line: { ...flat(1), b_ms: 0 } }]) assert.throws(() => make(bad), JSON.stringify(bad));
   assert.equal(make({ symbol: "SPYUSDT.P" }).symbol, "SPYUSDT.P");
 });
+const ours = (uid, more) => readAlerts({ alerts: [{ id: 1, symbol: "BTCUSDT", price: 100, above: true, uid, ...more }] }, true)[0];
+const empty = { alerts: [], gone: [] };
+test("a shared alert stays until a device says that it was deleted, and then it doesn't come back", () => {
+  let s = share(empty, [ours("a"), ours("b")], []);
+  s = share(s, [ours("c")], []);
+  assert.deepEqual(s.alerts.map((a) => a.uid), ["a", "b", "c"]);
+  s = share(s, [ours("c")], ["a"]);
+  s = share(s, [ours("a"), ours("b")], []);
+  assert.deepEqual([s.alerts.map((a) => a.uid), s.gone], [["b", "c"], ["a"]]);
+});
+test("two devices that saw the same alert go off give one message", () => {
+  let s = share(empty, [ours("a")], []);
+  s = share(s, [ours("a", { fired_ms: 7 })], []);
+  assert.equal(s.news.length, 1);
+  s = share(s, [ours("a", { fired_ms: 8 })], []);
+  assert.deepEqual([s.news.length, s.alerts[0].fired_ms], [0, 7]);
+});
+test("only the device with the drawing moves its line, and a deleted one sets nothing off", () => {
+  const on = (more) => ours("a", { price: 0, tf: "1m", line: flat(100), ...more });
+  let s = share(empty, [on({ mine: true })], []);
+  s = share(s, [on({ line: flat(50) })], []);
+  assert.equal(s.alerts[0].line.a, 100);
+  s = share(s, [on({ mine: true, line: flat(70) })], []);
+  assert.equal(s.alerts[0].line.a, 70);
+  s = share(s, [on({ mine: true, line: null })], []);
+  assert(!check(s.alerts[0], bar(1, 1, 999, 999, true)));
+});
+test("a shared list needs names, and can have stocks", () => {
+  assert.equal(ours("a", { symbol: "BRK-B.US" }).symbol, "BRK-B.US");
+  for (const uid of [undefined, "", "a b", "x".repeat(81)]) assert.throws(() => ours(uid));
+  assert.throws(() => ours("a", { symbol: "btc/../x.US" }));
+  assert.deepEqual(readGone({}), []);
+  for (const gone of ["a", [1], ["a b"], Array(1001).fill("a")]) assert.throws(() => readGone({ gone }));
+});
+
 test("messages say what happened, and when they are late", () => {
   const a = make({ symbol: "PEPEUSDT", price: 0.00000813, above: false, fired_ms: 1_798_390_020_000 });
   assert.equal(message(a, a.fired_ms + 1000).title, "PEPEUSDT fell to 0.00000813");
@@ -440,4 +475,65 @@ test("the first run makes up a key and a topic, and a weak key is refused", asyn
   const made = JSON.parse(readFileSync(file, "utf8"));
   assert.match(made.key, /^[0-9a-f]{48}$/);
   assert.match(made.topic, /^charts-[0-9a-f]{24}$/);
+});
+
+/** Two devices on one server, which send what they have as the app does. */
+const sharer = (ask) => async (name, alerts, gone = []) => {
+  for (;;) { const r = await ask("PUT", `/shared/${name}`, { alerts, gone }); if (!r.busy) return r; await pause(10); }
+};
+
+test("devices have the same alerts, and one price gives one message", async (t) => {
+  const { f, ask, restart } = await rig(t);
+  const put = sharer(ask);
+  await put("pc", [ours("a")]);
+  const got = await put("phone", [ours("b", { symbol: "ETHUSDT", price: 50 })]);
+  assert.deepEqual([got.code, got.why, got.alerts.map((a) => a.uid), got.gone], [200, "", ["a", "b"], []]);
+  await put("phone", got.alerts);
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length > 0, "message");
+  await pause(100);
+  assert.equal(f.sent.length, 1);
+  await restart();
+  const then = await put("pc", [ours("a")]);
+  assert.deepEqual(then.alerts.map((a) => a.fired_ms > 0), [true, false]);
+  await put("pc", [], ["a"]);
+  const last = await put("phone", got.alerts);
+  assert.deepEqual([last.alerts.map((a) => a.uid), last.gone], [["b"], ["a"]]);
+});
+
+test("stocks are shared but not watched", async (t) => {
+  const { f, ask } = await rig(t);
+  const r = await sharer(ask)("pc", [ours("a", { symbol: "THYAO.IS" })]);
+  assert.deepEqual([r.why, r.alerts[0].from_ms, f.paths], ["", 0, []]);
+});
+
+test("a device that leaves doesn't take the shared alerts along, but the last one does", async (t) => {
+  const { ask, saved } = await rig(t);
+  const put = sharer(ask);
+  await put("pc", [ours("a")]);
+  await put("phone", []);
+  await ask("DELETE", "/alerts/pc");
+  assert.equal((await put("phone", [])).alerts.length, 1);
+  await ask("DELETE", "/alerts/phone");
+  await until(() => saved().shared.alerts.length === 0, "forgotten");
+});
+
+test("a device that is updated moves its list into the shared one", async (t) => {
+  const { f, ask, put, saved } = await rig(t);
+  await put([make()], "pc");
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length === 1, "message");
+  const r = await sharer(ask)("pc", [ours("a")]);
+  assert(r.alerts[0].fired_ms > 0);
+  await pause(50);
+  assert.deepEqual([saved().lists, f.sent.length], [{}, 1]);
+});
+
+test("the shared list has its limits", async (t) => {
+  const { ask } = await rig(t);
+  const many = (p) => Array.from({ length: 150 }, (_, i) => ours(`${p}${i}`));
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: many("a") })).code, 200);
+  assert.equal((await ask("PUT", "/shared/phone", { alerts: many("b") })).code, 409);
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: [make()] })).code, 400);
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: [] }, "x".repeat(16))).code, 401);
 });
