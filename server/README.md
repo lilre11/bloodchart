@@ -16,7 +16,7 @@ node setup.mjs --app C:\path\to\BloodCharts.exe
 
 It runs the server, gives it a private address, and opens Blood Charts connected to it. The first time, Tailscale has you allow that on a page, which makes the computer's name in Tailscale public. Without `--app` it shows a link to paste in Blood Charts instead, under **Alarm server**. On Windows it asks whether to start with the PC from then on; `node setup.mjs autostart off` ends that.
 
-**2. Add your phone.** In Blood Charts open **Alarm server**, choose **Add a phone** and scan the code with the phone's camera. Tap **Connect** on the page that opens.
+**2. Add your phone.** In Blood Charts open **Alarm server**, choose **Add a phone** and scan the code with the phone's camera. Tap **Connect** on the page that opens. If it doesn't ask, the phone still had an older version of the page: reload it once.
 
 **3. For the messages,** install the [ntfy app](https://ntfy.sh/docs/subscribe/phone/) on the phone and choose **Open in ntfy** on the page. On an iPhone that may do nothing: subscribe to the topic that it shows.
 
