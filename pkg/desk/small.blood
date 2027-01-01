@@ -8,6 +8,8 @@ const SHEET_W: f64 = 300.0
 /// Height of a sheet's title, and the most of the screen that a sheet covers.
 pub const SHEET_HEAD: f64 = 36.0
 const SHEET_MOST: f64 = 0.72
+/// The same while the settings of how charts look are open, which are about the charts behind them.
+const LOOKS_MOST: f64 = 0.52
 /// Widest that a sheet gets on a wide screen.
 const SHEET_WIDEST: f64 = 480.0
 /// Rows of the sheets with timeframes and tools.
@@ -25,6 +27,10 @@ const TILES: [str; 20] = [
 pub struct Room { pub w: f64, pub h: f64, pub zoom: f64 }
 
 pub fn State.sheet_room(s: State) -> Room {
+    if s.previewing() {
+        let zoom = std.num.min<f64>(s.w, SHEET_WIDEST) / SHEET_W
+        return Room { w: SHEET_W, h: s.h * LOOKS_MOST / zoom, zoom }
+    }
     let fly = s.find is .None && s.menu == .Shut && s.fly != .Shut
     let w = if fly { FLY_W } else if s.find is .None && s.menu == .Shut && s.sheet == .Side { SIDE } else { SHEET_W }
     let zoom = std.num.min<f64>(s.w, SHEET_WIDEST) / w
@@ -49,6 +55,8 @@ pub fn small_find_id() -> ui.Id { ui.key("root").child("body").child("text") }
 /// link. The size of an order can have a %, and the settings of an indicator have spaces.
 pub fn keyboard_for(id: ui.Id) -> u32 {
     if id == small_find_id() || id == find_id() { return 1 }
+    for small in [true, false] { if id == alarm_price_id(small) { return 2 } }
+    for small in [true, false] { for key in ["above", "below"] { if id == margin_id(small, key) { return 2 } } }
     let root = ui.key("root")
     // The small layout has them in a sheet and over the chart, the big one beside the charts and on a bar.
     for side in [root.child("side"), root.child("main").child("body").child("side")] {
@@ -67,6 +75,7 @@ pub fn trouble_words(s: State) -> str {
 }
 
 fn sheet_title(s: State) -> str {
+    if s.previewing() { return "Chart settings" }
     if s.find is .Some(_) { return if s.comparing { "Compare with" } else { "Search" } }
     match s.menu { .Indicators => return "Indicators", .Layouts => return "Layouts", .Shut => {} }
     match s.fly {
@@ -78,6 +87,8 @@ fn sheet_title(s: State) -> str {
         .Sync => return "Show new drawings on"
         .Look => return "Chart"
         .Group(i) => return charts.chart.GROUPS[i].1.clone()
+        .Alarm { .. } => return ALARM_TITLE.clone()
+        .Alarms { .. } => return "Alerts"
         .Alert { .. } => return if s.chart.file || s.replay.on { s.chart.symbol.clone() } else { "Alert on ${s.chart.symbol}" }
     }
     match s.sheet { .Shut => "", .Draw => "Draw", .Side => "Lists", .Frames => "Timeframe", .More => "More" }
@@ -97,6 +108,10 @@ pub fn draw_sheet(s: State, mut v: ui.View<Msg>) {
             }
             // It can be pulled down by its head.
             v.stack("grip", ui.Box { w: .Fill, h: .Fill }) { mut v => s.rect(mut v, ui.PaintRect { at: ui.Rect { x: (s.sheet_room().w / 2.0 - 18.0).to_f32(), y: 5.0, w: 36.0, h: 4.0 }, fill: ui.Color { a: 0.8, ..EDGE }, radius: 2.0 }) }
+        }
+        if s.draft is .Some(d) {
+            v.col("canvas", ui.Box { w: .Fill, h: .Fill, gap: 6.0, pad: ui.Insets.xy(10.0, 5.0) }) { mut v => draw_canvas(s, d, mut v) }
+            return
         }
         if s.find is .None && s.menu == .Shut && s.fly == .Shut && s.sheet == .Side {
             draw_side(s, mut v)
@@ -134,7 +149,7 @@ fn draw_tiles(s: State, mut v: ui.View<Msg>) {
                     let ink = if lit { WHITE } else if !ready { HOVER } else { TEXT }
                     let name = s.themed(mut v, ui.Style { color: .Some(ink), font: ui.Font.aligned(10.5, ui.FACE_REGULAR, .Center) })
                     v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: TILE_H.to_f32() - 4.0 }, align: .Center, pad: ui.Insets.xy(0.0, 3.0), style: if lit { on } else { off } }) { mut v =>
-                        v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon(icon_of(s, key), lit, s.habits.theme.ink(ink), mut g) }
+                        v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g => draw_icon(icon_of(s, key), lit, s.chrome(ink), mut g) }
                         v.text_box("name", TILES[i], .Fill, .Hug, name)
                     }
                     // There is no small arrow to hit here, so what has more of its kind opens that.
@@ -178,7 +193,7 @@ fn draw_more(s: State, mut v: ui.View<Msg>) {
         draw_item("restore", "Restore a backup", false, look, .ChooseFile(.Backup), mut v)
         for i in 0..s.chart.scripts.len() { draw_item("forget $i", "Remove Lua: ${s.chart.scripts[i].name}", false, look, .ForgetLua(s.chart.scripts[i].file.clone()), mut v) }
     }
-    v.text_box("how", "Hold a finger on the chart to read a candle, or to set an alert there. Two fingers zoom and move. Drag the prices to stretch them, and double-tap to go back to the newest candle.", .Fill, .Hug, dim)
+    v.text_box("how", "Hold a finger on the chart to read a candle, or to set an alert there. Tap an alert to change it, or drag it up or down. Two fingers zoom and move. Drag the prices to stretch them, and double-tap to go back to the newest candle.", .Fill, .Hug, dim)
     v.text_box("where", "Prices come from Binance and Yahoo. Alerts only go off while this page is open, and catch up when you come back. Your own alarm server, under the alerts, can watch them meanwhile. Everything you save stays on this phone, and goes when you clear the browser's data, unless you have a backup. Not financial advice.", .Fill, .Hug, dim)
 }
 

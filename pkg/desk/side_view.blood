@@ -67,7 +67,7 @@ fn draw_results(s: State, a: charts.paper.Account, mut v: ui.View<Msg>) {
     v.col("results", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
         let lines = curve_strokes(r.curve)
         v.canvas_static("curve", ui.Size { w: CURVE_W.to_f32(), h: CURVE_H.to_f32() }) { mut c =>
-            for k in lines { c.line(ui.canvas.Pt.new(k.x0.to_f32(), k.y0.to_f32()), ui.canvas.Pt.new(k.x1.to_f32(), k.y1.to_f32()), ui.canvas.StrokeStyle { width: k.width.to_f32(), ink: s.habits.theme.ink(k.ink) }) }
+            for k in lines { c.line(ui.canvas.Pt.new(k.x0.to_f32(), k.y0.to_f32()), ui.canvas.Pt.new(k.x1.to_f32(), k.y1.to_f32()), ui.canvas.StrokeStyle { width: k.width.to_f32(), ink: s.chrome(k.ink) }) }
         }
         v.text("what", if a.trades.len() >= charts.paper.MOST_TRADES { "Closed trades among the newest ${charts.paper.MOST_TRADES}" } else { "Balance after each closed trade" }, dim)
         let share = charts.chart.show_price(r.won.to_f64() / r.closed.to_f64() * 100.0, 0)
@@ -128,8 +128,8 @@ fn draw_paper(s: State, mut v: ui.View<Msg>) {
     let price = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let up = s.themed(mut v, ui.Style { color: .Some(charts.chart.UP), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let buy = s.themed(mut v, ui.Style { bg: .Some(charts.chart.UP), radius: 6.0, text_align: .Some(.Center), color: .Some(s.habits.theme.over(charts.chart.UP)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let sell = s.themed(mut v, ui.Style { bg: .Some(charts.chart.DOWN), radius: 6.0, text_align: .Some(.Center), color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let buy = s.themed(mut v, ui.Style { bg: .Some(charts.chart.UP), radius: 6.0, text_align: .Some(.Center), color: .Some(charts.chart.over(s.chrome(charts.chart.UP))), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let sell = s.themed(mut v, ui.Style { bg: .Some(charts.chart.DOWN), radius: 6.0, text_align: .Some(.Center), color: .Some(charts.chart.over(s.chrome(charts.chart.DOWN))), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let input = typed(mut v, 13.0)
     let a = s.account()
     let held = positions(s, a)

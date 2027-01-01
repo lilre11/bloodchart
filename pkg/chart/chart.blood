@@ -5,7 +5,6 @@ pub const UP: ui.Color = ui.Color.srgb(38, 166, 154, 1.0)
 pub const DOWN: ui.Color = ui.Color.srgb(239, 83, 80, 1.0)
 const UP_SOFT: ui.Color = ui.Color.srgb(38, 166, 154, 0.35)
 const DOWN_SOFT: ui.Color = ui.Color.srgb(239, 83, 80, 0.35)
-const GRID: ui.Color = ui.Color.srgb(32, 32, 35, 1.0)
 
 /// Share of the plot's height that volume may use.
 const VOLUME_SHARE: f64 = 0.18
@@ -25,6 +24,11 @@ pub struct Camera {
     pub right: f64
     pub per_bar: f64 = 7.0
     pub look: Look = .Candles
+    /// Room over and under the prices that show, as a share of them.
+    pub above: f64 = 0.12
+    pub below: f64 = 0.12
+    /// Whether the volume bars show under the candles.
+    pub volume: bool = true
 }
 
 /// How many bars before the first one needed Heikin Ashi starts from. Each open counts the one before
@@ -106,7 +110,7 @@ pub fn Scale.price(s: Scale, y: f64) -> f64 {
     s.top - y / s.h * (s.top - s.bottom)
 }
 
-/// Fits the visible bars, with room above for the legend and below for volume. Prices of 0 or less
+/// Fits the visible bars, with the camera's room above for the legend and below for volume. Prices of 0 or less
 /// have no place on a log scale, so bars with any get a plain one.
 pub fn fit(bars: [charts.core.Bar], cam: Camera, w: f64, h: f64, log: bool) -> Option<Scale> {
     let (lo, hi) = cam.span(w, bars.len)
@@ -126,21 +130,21 @@ pub fn fit(bars: [charts.core.Bar], cam: Camera, w: f64, h: f64, log: bool) -> O
         bottom = std.num.min<f64>(bottom, b.low)
     }
     if log && bottom > 0.0 {
-        let part = (std.num.max<f64>((top / bottom).ln(), 0.001) * 0.12).exp()
-        return .Some(Scale { top: top * part, bottom: bottom / part, h, log: true })
+        let part = std.num.max<f64>((top / bottom).ln(), 0.001)
+        return .Some(Scale { top: top * (part * cam.above).exp(), bottom: bottom / (part * cam.below).exp(), h, log: true })
     }
     let room = if top > bottom { top - bottom } else { std.num.max<f64>(top.abs() * 0.001, 0.00000001) }
-    .Some(Scale { top: top + room * 0.12, bottom: bottom - room * 0.12, h })
+    .Some(Scale { top: top + room * cam.above, bottom: bottom - room * cam.below, h })
 }
 
 fn quad(mut out: Vec<ui.PaintRect>, x0: f64, y0: f64, x1: f64, y1: f64, ink: ui.Color) {
     out.push(ui.PaintRect { at: ui.Rect { x: x0.to_f32(), y: y0.to_f32(), w: (x1 - x0).to_f32(), h: (y1 - y0).to_f32() }, fill: ink })
 }
 
-/// Adds grid lines at these heights and x positions.
-pub fn grid(ys: [f64], xs: [f64], w: f64, h: f64, mut out: Vec<ui.PaintRect>) {
-    for y in ys { quad(mut out, 0.0, y.round(), w, y.round() + 1.0, GRID) }
-    for x in xs { quad(mut out, x.round(), 0.0, x.round() + 1.0, h, GRID) }
+/// Adds grid lines at these heights and x positions, as far as they are on.
+pub fn grid(ys: [f64], xs: [f64], w: f64, h: f64, p: Paint, mut out: Vec<ui.PaintRect>) {
+    if p.rows_on { for y in ys { quad(mut out, 0.0, y.round(), w, y.round() + 1.0, p.rows.color()) } }
+    if p.cols_on { for x in xs { quad(mut out, x.round(), 0.0, x.round() + 1.0, h, p.cols.color()) } }
 }
 
 /// How many bars to merge into one column: enough to make it a point wide and to stay within
@@ -184,7 +188,7 @@ pub fn candles(bars: [charts.core.Bar], cam: Camera, scale: Scale, w: f64, extra
         i += step
     }
     let gap = if width >= 3.0 { width * 0.15 } else { 0.0 }
-    if busiest > 0.0 {
+    if cam.volume && busiest > 0.0 {
         for (x, b) in columns {
             let tall = b.volume / busiest * scale.h * VOLUME_SHARE
             quad(mut out, x + gap, scale.h - tall, x + width - gap, scale.h, if b.close >= b.open { UP_SOFT } else { DOWN_SOFT })

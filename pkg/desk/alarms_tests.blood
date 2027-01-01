@@ -1,0 +1,446 @@
+namespace charts.desk
+
+/// A chart whose newest close is 1.5, with an alert at each of these prices.
+fn alarmed(prices: [f64]) -> State {
+    let s = shown(0, 300)
+    s.now_ms = 300 * 3_600_000 + 90_500
+    s.chart.prices = .Some((3.0, 0.1))
+    for p in prices { s.add_alert(p) }
+    s.resave = false
+    s.relist = false
+    s
+}
+
+fn tags_of(s: State) -> Alarms { if s.scale() is .Some(sc) { alarms_on(s, s.chart, sc) } else { Alarms {} } }
+
+/// The middle of a tag.
+fn tag_at(s: State, i: u64) -> (f32, f32) {
+    let all = tags_of(s)
+    if i >= all.pills.len() { return (-1.0, -1.0) }
+    ((all.pills[i].x + all.pills[i].w / 2.0).to_f32(), (all.pills[i].top + all.pills[i].h / 2.0).to_f32())
+}
+
+fn height_of(s: State, price: f64) -> f32 { if s.scale() is .Some(sc) { sc.y(price).to_f32() } else { -1.0 } }
+
+fn grab(mut s: State, at: (f32, f32)) { press(mut s, s.on_right, .Grab { x: at.0, y: at.1, clicks: 1, shift: false }) }
+fn move_by(mut s: State, x: f32, y: f32) { press(mut s, s.on_right, .Move { x, y }) }
+
+/// What is waited for, without how far it was checked.
+fn waits(s: State) -> str {
+    let out = ""
+    for a in s.alerts { out = "$out${a.id} ${a.price} ${a.above} ${a.tf} ${a.uid} ${a.from_ms};" }
+    out
+}
+
+test "a moved alert is a new one, on the side that its price is on" {
+    let s = alarmed([2.0])
+    s.courier.server = Server { address: "https://a.example", key: KEY, name: "pc" }
+    s.name_alerts()
+    let old = s.alerts[0].clone()
+    assert !old.uid.is_empty() && old.above
+    s.now_ms += 600_000
+    assert s.move_alert(old.id, 1.0)
+    let a = s.alerts[0].clone()
+    assert s.alerts.len() == 1 && a.id != old.id && a.uid.is_empty() && a.price == 1.0 && !a.above
+    assert a.made_ms == s.now_ms && a.from_ms == s.now_ms - s.now_ms % 60_000 + 60_000 && a.fired_ms == 0
+    assert s.courier.gone == [old.uid.clone()] && s.relist && s.resave
+    // The same price changes nothing.
+    s.resave = false
+    assert s.move_alert(a.id, 1.0) && s.alerts[0] == a && !s.resave
+    // The price it waits at now sets it off, and the old one doesn't.
+    s.minute("BTCUSDT", charts.core.Bar { open_ms: a.from_ms, open: 1.5, high: 2.5, low: 1.4, close: 1.5, volume: 1.0 })
+    assert s.fired() == 0
+    s.minute("BTCUSDT", charts.core.Bar { open_ms: a.from_ms + 60_000, open: 1.5, high: 1.6, low: 0.9, close: 1.5, volume: 1.0 })
+    assert s.fired() == 1
+}
+
+test "an alert doesn't move to what is no price, after it went off, or in a replay" {
+    let s = alarmed([2.0])
+    let id = s.alerts[0].id
+    let was = waits(s)
+    for bad in [0.0f64, -1.0, f64.NAN, f64.INFINITY] { assert !s.move_alert(id, bad) }
+    assert !s.move_alert(99, 1.0)
+    s.replay.on = true
+    assert !s.move_alert(id, 1.0)
+    s.replay.on = false
+    s.alerts[0].fired_ms = 5
+    assert !s.move_alert(id, 1.0) && waits(s) == was && !s.resave
+}
+
+test "an alert can also be moved while there are as many as there can be" {
+    let s = alarmed([2.0])
+    while s.alerts.len() < MOST_ALERTS { s.add_alert(2.0) }
+    assert s.next_alert() is .None
+    let last = s.alerts[MOST_ALERTS - 1].id
+    assert s.move_alert(last, 1.0) && s.alerts.len() == MOST_ALERTS && s.alerts[MOST_ALERTS - 1].price == 1.0
+}
+
+test "a stock's moved alert waits for the newest minute there is" {
+    let s = alarmed([])
+    s.habits.stocks = true
+    s.chart.symbol = "AAPL.US"
+    if !charts.market.is_stock(s.chart.symbol) { s.chart.symbol = "AAPL" }
+    assert charts.market.is_stock(s.chart.symbol)
+    s.add_alert(2.0)
+    assert s.alerts[0].from_ms == 0 && s.move_alert(s.alerts[0].id, 1.0) && s.alerts[0].from_ms == 0
+}
+
+/// Stands in for the alarm server's list of alerts: what is deleted once never comes back.
+struct AlertHub { alerts: Vec<SentAlert> = [], gone: Vec<str> = [] }
+
+fn AlertHub.answer(mut h: AlertHub, p: Post) -> str {
+    if !p.url.contains("/shared/") { return "{\"why\":\"\"}" }
+    let got = read<SentList>(p.body) ?? return "broken"
+    for x in got.gone { if !h.gone.contains(x) { h.gone.push(x.clone()) } }
+    for x in got.alerts {
+        let known = h.gone.contains(x.uid)
+        for y in h.alerts { if y.uid == x.uid { known = true } }
+        if !known { h.alerts.push(x.clone()) }
+    }
+    let left: Vec<SentAlert> = []
+    for x in h.alerts { if !h.gone.contains(x.uid) { left.push(x.clone()) } }
+    h.alerts = move left
+    std.json.encode(Reply { alerts: .Some(h.alerts.clone()), gone: h.gone.clone() })
+}
+
+fn ask_hub(mut s: State, mut h: AlertHub) {
+    s.now_ms += 60_000
+    for _ in 0..8u64 {
+        let .Some(p) = s.next_post() else { return }
+        s.posted_back(200, h.answer(p))
+    }
+}
+
+test "after an alert is moved, both devices only have the new price" {
+    let (a, b, h) = (alarmed([2.0]), alarmed([]), AlertHub {})
+    a.courier.server = Server { address: "https://a.example", key: KEY, name: "pc" }
+    b.courier.server = Server { address: "https://a.example", key: KEY, name: "phone" }
+    ask_hub(mut a, mut h)
+    ask_hub(mut b, mut h)
+    assert b.alerts.len() == 1 && b.alerts[0].price == 2.0
+    // The device that got it moves it, and the one that made it follows.
+    assert b.move_alert(b.alerts[0].id, 1.0)
+    for _ in 0..2u64 {
+        ask_hub(mut b, mut h)
+        ask_hub(mut a, mut h)
+    }
+    for s in [a.alerts.clone(), b.alerts.clone()] { assert s.len() == 1 && s[0].price == 1.0 && !s[0].above }
+    assert h.alerts.len() == 1 && a.alerts[0].uid == b.alerts[0].uid
+}
+
+test "a closing alert turns to the other side of its drawing, on its own timeframe" {
+    let s = drawn_on_15m(.Level)
+    let drawing = s.drawings[0].id
+    let _ = s.on(.AlertClose { drawing, above: true })
+    let old = s.alerts[0].clone()
+    s.courier.server = Server { address: "https://a.example", key: KEY, name: "pc" }
+    s.name_alerts()
+    let uid = s.alerts[0].uid.clone()
+    // What the chart shows now doesn't matter.
+    s.chart.tf = .H4
+    s.now_ms += 20 * 60_000
+    s.alerts[0].held_ms = 7
+    s.alerts[0].held = 7.0
+    let _ = s.on(.FlipAlert(old.id))
+    let a = s.alerts[0].clone()
+    assert s.alerts.len() == 1 && a.id != old.id && !a.above && a.tf == "15m" && a.drawing == drawing && a.about == old.about
+    assert a.uid.is_empty() && s.courier.gone == [uid] && a.held_ms == 0 && a.held == 0.0 && a.price == 0.0 && a.made_ms == s.now_ms
+    assert a.from_ms == charts.alerts.opening(s.now_ms, 900_000) && a.from_ms % 900_000 == 0 && s.resave
+}
+
+test "a closing alert can't be turned in a replay, without its drawing, or when the other side waits already" {
+    let s = drawn_on_15m(.Level)
+    let drawing = s.drawings[0].id
+    let _ = s.on(.AlertClose { drawing, above: true })
+    let id = s.alerts[0].id
+    assert s.flippable(id)
+    s.replay.on = true
+    assert !s.flippable(id)
+    s.replay.on = false
+    let _ = s.on(.AlertClose { drawing, above: false })
+    let was = waits(s)
+    let _ = s.on(.FlipAlert(id))
+    assert s.alerts.len() == 2 && waits(s) == was
+    // One that went off is not in the way.
+    s.alerts[1].fired_ms = 5
+    assert s.flippable(id)
+    s.drawings = []
+    assert !s.flippable(id)
+    // One at a price has no other side.
+    s.add_alert(200.0)
+    assert !s.flippable(s.alerts[2].id)
+}
+
+test "what is open or in hand goes when its alert goes off or is deleted on another device" {
+    for dragged in [false, true] { for synced in [false, true] {
+        let s = alarmed([2.0])
+        s.alerts[0].uid = "x.1.1"
+        let at = tag_at(s, 0)
+        grab(mut s, at)
+        if dragged { move_by(mut s, at.0, at.1 + 40.0) } else { press(mut s, false, .Drop) }
+        assert s.alarm_hold is .Some(_) == dragged && (s.fly is .Alarm { .. }) == !dragged
+        if synced { s.take_shared([], ["x.1.1"]) }
+        else { s.minute("BTCUSDT", charts.core.Bar { open_ms: s.alerts[0].from_ms, open: 1.5, high: 2.5, low: 1.4, close: 1.5, volume: 1.0 }) }
+        assert s.alarm_hold is .None && s.fly == .Shut
+        press(mut s, false, .Drop)
+        assert s.fly == .Shut && s.alerts.len() == if synced { 0 } else { 1 }
+    } }
+}
+
+test "tags that would cover each other go beside each other, and the rest share one" {
+    // All in the same place.
+    let s = alarmed([2.0, 2.001, 2.002, 2.003, 2.004, 1.0])
+    let all = tags_of(s)
+    assert all.lines.len() == 6 && all.pills.len() == 5
+    for i in 0..all.pills.len() {
+        let a = all.pills[i]
+        assert a.x >= 0.0 && a.x + a.w <= s.chart.plot_w() && a.top >= 0.0 && a.top + a.h <= s.chart.plot_h()
+        for k in 0..i {
+            let b = all.pills[k]
+            assert !a.beside(b) || a.x + a.w <= b.x || b.x + b.w <= a.x
+        }
+    }
+    let more: u64 = 9
+    for i in 0..all.pills.len() { if all.pills[i].text == "+2" { more = i } }
+    assert more < 9
+    // That one opens a list with all five, and choosing one there opens it.
+    grab(mut s, tag_at(s, more))
+    press(mut s, false, .Drop)
+    assert s.fly is .Alarms { .. } && s.listed_alarms().len() == 5
+    let id = s.listed_alarms()[4]
+    let _ = s.on(.OpenAlarm(id))
+    assert s.fly is .Alarm { id: open, .. } && open == id
+    // An order's name keeps out of the way.
+    let (top, w) = (all.pills[0].top, s.chart.plot_w())
+    assert all.free_right(top, top + 16.0, w) < all.pills[more].x && all.free_right(0.0, 1.0, w) == w - 6.0
+}
+
+test "forty alerts are strokes, and hardly add to what is painted" {
+    let prices: Vec<f64> = []
+    for i in 0..MOST_ALERTS { prices.push(0.2 + i.to_f64() * 0.07) }
+    let (s, without) = (alarmed(prices), alarmed([]))
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    let lines: u64 = 0
+    for k in chart_strokes(s, s.chart, sc, [], []) { if k.ink == AMBER_LINE && k.dashed { lines += 1 } }
+    assert lines == MOST_ALERTS
+    let counts: Vec<u64> = []
+    for x in [s, without] {
+        let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+        let _ = w.step_with(x, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+        counts.push(w.slab.v.decl.paints.len())
+    }
+    assert counts[0] < 4096 && counts[0] <= counts[1] + 2 * MOST_ALERTS
+}
+
+test "lines are darker on a light ground, and a picture has no lit tag" {
+    let s = alarmed([2.0])
+    let sc = s.scale() ?? fail std.Malformed { at: 0 }
+    s.chart.at = .Some(tag_at(s, 0))
+    assert alarm_strokes(s, s.chart, sc)[0].ink == AMBER_LIT
+    s.snap = true
+    assert alarm_strokes(s, s.chart, sc)[0].ink == AMBER_LINE
+    s.paint.top = charts.chart.Ink { rgb: 0xFFFFFF }
+    assert alarm_strokes(s, s.chart, sc)[0].ink == AMBER_DEEP
+}
+
+test "an alert is opened, changed and cancelled through the real view" {
+    let s = alarmed([2.0])
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert written(w, "↑ 2")
+    let at = tag_at(s, 0)
+    press_at(mut s, mut w, mut sh, text, over(at.0), HEADER + at.1)
+    assert s.fly is .Alarm { .. } && s.alarm_text == "2"
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert w.focused() == alarm_price_id(false)
+    // What isn't a price says so, and the arrow keys stay in the box.
+    let _ = s.on(.AlarmText("x"))
+    type_key(mut s, mut w, mut sh, text, .Down, ui.Mods {})
+    type_key(mut s, mut w, mut sh, text, .Enter, ui.Mods {})
+    assert s.chart.symbol == "BTCUSDT" && s.chart.want is .None && !s.alarm_why.is_empty() && s.alerts[0].price == 2.0
+    let _ = s.on(.AlarmText("1.25"))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    type_key(mut s, mut w, mut sh, text, .Enter, ui.Mods {})
+    assert s.fly == .Shut && s.alerts.len() == 1 && s.alerts[0].price == 1.25 && !s.alerts[0].above
+    // A second click on the tag opens it again, and is no double click on the chart.
+    let (view, there) = (s.chart.prices, tag_at(s, 0))
+    press_at(mut s, mut w, mut sh, text, over(there.0), HEADER + there.1)
+    press_at(mut s, mut w, mut sh, text, over(there.0), HEADER + there.1)
+    press(mut s, false, .Grab { x: there.0, y: there.1, clicks: 2, shift: false })
+    press(mut s, false, .Drop)
+    assert s.chart.prices == view && s.alerts.len() == 1 && s.fly is .Alarm { .. }
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    // The words in it aren't the chart.
+    click(mut s, mut w, mut sh, text, ui.key("root").child("fly").child("items").child("what"))
+    assert s.fly is .Alarm { .. }
+    click(mut s, mut w, mut sh, text, ui.key("root").child("fly").child("items").child("cancel"))
+    assert s.alerts.is_empty() && s.fly == .Shut
+}
+
+test "the same price written again only closes it, also when it shows rounded" {
+    let s = alarmed([1.23456])
+    grab(mut s, tag_at(s, 0))
+    press(mut s, false, .Drop)
+    let _ = s.on(.AlarmEnter)
+    assert s.fly == .Shut && s.alerts[0].price == 1.23456 && !s.resave
+}
+
+test "a closing alert offers the other side and its drawing" {
+    let s = drawn_on_15m(.Level)
+    let _ = s.on(.AlertClose { drawing: s.drawings[0].id, above: true })
+    s.picked = .None
+    assert tags_of(s).pills[0].text == "15m ↑" && tags_of(s).lines.is_empty()
+    grab(mut s, tag_at(s, 0))
+    // It can't be dragged: its drawing says where it is.
+    move_by(mut s, 300.0, 300.0)
+    assert !(s.alarm_hold ?? AlarmHold { id: 0, from: (0.0, 0.0), price: 0.0, moved: true }).moved
+    press(mut s, false, .Drop)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let items = ui.key("root").child("fly").child("items")
+    assert w.rect_of(items.child("flip")) is .Some(_) && w.rect_of(items.child("set")) is .None
+    click(mut s, mut w, mut sh, text, items.child("select"))
+    assert s.picked == .Some(s.drawings[0].id) && s.fly == .Shut
+    s.habits.locked = true
+    assert s.alarm_drawing(s.alerts[0]) is .None
+}
+
+test "an alert is dragged by its tag or its line, and moves once" {
+    for by_line in [false, true] {
+        let s = alarmed([2.0])
+        let id = s.alerts[0].id
+        let at = if by_line { (300.0f32, height_of(s, 2.0) + 3.0) } else { tag_at(s, 0) }
+        grab(mut s, at)
+        // A little isn't a drag.
+        move_by(mut s, at.0, at.1 + 3.0)
+        assert !(s.alarm_hold ?? fail std.Malformed { at: 0 }).moved
+        let to = height_of(s, 1.0)
+        for y in [at.1 + 30.0, at.1 + 60.0, to] {
+            move_by(mut s, at.0, y)
+            assert s.alerts[0].price == 2.0 && s.alerts[0].id == id && !s.resave
+        }
+        // It shows where it would go, and on which side of the price.
+        let all = tags_of(s)
+        assert all.pills.len() == 1 && all.pills[0].text.starts_with("↓") && (all.lines[0].1 - to.to_f64()).abs() < 2.0
+        press(mut s, false, .Drop)
+        assert s.alerts.len() == 1 && s.alerts[0].id == id + 1 && (s.alerts[0].price - 1.0).abs() < 0.02 && !s.alerts[0].above
+        assert s.fly == .Shut && s.alarm_hold is .None && s.resave
+    }
+}
+
+test "sideways the chart moves, also from an alert's line" {
+    let s = alarmed([2.0])
+    let (right, y) = (s.chart.cam.right, height_of(s, 2.0))
+    drag(mut s, (300.0, y), (420.0, y + 2.0))
+    assert s.chart.cam.right != right && s.alerts[0].price == 2.0 && !s.resave && s.fly == .Shut
+}
+
+test "a drag that is given up leaves the alert alone" {
+    for how in 0..5u64 {
+        let s = alarmed([2.0])
+        let (was, at) = (waits(s), tag_at(s, 0))
+        grab(mut s, at)
+        move_by(mut s, at.0, at.1 + 50.0)
+        if how == 0 { press(mut s, false, .Lost) }
+        else if how == 1 { let _ = s.on(.Escape) }
+        else if how == 2 { press(mut s, false, .AlertAt { x: 200.0, y: 200.0 }) }
+        else if how == 3 { s.put_down() }
+        else { s.open("BTCUSDT", .M5) }
+        assert s.alarm_hold is .None
+        press(mut s, false, .Drop)
+        assert waits(s) == was && s.fly == .Shut && s.resave == (how == 4)
+    }
+    // Pressing the other chart lets go of it too.
+    let s = two()
+    s.chart.prices = .Some((3.0, 0.1))
+    s.add_alert(2.0)
+    grab(mut s, tag_at(s, 0))
+    press(mut s, !s.on_right, .Grab { x: 100.0, y: 100.0, clicks: 1, shift: false })
+    assert s.alarm_hold is .None && s.alerts[0].price == 2.0
+}
+
+test "what is lost puts a dragged drawing back, and ends what was being made" {
+    let s = drawn_on_15m(.Zone)
+    let was = s.drawings[0].clone()
+    grab(mut s, (200.0, 100.0))
+    move_by(mut s, 260.0, 160.0)
+    assert s.drag is .Some(_) && s.drawings[0] != was
+    press(mut s, false, .Lost)
+    assert s.drag is .None && s.drawings.len() == 1 && s.drawings[0] == was
+    let _ = s.on(.Measure)
+    grab(mut s, (100.0, 300.0))
+    move_by(mut s, 160.0, 340.0)
+    press(mut s, false, .Lost)
+    assert !s.stretching && s.chart.measure is .None
+    let _ = s.on(.Zoom)
+    grab(mut s, (100.0, 300.0))
+    press(mut s, false, .Lost)
+    assert s.zoom_from is .None
+    // The first of two clicks stays when the second is lost.
+    let _ = s.on(.Tool(.Line))
+    tap(mut s, 100.0, 300.0)
+    press(mut s, false, .Lost)
+    assert s.placed.len() == 1
+}
+
+test "a tool in hand comes before the alerts" {
+    for how in 0..5u64 {
+        let s = alarmed([2.0])
+        let at = tag_at(s, 0)
+        if how == 0 { let _ = s.on(.Tool(.Line)) }
+        else if how == 1 { let _ = s.on(.Measure) }
+        else if how == 2 { let _ = s.on(.Zoom) }
+        else if how == 3 { let _ = s.on(.Point(.Eraser)) }
+        press(mut s, false, .Grab { x: at.0, y: at.1, clicks: 1, shift: how == 4 })
+        assert s.alarm_hold is .None
+        press(mut s, false, .Drop)
+        assert s.fly == .Shut && s.alerts[0].price == 2.0
+    }
+}
+
+test "in a replay an alert can only be cancelled" {
+    let s = alarmed([2.0])
+    s.start_replay(250)
+    s.chart.prices = .Some((3.0, 0.1))
+    assert s.replay.on
+    let at = tag_at(s, 0)
+    grab(mut s, at)
+    move_by(mut s, at.0, at.1 + 50.0)
+    press(mut s, false, .Drop)
+    assert s.alerts[0].price == 2.0 && s.fly is .Alarm { .. } && !s.focus
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    let items = ui.key("root").child("fly").child("items")
+    assert w.rect_of(items.child("set")) is .None && w.rect_of(items.child("cancel")) is .Some(_)
+    // Nor does its line take the mouse from the chart.
+    s.fly = .Shut
+    grab(mut s, (300.0, at.1))
+    assert s.alarm_hold is .None && s.held is .Some(_)
+}
+
+test "opening an alert while settings are open focuses its price box, and stays inside a narrow window" {
+    let s = alarmed([2.0])
+    let _ = s.on(.Canvas(.Open))
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let at = tag_at(s, 0)
+    press_at(mut s, mut w, mut sh, text, over(at.0), HEADER + at.1)
+    assert s.fly is .Alarm { .. } && s.draft is .Some(_)
+    assert w.focused() == alarm_price_id(false)
+    // In a narrow window the alert popover stays inside the right edge.
+    s.w = 500.0
+    s.arrange()
+    s.fly = .Alarm { id: s.alerts[0].id, x: 240.0, y: 120.0 }
+    let narrow = ui.Scene.open<Msg>(4096, 500.0, 600.0)
+    let _ = narrow.step_with(s, mut sh, text, paint)
+    let box = narrow.rect_of(ui.key("root").child("fly").child("items")) ?? fail std.Malformed { at: 0 }
+    assert box.x >= 0.0 && box.x + box.w <= 500.0
+}

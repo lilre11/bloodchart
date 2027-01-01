@@ -1,0 +1,416 @@
+/// The settings of how charts look: a panel beside the chart that leaves it in view, or a low sheet on a
+/// phone. Every change shows at once, and is only kept with Ok.
+namespace charts.desk
+
+/// What has a colour to choose.
+@derive(Copy, Eq, Show)
+pub enum Slot { Up, Down, Line, Top, Bottom, Cols, Rows, Cross, Mark, Words, Edge }
+
+/// What can be done in the settings.
+@derive(Eq, Show)
+pub enum Edit {
+    /// Opens the settings, or closes them without a change.
+    Open
+    Tab(u64)
+    /// Opens the colours to choose from for this, or shuts them.
+    Slot(Slot)
+    Rgb(u32)
+    Hex(str)
+    Alpha(u8)
+    Ground(charts.chart.Ground)
+    Rows
+    Cols
+    Dashed(bool)
+    Mark
+    Volume
+    Size(u8)
+    Above(str)
+    Below(str)
+    Preset(u64)
+    Cancel
+    Ok
+}
+
+/// What the charts looked like when the settings were opened, and where the user is in them.
+pub struct Draft {
+    was: charts.chart.Paint
+    tab: u64 = 0
+    slot: Option<Slot> = .None
+    /// The colour and the margins as they are being written, and what is wrong with them.
+    hex: str = ""
+    hex_why: str = ""
+    above: str = ""
+    below: str = ""
+    room_why: str = ""
+}
+
+const TABS: [str; 3] = ["Symbol", "Canvas", "Scales"]
+/// How much of a colour shows, in percent.
+const ALPHAS: [u8; 6] = [10, 25, 35, 50, 75, 100]
+/// Colours to choose from, in rows of ten: greys, strong ones, and darker ones, of which the last are grounds.
+const SWATCHES: [u32; 40] = [
+    0xFFFFFF, 0xF2F2F2, 0xD1D4DC, 0xA1A1AA, 0x787B86, 0x52525B, 0x363A45, 0x202023, 0x0A0A0A, 0x000000,
+    0xEF5350, 0xE8324C, 0xF23645, 0xFF9800, 0xFFEB3B, 0x4CAF50, 0x26A69A, 0x00BCD4, 0x2962FF, 0x9C27B0,
+    0xFAA1A4, 0xF77C80, 0xFFCC80, 0xFFF59D, 0xA5D6A7, 0x80CBC4, 0x80DEEA, 0x90BFF9, 0xB39DDB, 0xF48FB1,
+    0x801922, 0xB22833, 0x8A4B08, 0x1B5E20, 0x089981, 0x006064, 0x0C3299, 0x131722, 0x181C27, 0x16244F,
+]
+const SWATCHES_ROW: u64 = 10
+
+/// Width of the panel, and the most of its height.
+const LOOKS_W: f64 = 430.0
+const LOOKS_H: f64 = 460.0
+/// Height of its lines.
+const LOOK_ROW: f32 = 34.0
+
+/// The look being tried out in the settings is given up for the one from before.
+fn State.drop_draft(mut s: State) {
+    if s.draft is .Some(d) { s.paint = d.was }
+    s.draft = .None
+}
+
+/// Whether the sheet over the charts has to leave them as they are, because it is about how they look.
+pub fn State.previewing(s: State) -> bool { s.draft is .Some(_) }
+
+fn colour_of(p: charts.chart.Paint, slot: Slot) -> charts.chart.Ink {
+    match slot {
+        .Up => p.up
+        .Down => p.down
+        .Line => p.line
+        .Top => p.top
+        .Bottom => p.bottom
+        .Cols => p.cols
+        .Rows => p.rows
+        .Cross => p.cross
+        .Mark => p.mark
+        .Words => p.words
+        .Edge => p.edge
+    }
+}
+
+fn recolour(mut p: charts.chart.Paint, slot: Slot, ink: charts.chart.Ink) {
+    match slot {
+        .Up => p.up = ink
+        .Down => p.down = ink
+        .Line => p.line = ink
+        .Top => p.top = ink
+        .Bottom => p.bottom = ink
+        .Cols => p.cols = ink
+        .Rows => p.rows = ink
+        .Cross => p.cross = ink
+        .Mark => p.mark = ink
+        .Words => p.words = ink
+        .Edge => p.edge = ink
+    }
+}
+
+/// Whether it can be see-through.
+fn Slot.sheer(x: Slot) -> bool { x == .Cols || x == .Rows || x == .Cross || x == .Mark }
+
+/// A margin in percent as it was written, or `None`.
+fn margin(text: str) -> Option<u8> {
+    let n = std.num.parse_i64(text.trim()) ?? return .None
+    if n < 0 || n > charts.chart.MARGIN_MOST.to_i64() { .None } else { .Some(n.to_u8()) }
+}
+
+/// Writes the numbers of the look that shows into the boxes.
+fn Draft.fill(mut d: Draft, p: charts.chart.Paint) {
+    d.hex = if d.slot is .Some(slot) { charts.chart.show_hex(colour_of(p, slot).rgb) } else { "" }
+    d.hex_why = ""
+    d.above = "${p.above}"
+    d.below = "${p.below}"
+    d.room_why = ""
+}
+
+/// Changes something in the settings. Returns whether the colour's box needs the keyboard.
+fn State.edit_canvas(mut s: State, move edit: Edit) -> bool {
+    let .Some(d) = std.mem.replace(mut s.draft, .None) else {
+        if edit == .Open {
+            s.end_words()
+            s.fly = .Shut
+            s.menu = .Shut
+            s.find = .None
+            s.drawer = false
+            let d = Draft { was: s.paint }
+            d.fill(s.paint)
+            s.draft = .Some(d)
+        }
+        return false
+    }
+    let typing = false
+    match edit {
+        .Open | .Cancel => {
+            s.paint = d.was
+            return false
+        }
+        .Ok => {
+            s.habits.theme = s.paint.theme()
+            s.resave = true
+            return false
+        }
+        .Tab(i) => {
+            d.tab = i
+            d.slot = .None
+        }
+        .Slot(slot) => {
+            d.slot = if d.slot == .Some(slot) { .None } else { .Some(slot) }
+            if d.slot is .Some(_) { s.fly = .Shut }
+            d.fill(s.paint)
+            // On a phone the keyboard would cover the colours.
+            typing = d.slot is .Some(_) && !s.small
+        }
+        .Rgb(rgb) => if d.slot is .Some(slot) {
+            recolour(mut s.paint, slot, charts.chart.Ink { rgb, a: colour_of(s.paint, slot).a })
+            d.hex = charts.chart.show_hex(rgb)
+            d.hex_why = ""
+        }
+        .Hex(text) => if d.slot is .Some(slot) {
+            if charts.chart.hex(text) is .Some(rgb) {
+                recolour(mut s.paint, slot, charts.chart.Ink { rgb, a: colour_of(s.paint, slot).a })
+                d.hex_why = ""
+            } else { d.hex_why = "Like #26A69A" }
+            d.hex = text
+        }
+        .Alpha(a) => if d.slot is .Some(slot) && slot.sheer() { recolour(mut s.paint, slot, charts.chart.Ink { rgb: colour_of(s.paint, slot).rgb, a }) }
+        .Ground(ground) => {
+            s.paint.ground = ground
+            if ground == .Solid && d.slot == .Some(.Bottom) { d.slot = .None }
+        }
+        .Rows => s.paint.rows_on = !s.paint.rows_on
+        .Cols => s.paint.cols_on = !s.paint.cols_on
+        .Dashed(yes) => s.paint.cross_dashed = yes
+        .Mark => s.paint.mark_on = !s.paint.mark_on
+        .Volume => s.paint.volume = !s.paint.volume
+        .Size(n) => s.paint.words_size = n
+        .Above(text) => {
+            if margin(text) is .Some(n) { s.paint.above = n }
+            d.above = text
+        }
+        .Below(text) => {
+            if margin(text) is .Some(n) { s.paint.below = n }
+            d.below = text
+        }
+        .Preset(i) => if i < charts.chart.PRESETS.len {
+            s.paint = charts.chart.PRESETS[i].1
+            if s.paint.ground == .Solid && d.slot == .Some(.Bottom) { d.slot = .None }
+            d.fill(s.paint)
+        }
+    }
+    s.paint = s.paint.clean()
+    d.room_why = if margin(d.above) is .None || margin(d.below) is .None { "0 to ${charts.chart.MARGIN_MOST}" } else { "" }
+    s.draft = .Some(d)
+    typing
+}
+
+/// Where the settings are in the window, or in their sheet on a small screen.
+fn looks_id(small: bool) -> ui.Id { if small { ui.key("root").child("canvas") } else { ui.key("root").child("canvas").child("panel") } }
+fn looks_list(small: bool) -> ui.Id { looks_id(small).child("main").child("list") }
+/// The boxes to write a colour and the margins in.
+pub fn hex_id(small: bool) -> ui.Id { looks_list(small).child("picker").child("line").child("hex") }
+fn margin_id(small: bool, key: str) -> ui.Id { looks_list(small).child("room").child(key) }
+
+/// The box that needs the keyboard after something opened it, and whether that is in the sheet.
+pub fn State.focus_id(s: State) -> (ui.Id, bool) {
+    if s.words is .Some(_) { return (if s.small { small_words_id() } else { words_id() }, false) }
+    if s.fly is .Alarm { .. } && s.find is .None { return (alarm_price_id(s.small), s.small) }
+    if s.draft is .Some(_) && s.find is .None { return (hex_id(s.small), s.small) }
+    if s.small { (small_find_id(), true) } else { (find_id(), false) }
+}
+
+/// The settings beside the tools of a big window, without a shade, so that the chart can be seen.
+fn draw_canvas_panel(s: State, d: Draft, mut v: ui.View<Msg>) {
+    let panel = s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 8.0, border_w: 1.0, border: .Some(EDGE), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3 })
+    let title = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
+    let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(LINE), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
+    let (left, top) = (s.rail() + 12.0, HEADER.to_f64() + 12.0)
+    let (w, h) = (std.num.min<f64>(s.w - left - 12.0, LOOKS_W), std.num.min<f64>(s.h - top - 12.0, LOOKS_H))
+    v.col("canvas", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: h.to_f32() }, gap: 8.0, pad: ui.Insets.xy(12.0, 10.0), style: panel }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+                v.text_box("text", "Chart settings", .Fill, .Hug, title)
+                v.button_box("close", "×", .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, cross, .Canvas(.Cancel))
+            }
+            draw_canvas(s, d, mut v)
+        }
+        // What is pressed or turned on the panel isn't meant for the chart.
+        v.on_input { move e => match e.kind { .Wheel { .. } | .Down { .. } | .Up { .. } | .Move => .Send(.Stay), _ => .Pass } }
+    }
+}
+
+/// The looks to begin with, the three parts, and what ends it.
+fn draw_canvas(s: State, d: Draft, mut v: ui.View<Msg>) {
+    if !s.small { draw_presets(s, 3, mut v) }
+    if s.small { v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 4.0 }) { mut v => draw_tabs(d, mut v) } }
+    v.row("main", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        if !s.small { v.col("tabs", ui.Box { w: .Fixed { pt: 84.0 }, h: .Fill, gap: 2.0 }) { mut v => draw_tabs(d, mut v) } }
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+            // A sheet is too low to have them on every part.
+            if s.small && d.tab == 0 { draw_presets(s, 2, mut v) }
+            match d.tab { 0 => draw_symbol(s, d, mut v), 1 => draw_ground(s, d, mut v), _ => draw_scales(s, d, mut v) }
+        }
+    }
+    v.row("end", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+        ui.kit.button(mut v, "reset", "Reset", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .Canvas(.Preset(0)))
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Canvas(.Cancel))
+        ui.kit.button(mut v, "ok", "Ok", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Canvas(.Ok))
+    }
+}
+
+fn draw_tabs(d: Draft, mut v: ui.View<Msg>) {
+    for i in 0..TABS.len { choice_button(TABS[i], TABS[i], d.tab == i, .Fill, .Canvas(.Tab(i)), mut v) }
+}
+
+/// Each look as a small chart of two candles with its name, so many beside each other.
+fn draw_presets(s: State, across: u64, mut v: ui.View<Msg>) {
+    let off = s.themed(mut v, ui.Style { bg: .Some(CLEAR), hover_bg: .Some(LINE), radius: 6.0 })
+    let on = s.themed(mut v, ui.Style { bg: .Some(HOVER), radius: 6.0 })
+    let name = s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let all = charts.chart.PRESETS
+    v.col("presets", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        for row in 0..all.len / across {
+            v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0 }) { mut v =>
+                for i in row * across..(row + 1) * across {
+                    let p = all[i].1
+                    v.row("preset $i", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: if s.paint == p { on } else { off } }) { mut v =>
+                        v.stack("picture", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 18.0 } }) { mut v =>
+                            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 24.0, h: 18.0 }, fill: p.ground_at(0.3), radius: 3.0, border_w: 1.0, border_color: EDGE })
+                            block_plain(mut v, 6.0, 5.0, 4.0, 9.0, p.up.color())
+                            block_plain(mut v, 14.0, 4.0, 4.0, 9.0, p.down.color())
+                        }
+                        v.text_box("name", all[i].0, .Fill, .Hug, name)
+                    }
+                    v.on_click(.Canvas(.Preset(i)))
+                    v.describe_click_label(all[i].0)
+                }
+            }
+        }
+    }
+}
+
+/// What a line of the settings is about.
+fn draw_label(s: State, text: str, mut v: ui.View<Msg>) {
+    v.text_box("label", text, .Fill, .Hug, s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }))
+}
+
+/// A line with a box to tick, if it can be turned off.
+fn draw_ticked(s: State, key: str, text: str, on: Option<bool>, move msg: Msg, mut v: ui.View<Msg>) {
+    if on is .Some(yes) { ui.kit.checkbox(mut v, key, text, if yes { .Checked } else { .Unchecked }, move msg, .Dark) }
+    else { v.row(key, ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v => v.text("label", text, s.themed(mut v, ui.Style { color: .Some(TEXT), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })) } }
+}
+
+/// The button with the colour of a slot. Pressing it opens the colours.
+fn draw_slot(s: State, d: Draft, slot: Slot, name: str, mut v: ui.View<Msg>) {
+    let ink = colour_of(s.paint, slot)
+    let open = d.slot == .Some(slot)
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    if slot.sheer() { v.text("much $slot", "${ink.a}%", dim) }
+    let face = v.style(ui.Style { bg: .Some(charts.chart.Ink { a: 100, ..ink }.color()), radius: 5.0, border_w: if open { 2.0 } else { 1.0 }, border: .Some(if open { WHITE } else { EDGE }) })
+    v.stack("slot $slot", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 22.0 }, style: face }) { mut _v => }
+    v.on_click(.Canvas(.Slot(slot)))
+    v.describe_click_label("$name: ${charts.chart.show_hex(ink.rgb)}")
+}
+
+/// A line with one colour, and the colours to choose from under it while it is open.
+fn draw_coloured(s: State, d: Draft, slot: Slot, name: str, on: Option<bool>, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row("row $slot", ui.Box { w: .Fill, h: .Fixed { pt: LOOK_ROW }, gap: 8.0, align: .Center }) { mut v =>
+        draw_ticked(s, "name", name, on, move msg, mut v)
+        // A box to tick takes the room by itself.
+        if on is .None { v.spacer("gap", .Fill, .Fixed { pt: 1.0 }) }
+        draw_slot(s, d, slot, name, mut v)
+    }
+    if d.slot == .Some(slot) { draw_picker(s, d, slot, mut v) }
+}
+
+/// The colours to choose from, a box to write one in, and how much of it shows.
+fn draw_picker(s: State, d: Draft, slot: Slot, mut v: ui.View<Msg>) {
+    let ink = colour_of(s.paint, slot)
+    let why = s.themed(mut v, ui.Style { color: .Some(AMBER), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let input = typed(mut v, 12.5)
+    v.col("picker", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        for row in 0..SWATCHES.len / SWATCHES_ROW {
+            v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 4.0 }) { mut v =>
+                for i in row * SWATCHES_ROW..(row + 1) * SWATCHES_ROW {
+                    let here = SWATCHES[i] == ink.rgb
+                    let face = v.style(ui.Style { bg: .Some(charts.chart.Ink { rgb: SWATCHES[i] }.color()), radius: 4.0, border_w: if here { 2.0 } else { 1.0 }, border: .Some(if here { ACCENT } else { EDGE }), hover_border: .Some(WHITE) })
+                    v.stack("swatch $i", ui.Box { w: .Fill, h: .Fill, style: face }) { mut _v => }
+                    v.on_click(.Canvas(.Rgb(SWATCHES[i])))
+                    v.describe_click_label(charts.chart.show_hex(SWATCHES[i]))
+                }
+            }
+        }
+        v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.field("hex", "#RRGGBB", d.hex, ui.FieldSpec { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 28.0 }, style: input }) { move t => .Canvas(.Hex(t)) }
+            v.on_key(.Escape, ui.Mods {}, .Canvas(.Cancel))
+            stay(mut v)
+            if !d.hex_why.is_empty() { v.text("why", d.hex_why, why) }
+        }
+        if slot.sheer() {
+            v.row("alphas", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 2.0 }) { mut v =>
+                for a in ALPHAS { draw_choice(s, "alpha $a", "$a%", a == ink.a, .Alpha(a), mut v) }
+            }
+        }
+    }
+}
+
+/// One of some short choices in a row.
+fn draw_choice(s: State, key: str, text: str, on: bool, move edit: Edit, mut v: ui.View<Msg>) {
+    let look = s.themed(mut v, ui.Style { pad: ui.Insets.xy(2.0, 4.0), bg: .Some(if on { HOVER } else { CLEAR }), hover_bg: .Some(if on { HOVER } else { LINE }), radius: 5.0, color: .Some(if on { WHITE } else { DIM }), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center) })
+    v.button_box(key, text, .Fill, .Fixed { pt: 26.0 }, look, .Canvas(move edit))
+}
+
+/// A line with a name and some choices.
+fn draw_choices(s: State, key: str, name: str, all: [(str, bool, Edit)], mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: LOOK_ROW }, gap: 2.0, align: .Center }) { mut v =>
+        draw_label(s, name, mut v)
+        v.row("choices", ui.Box { w: .Fixed { pt: if all.len > 2 { 160.0 } else { 140.0 } }, h: .Fixed { pt: 26.0 }, gap: 2.0 }) { mut v =>
+            for x in all { draw_choice(s, x.0, x.0, x.1, x.2.clone(), mut v) }
+        }
+    }
+}
+
+fn draw_symbol(s: State, d: Draft, mut v: ui.View<Msg>) {
+    draw_coloured(s, d, .Up, "Up: candles and volume", .None, .Stay, mut v)
+    draw_coloured(s, d, .Down, "Down: candles and volume", .None, .Stay, mut v)
+    draw_coloured(s, d, .Line, "Line chart", .None, .Stay, mut v)
+    v.row("row volume", ui.Box { w: .Fill, h: .Fixed { pt: LOOK_ROW }, align: .Center }) { mut v =>
+        draw_ticked(s, "volume", "Volume bars", .Some(s.paint.volume), .Canvas(.Volume), mut v)
+    }
+}
+
+fn draw_ground(s: State, d: Draft, mut v: ui.View<Msg>) {
+    let p = s.paint
+    let mixed = p.ground == .Gradient
+    draw_choices(s, "ground", "Background", [("Solid", !mixed, .Ground(.Solid)), ("Gradient", mixed, .Ground(.Gradient))], mut v)
+    draw_coloured(s, d, .Top, if mixed { "Top colour" } else { "Colour" }, .None, .Stay, mut v)
+    if mixed { draw_coloured(s, d, .Bottom, "Bottom colour", .None, .Stay, mut v) }
+    draw_coloured(s, d, .Cols, "Vertical grid lines", .Some(p.cols_on), .Canvas(.Cols), mut v)
+    draw_coloured(s, d, .Rows, "Horizontal grid lines", .Some(p.rows_on), .Canvas(.Rows), mut v)
+    draw_coloured(s, d, .Cross, "Crosshair", .None, .Stay, mut v)
+    draw_choices(s, "dashes", "Crosshair line", [("Solid", !p.cross_dashed, .Dashed(false)), ("Dashed", p.cross_dashed, .Dashed(true))], mut v)
+    draw_coloured(s, d, .Mark, "Watermark", .Some(p.mark_on), .Canvas(.Mark), mut v)
+}
+
+fn draw_scales(s: State, d: Draft, mut v: ui.View<Msg>) {
+    draw_coloured(s, d, .Words, "Text", .None, .Stay, mut v)
+    let sizes: Vec<(str, bool, Edit)> = []
+    for n in charts.chart.WORDS_LEAST..=charts.chart.WORDS_MOST { sizes.push(("$n", s.paint.words_size == n, .Size(n))) }
+    draw_choices(s, "sizes", "Text size", sizes, mut v)
+    draw_coloured(s, d, .Edge, "Lines", .None, .Stay, mut v)
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let why = s.themed(mut v, ui.Style { color: .Some(AMBER), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let input = typed(mut v, 12.5)
+    v.row("room title", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.text("text", "Margins, % of price range", dim)
+        if !d.room_why.is_empty() { v.text("why", d.room_why, why) }
+    }
+    v.row("room", ui.Box { w: .Fill, h: .Fixed { pt: LOOK_ROW }, gap: 8.0, align: .Center }) { mut v =>
+        v.text("above name", "Top", dim)
+        v.field("above", "12", d.above, ui.FieldSpec { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 28.0 }, style: input }) { move t => .Canvas(.Above(t)) }
+        v.on_key(.Escape, ui.Mods {}, .Canvas(.Cancel))
+        stay(mut v)
+        v.text("below name", "Bottom", dim)
+        v.field("below", "12", d.below, ui.FieldSpec { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 28.0 }, style: input }) { move t => .Canvas(.Below(t)) }
+        v.on_key(.Escape, ui.Mods {}, .Canvas(.Cancel))
+        stay(mut v)
+    }
+}

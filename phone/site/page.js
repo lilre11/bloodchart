@@ -165,7 +165,7 @@ function turn() {
 const EIGHTH = 0.125;
 /** The lightest that Chrome may take a letter's colour for, out of 255. */
 const HEAVY = 145;
-const RECORD = 17, RECT = 1, TRI = 2, LINE = 3, CURVE = 4, ARC = 5, TEXT = 6, PLACE = 7, SHADE = 8;
+const RECORD = 17, RECT = 1, TRI = 2, LINE = 3, CURVE = 4, ARC = 5, TEXT = 6, PLACE = 7, SHADE = 8, GRAD = 9;
 const inks = new Map();
 function ink(c) {
   let s = inks.get(c);
@@ -228,6 +228,14 @@ function dim(g, c, x, y, w, h) {
   fill('lighter', rest);
   g.globalCompositeOperation = 'source-over';
 }
+/** The colour a part `t` of the way from one to another, mixed as light. */
+function between(c, d, t) {
+  const to = parts(d), a = Math.round((c & 255) * (1 - t) + (d & 255) * t);
+  const [r, g, b] = parts(c).map((v, i) => Math.round(number(light(v) * (1 - t) + light(to[i]) * t) * 255));
+  return ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+}
+/** Steps that a gradient has on the canvas, which mixes numbers between them. */
+const STOPS = 16;
 const mixed = new Map();
 /** The ink for a see-through colour over `ground`, so that it looks as if light was mixed. */
 function over(c, ground) {
@@ -297,7 +305,7 @@ function paint(g, what, w, h, ratio) {
   // The larger boxes so far, which are what see-through colours are in front of.
   let grounds = [];
   const ground = (x, y) => {
-    for (let k = grounds.length - 1; k >= 0; k--) { const b = grounds[k]; if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3]) return b[4]; }
+    for (let k = grounds.length - 1; k >= 0; k--) { const b = grounds[k]; if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3]) return typeof b[4] === 'function' ? b[4](x, y) : b[4]; }
     return null;
   };
   // A level or upright line, one row of dots after the other, as strong as Windows makes each.
@@ -384,6 +392,15 @@ function paint(g, what, w, h, ratio) {
         g.roundRect(x + border / 2, y + border / 2, Math.max(rw - border, 0), Math.max(rh - border, 0), same ? Math.max(round - border / 2, 0) : each.map((r) => Math.max(r - border / 2, 0)));
         g.stroke();
       }
+    } else if (kind === GRAD) {
+      const [x, y, rw, rh, round, upright] = f.subarray(a, a + 6), from = u[i + 1], to = u[i + 12];
+      const way = g.createLinearGradient(x, y, upright ? x : x + rw, upright ? y + rh : y);
+      for (let k = 0; k <= STOPS; k++) way.addColorStop(k / STOPS, ink(between(from, to, k / STOPS)));
+      g.fillStyle = way;
+      const l = dotX(x), t = dotY(y);
+      if (round > 0) { g.beginPath(); g.roundRect(x, y, rw, rh, round); g.fill(); } else g.fillRect(l, t, dotX(x + rw) - l, dotY(y + rh) - t);
+      // In steps, because `over` keeps what it mixed for each ground.
+      if ((from & 255) === 255 && (to & 255) === 255) grounds.push([x, y, x + rw, y + rh, (px, py) => between(from, to, Math.round(Math.min(Math.max(upright ? (py - y) / rh : (px - x) / rw, 0), 1) * 64) / 64)]);
     } else if (kind === SHADE) {
       const [x, y, rw, rh, round, blur, down, dark] = f.subarray(a, a + 8);
       g.save();

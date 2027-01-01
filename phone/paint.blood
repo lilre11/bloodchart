@@ -132,6 +132,9 @@ pub const TEXT: u32 = 6
 pub const PLACE: u32 = 7
 /// The shadow of the box that follows: its place, how round it is, how soft, how far down and how dark.
 pub const SHADE: u32 = 8
+/// A box whose colour goes evenly into the second one, as light: its place, how round it is, and 1 when that is
+/// from its top to its bottom, or 0 from its left to its right.
+pub const GRAD: u32 = 9
 
 /// Keeps what a view last painted.
 pub struct Sheaf { pub out: Vec<u32> = [], pub text: Vec<u8> = [] }
@@ -208,6 +211,11 @@ impl ui.engine.Backend for Sheaf {
             if q.kind == ui.engine.QUAD_RECT && shade[0].to_f32() > 0.01 && shade[3].to_f32() > 0.001 {
                 sh.put(mut all, layer(q.flags & ui.engine.QUAD_OVERLAY != 0, (q.flags >> 8) & 0xFF, 0), SHADE, 0,
                     [r[0], r[1], r[2], r[3], radii[0].to_f32(), shade[0].to_f32(), shade[1].to_f32(), shade[3].to_f32(), 0.0, 0.0], 0, clip)
+            }
+            if q.kind == ui.engine.QUAD_GRADIENT {
+                sh.put(mut all, layer(q.flags & ui.engine.QUAD_OVERLAY != 0, (q.flags >> 8) & 0xFF, 0), GRAD, fill,
+                    [r[0], r[1], r[2], r[3], radii[0].to_f32(), shade[0].to_f32(), 0.0, 0.0, 0.0, 0.0], edge, clip)
+                continue
             }
             if fill & 0xFF == 0 && (edge & 0xFF == 0 || border <= 0.0) { continue }
             sh.put(mut all, layer(q.flags & ui.engine.QUAD_OVERLAY != 0, (q.flags >> 8) & 0xFF, 0), RECT, fill,

@@ -99,6 +99,7 @@ fn meant(move m: charts.desk.Msg, shift: bool, ctrl: bool, second: bool) -> char
         .On { right, act: .Grab { x, y, clicks, .. } } => .On { right, act: if second { .AlertAt { x, y } } else { .Grab { x, y, clicks, shift, ctrl } } }
         .On { right, act: .Move { x, y, .. } } => .On { right, act: .Move { x, y, shift, ctrl } }
         .On { right, act: .Drop } => if second { .Stay } else { .On { right, act: .Drop } }
+        .On { right, act: .Lost } => if second { .Stay } else { .On { right, act: .Lost } }
         other => move other
     }
 }
@@ -185,7 +186,7 @@ fn Phone.give_up(mut p: Phone) {
     match p.touch.mode {
         .Press { sheet } => p.press_off(sheet)
         .Grab { right } | .Aim { right } | .Read { right } => {
-            p.chart_act(right, .Drop)
+            p.chart_act(right, .Lost)
             p.chart_act(right, .Leave)
         }
         _ => {}
@@ -282,6 +283,8 @@ pub fn Phone.finger_up(mut p: Phone, lost: bool, now_ms: i64) {
                 p.touch.tapped_ms = now_ms
                 p.touch.tapped = a
             }
+            // What a tap opened may have a box to write in.
+            p.settle()
         }
         .Aim { right } => {
             let at = p.on_chart(right, if p.touch.moved { a } else { p.touch.from })
@@ -364,7 +367,7 @@ pub fn Phone.menu(mut p: Phone, at: (f32, f32), now_ms: i64) {
 
 /// What time does to a finger that rests, and to what was thrown. Returns whether something still moves.
 fn Phone.go_on(mut p: Phone, took_ms: i64) -> bool {
-    if p.touch.mode is .Grab { right } && !p.touch.moved && p.s.now_ms - p.touch.since_ms >= HOLD_MS && !p.s.painting && !p.s.erasing {
+    if p.touch.mode is .Grab { right } && !p.touch.moved && p.s.now_ms - p.touch.since_ms >= HOLD_MS && !p.s.painting && !p.s.erasing && p.s.alarm_hold is .None {
         p.chart_act(right, .Drop)
         p.touch.mode = .Read { right }
         let at = p.on_chart(right, p.touch.at)
@@ -391,5 +394,5 @@ fn Phone.go_on(mut p: Phone, took_ms: i64) -> bool {
     true
 }
 
-/// When a resting finger becomes a long press, or 0.
-fn Touch.due(t: Touch) -> i64 { if t.mode is .Grab { .. } && !t.moved { t.since_ms + HOLD_MS } else { 0 } }
+/// When a resting finger becomes a long press, or 0. On an alert it never does.
+fn Phone.press_due(p: Phone) -> i64 { if p.touch.mode is .Grab { .. } && !p.touch.moved && p.s.alarm_hold is .None { p.touch.since_ms + HOLD_MS } else { 0 } }

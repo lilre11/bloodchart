@@ -472,6 +472,66 @@ test "a sheet has a button that closes it" {
     }
 }
 
+/// A phone with an alert at 104, and where its tag is on the screen.
+fn with_alert() -> (Phone, f32, f32) {
+    let p = opened([("alerts", charts.alerts.write([charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 104.0, above: true, from_ms: NOW + 60_000 }]))])
+    for x in texts(p) { if x.0 == "↑ 104" { return (p, x.1, x.2) } }
+    (p, -1.0, -1.0)
+}
+
+test "a tap on an alert opens it with its price to write, and a finger drags it" {
+    let (p, x, y) = with_alert()
+    assert x > 0.0
+    // A finger isn't exact.
+    tap(mut p, x - 8.0, y + 9.0, NOW + 100)
+    assert p.s.covered() && shows(p, "Cancel alert") && kind(p) == 2
+    p.type_in(0, "103.5", NOW + 200)
+    p.type_in(1, "", NOW + 300)
+    let _ = p.frame(390.0, 760.0, NOW + 310)
+    assert !p.s.covered() && p.s.alerts.len() == 1 && p.s.alerts[0].price == 103.5 && p.s.alerts[0].id == 2
+    // Downwards to another price.
+    for t in texts(p) { if t.0 == "↑ 103.5" { y = t.2 } }
+    p.finger_down((x, y), .None, NOW + 1000)
+    for i in 1i64..5 { p.finger_move((x, y + i.to_f32() * 20.0), .None, NOW + 1000 + i * 30) }
+    assert p.s.alerts[0].id == 2
+    p.finger_up(false, NOW + 1200)
+    let _ = p.frame(390.0, 760.0, NOW + 1210)
+    assert p.s.alerts.len() == 1 && p.s.alerts[0].id == 3 && p.s.alerts[0].price < 103.0 && !p.s.covered()
+}
+
+test "a second finger, or a call from the system, gives up the alert in hand" {
+    for pinched in [true, false] {
+        let (p, x, y) = with_alert()
+        p.finger_down((x, y), .None, NOW + 100)
+        p.finger_move((x, y + 60.0), .None, NOW + 150)
+        assert p.s.alarm_hold is .Some(h) && h.moved
+        if pinched { p.finger_down((x, y + 60.0), .Some((x - 150.0, y + 60.0)), NOW + 200) } else { p.give_up() }
+        assert p.s.alarm_hold is .None
+        p.finger_up(false, NOW + 300)
+        let _ = p.frame(390.0, 760.0, NOW + 310)
+        assert p.s.alerts.len() == 1 && p.s.alerts[0].id == 1 && p.s.alerts[0].price == 104.0 && !p.s.covered()
+    }
+}
+
+test "a finger that rests on an alert reads no candle, and the page isn't kept busy meanwhile" {
+    let (p, x, y) = with_alert()
+    p.finger_down((x, y), .None, NOW + 100)
+    let _ = p.frame(390.0, 760.0, NOW + 100 + HOLD_MS + 10)
+    assert p.touch.mode is .Grab { .. } && p.press_due() == 0
+    p.finger_up(false, NOW + 100 + HOLD_MS + 20)
+    let _ = p.frame(390.0, 760.0, NOW + 100 + HOLD_MS + 30)
+    assert p.s.fly is .Alarm { .. } && shows(p, "Cancel alert")
+}
+
+test "a small sideways slip on an alert tag still focuses its price box without leaving focus behind" {
+    let (p, x, y) = with_alert()
+    p.finger_down((x, y), .None, NOW + 100)
+    p.finger_move((x + 12.0, y), .None, NOW + 130)
+    p.finger_up(false, NOW + 160)
+    let _ = p.frame(390.0, 760.0, NOW + 170)
+    assert p.s.fly is .Alarm { .. } && !p.s.focus && kind(p) == 2
+}
+
 test "a screen reader hears of each alert once" {
     let old = charts.alerts.Alert { id: 1, symbol: "BTCUSDT", price: 130.0, above: true, from_ms: 1, fired_ms: 5 }
     let p = opened([("alerts", charts.alerts.write([old, charts.alerts.Alert { id: 2, symbol: "BTCUSDT", price: 140.0, above: true, from_ms: NOW }]))])
@@ -506,4 +566,128 @@ test "a scanned code connects after a tap, and ntfy opens on the topic" {
     assert hit(mut p, "Open in ntfy", NOW + 300)
     let _ = p.frame(390.0, 760.0, NOW + 310)
     assert asked(mut p, "visit").len() == 1 && hit(mut p, "Done", NOW + 400)
+}
+
+/// The boxes of this kind and colour on the screen, without its sheet.
+fn boxes(p: Phone, kind: u32, ink: u32) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    let all = p.under.out
+    for i in 0..all.len() / RECORD {
+        let k = i * RECORD
+        if all[k] == kind && all[k + 1] == ink { out.push(ui.Rect { x: f32.from_bits(all[k + 2]), y: f32.from_bits(all[k + 3]), w: f32.from_bits(all[k + 4]), h: f32.from_bits(all[k + 5]) }) }
+    }
+    out
+}
+
+/// The colours that words with this in them have on the screen.
+fn inks_of(p: Phone, part: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let all = p.under.out
+    for i in 0..all.len() / RECORD {
+        let k = i * RECORD
+        if all[k] != TEXT { continue }
+        let (from, len) = (f32.from_bits(all[k + 7]).to_u64(), f32.from_bits(all[k + 8]).to_u64())
+        let text = try { std.text.from_utf8_slice(p.under.text[from..from + len])? } catch { _ => "?" }
+        if text.contains(part) { out.push(all[k + 1]) }
+    }
+    out
+}
+
+fn painted(look: charts.chart.Paint) -> Phone {
+    opened([("canvas", std.json.encode(look))])
+}
+
+test "a chart's ground is one box in its colour, or one that goes from one colour to another" {
+    let light = charts.chart.PRESETS[3].1
+    let p = painted(light)
+    assert boxes(p, RECT, 0xFFFFFFFF).len() == 1 && boxes(p, GRAD, 0xFFFFFFFF).is_empty()
+    // The buttons around it stay dark.
+    assert boxes(p, RECT, 0x0A0A0AFF).len() > 1
+    let p = painted(charts.chart.Paint { ground: .Gradient, top: charts.chart.Ink { rgb: 0x16244F }, bottom: charts.chart.Ink { rgb: 0x060A18 } })
+    assert boxes(p, GRAD, 0x16244FFF).len() == 1 && boxes(p, RECT, 0x16244FFF).is_empty()
+    let all = p.under.out
+    for i in 0..all.len() / RECORD { if all[i * RECORD] == GRAD { assert all[i * RECORD + 12] == 0x060A18FF && f32.from_bits(all[i * RECORD + 7]) == 1.0 } }
+}
+
+test "the grid, the edges and the words beside a chart have the colours that were chosen" {
+    let look = charts.chart.Paint { rows: charts.chart.Ink { rgb: 0x112233 }, cols: charts.chart.Ink { rgb: 0x332211 }, edge: charts.chart.Ink { rgb: 0x445566 }, words: charts.chart.Ink { rgb: 0x26A69A }, up: charts.chart.Ink { rgb: 0x00FF00 } }
+    let p = painted(look)
+    assert boxes(p, RECT, 0x112233FF).len() > 1 && boxes(p, RECT, 0x332211FF).len() > 1 && boxes(p, RECT, 0x445566FF).len() == 2
+    // Words in the usual green stay so, although candles that go up have another.
+    assert boxes(p, RECT, 0x00FF00FF).len() > 5 && boxes(p, RECT, 0x26A69AFF).is_empty()
+    assert inks_of(p, "00").contains(0x26A69AFF)
+    let p = painted(charts.chart.Paint { rows_on: false, cols_on: false, ..look })
+    assert boxes(p, RECT, 0x112233FF).is_empty() && boxes(p, RECT, 0x332211FF).is_empty()
+}
+
+test "the name behind the candles only shows when it is on, and candles are painted over it" {
+    let mark: u32 = 0x1234561F
+    let look = charts.chart.Paint { mark: charts.chart.Ink { rgb: 0x123456, a: 12 } }
+    assert !inks_of(painted(look), "BTCUSDT 1h").contains(mark)
+    let p = painted(charts.chart.Paint { mark_on: true, ..look })
+    assert inks_of(p, "BTCUSDT 1h").contains(mark)
+    // Everything on the screen comes in the order it is painted in.
+    let all = p.under.out
+    let (at, over, grid): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..all.len() / RECORD { if all[i * RECORD] == TEXT && all[i * RECORD + 1] == mark { at = i } }
+    let (top, tall) = (f32.from_bits(all[at * RECORD + 3]), f32.from_bits(all[at * RECORD + 5]))
+    for i in 0..all.len() / RECORD {
+        let (ink, y, h) = (all[i * RECORD + 1], f32.from_bits(all[i * RECORD + 3]), f32.from_bits(all[i * RECORD + 5]))
+        if all[i * RECORD] != RECT || y >= top + tall || y + h <= top { continue }
+        if ink == 0x202023FF {
+            assert i < at
+            grid += 1
+        }
+        if ink == 0x26A69AFF {
+            assert i > at
+            over += 1
+        }
+    }
+    assert grid > 0 && over > 0
+}
+
+test "what is written on a light chart is dark, and on its buttons it stays light" {
+    let p = painted(charts.chart.PRESETS[3].1)
+    assert inks_of(p, "Watchlist").contains(0xF4F4F5FF)
+    // The open, high, low and close.
+    let quiet = false
+    for ink in inks_of(p, "H") { if ink == 0x52525BFF { quiet = true } }
+    assert quiet
+}
+
+test "the settings of the look come up low on a phone, without a shade over the chart" {
+    let p = opened([])
+    assert hit(mut p, "More", NOW + 1000) && hit(mut p, "Chart settings", NOW + 2000)
+    assert p.s.previewing() && p.s.covered() && shows(p, "Canvas")
+    let all = p.painting(false)
+    let places: u64 = 0
+    for i in 0..all.len() / RECORD {
+        if all[i * RECORD] != PLACE { continue }
+        places += 1
+        assert all[i * RECORD + 1] == 0 && f32.from_bits(all[i * RECORD + 3]) > 760.0 * 0.45
+    }
+    assert places == 1
+    assert hit(mut p, "Light", NOW + 3000)
+    assert p.s.paint == charts.chart.PRESETS[3].1 && boxes(p, RECT, 0xFFFFFFFF).len() == 1
+    // A tap beside the sheet gives it up.
+    tap(mut p, 200.0, 200.0, NOW + 4000)
+    assert !p.s.covered() && p.s.paint == charts.chart.Paint {}
+    // Other sheets keep their shade.
+    assert hit(mut p, "More", NOW + 5000)
+    let all = p.painting(false)
+    for i in 0..all.len() / RECORD { if all[i * RECORD] == PLACE { assert all[i * RECORD + 1] == 0x73 } }
+}
+
+test "a picture has the look that shows" {
+    let p = painted(charts.chart.PRESETS[3].1)
+    let _ = p.s.on(.Picture)
+    let _ = p.frame(390.0, 760.0, NOW + 1000)
+    let _ = p.frame(390.0, 760.0, NOW + 2000)
+    let all = p.painting(true)
+    let (white, black): (u64, u64) = (0, 0)
+    for i in 0..all.len() / RECORD {
+        if all[i * RECORD] == RECT && all[i * RECORD + 1] == 0xFFFFFFFF { white += 1 }
+        if all[i * RECORD] == RECT && all[i * RECORD + 1] == 0x0A0A0AFF { black += 1 }
+    }
+    assert white > 0 && black == 0
 }

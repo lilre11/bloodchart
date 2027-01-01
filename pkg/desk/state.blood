@@ -48,6 +48,8 @@ pub enum Act {
     Grab { x: f32, y: f32, clicks: u32, shift: bool, ctrl: bool = false }
     Move { x: f32, y: f32, shift: bool = false, ctrl: bool = false }
     Drop
+    /// What was pressed was taken away before it was let go, so that nothing comes of it.
+    Lost
     Leave
     /// An alert at a height in the plot, or a choice of alerts on the drawing there.
     AlertAt { x: f32, y: f32 }
@@ -173,6 +175,14 @@ pub enum Msg {
     AlertPrice(f64)
     /// Adds an alert for a candle that closes above or below a drawing, or takes it away again.
     AlertClose { drawing: u64, above: bool }
+    /// Opens one of the alerts that share a tag.
+    OpenAlarm(u64)
+    /// The price being written for the open alert, and taking it.
+    AlarmText(str)
+    AlarmEnter
+    /// Has a closing alert wait for the other side of its drawing.
+    FlipAlert(u64)
+    PickDrawing(u64)
     Tab(Tab)
     TicketKind(charts.paper.Kind)
     TicketSize(str)
@@ -200,8 +210,12 @@ pub enum Msg {
     ToggleStocks
     /// Changes between prices and percentages beside the chart.
     TogglePercent
+    /// Shows or hides the volume bars under the candles.
+    ToggleVolume
     /// Changes between the dark theme and the one like Blood.
     ToggleTheme
+    /// Opens the settings of how charts look, or changes something in them.
+    Canvas(Edit)
     /// Opens the search for a pair to compare with, and stops comparing with one.
     OpenCompare
     DropOther(u64)
@@ -265,6 +279,9 @@ pub enum Fly {
     Shut, Magnet, Bin, Cursors, Hide, Sync, Look, Group(u64)
     /// The alerts to choose from for a drawing, at a place in the active chart and its price.
     Alert { drawing: u64, x: f32, y: f32, price: f64 }
+    /// What can be done with a waiting alert, and the alerts in `alarm_list` to choose one from.
+    Alarm { id: u64, x: f32, y: f32 }
+    Alarms { x: f32, y: f32 }
 }
 
 /// What can be hidden.
@@ -310,6 +327,9 @@ pub struct State {
     /// The program runs in a web page, which has the user choose files and can't do all that Windows can.
     pub web: bool = false
     pub sheet: Sheet = .Shut
+    /// How the charts look. While the settings are open, it is what they show, and `draft` has what it was.
+    pub paint: charts.chart.Paint = charts.chart.Paint {}
+    pub draft: Option<Draft> = .None
     /// The main loop must have the user choose a file, or forget a Lua file.
     pub errand: Option<Errand> = .None
     pub forget: Option<str> = .None
@@ -346,6 +366,12 @@ pub struct State {
     pub alerts: Vec<charts.alerts.Alert> = []
     pub alert_text: str = ""
     pub alert_why: str = ""
+    /// The alert that the mouse is pressed on, those that share the tag that was pressed, and the price being
+    /// written for the open one.
+    pub alarm_hold: Option<AlarmHold> = .None
+    pub alarm_list: Vec<u64> = []
+    pub alarm_text: str = ""
+    pub alarm_why: str = ""
     /// The copy of the alerts on the user's alarm server.
     pub courier: Courier = Courier {}
     /// Why the watchlist and alerts aren't being updated, or empty.
@@ -474,9 +500,11 @@ pub fn State.arrange(mut s: State) {
     }
     s.chart.bare = s.habits.bare
     s.chart.cam.look = s.habits.look
+    s.chart.cam.margins(s.paint)
     if s.beside.len() > 0 {
         s.beside[0].bare = s.habits.bare
         s.beside[0].cam.look = s.habits.look
+        s.beside[0].cam.margins(s.paint)
     }
     if split {
         s.beside[0].w = s.chart.w
@@ -495,6 +523,7 @@ fn State.turn(mut s: State) {
     s.squeezing = .None
     if s.stretching { s.beside[0].measure = .None }
     s.press = .None
+    s.alarm_hold = .None
     s.fly = .Shut
     s.placed = []
     s.painting = false
@@ -681,6 +710,7 @@ pub fn State.open(mut s: State, symbol: str, tf: charts.core.Timeframe) {
     s.tag += 1
     s.chart.open(symbol, tf, s.tag)
     s.press = .None
+    s.alarm_hold = .None
     s.fly = .Shut
     s.placed = []
     s.painting = false
@@ -738,6 +768,8 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
         ("percent", std.json.encode(s.percent))
         ("compare", std.json.encode(s.chart.other_names()))
         ("tools", std.json.encode(s.habits))
+        // What is being tried out isn't kept before it is agreed to.
+        ("canvas", std.json.encode(if s.draft is .Some(d) { d.was } else { s.paint }))
         ("shelf", std.json.encode(s.shelf))
         ("server", std.json.encode(Servers { now: s.courier.server.clone(), leaving: s.courier.leaving.clone(), gone: s.courier.gone.clone() }))
     ]
@@ -752,7 +784,7 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
 }
 
 /// The names of everything that `saves` keeps.
-pub const SAVED: [str; 17] = ["symbol", "timeframe", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "shelf", "beside", "server", "synced"]
+pub const SAVED: [str; 18] = ["symbol", "timeframe", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "canvas", "shelf", "beside", "server", "synced"]
 
 /// Reads saved text, or gives `None` when it is damaged.
 fn read<T: std.Json>(text: str) -> Option<T> {
@@ -774,6 +806,10 @@ pub fn State.restore(mut s: State, saved: [(str, str)], lua: Scan) {
     if read<bool>(kept(saved, "percent", "false")) is .Some(yes) { s.percent = yes } else { s.cannot_read("percent") }
     if read<Vec<str>>(kept(saved, "compare", "[]")) is .Some(names) { s.chart.compare_with(names) } else { s.cannot_read("compare") }
     if read<Habits>(kept(saved, "tools", "{}")) is .Some(habits) { s.habits = habits } else { s.cannot_read("tools") }
+    // Before there was more to choose, the theme said how charts look.
+    s.paint = s.habits.theme.paint()
+    let canvas = kept(saved, "canvas", "")
+    if !canvas.is_empty() { if read<charts.chart.Paint>(canvas) is .Some(p) { s.paint = p.clean() } else { s.cannot_read("canvas") } }
     // The eraser isn't left in hand from last time.
     if s.habits.cursor == .Eraser { s.habits.cursor = .Cross }
     if read<Shelf>(kept(saved, "shelf", "{}")) is .Some(x) { s.shelf = x } else { s.cannot_read("shelf") }
@@ -917,6 +953,7 @@ pub fn State.on(mut s: State, move msg: Msg) -> bool {
         s.replay.why = "Leave the replay first"
     }
     s.keep_off_stocks()
+    s.check_alarms()
     if !s.replay.on { s.follow_pair() }
     s.arrange()
     typing
@@ -925,13 +962,13 @@ pub fn State.on(mut s: State, move msg: Msg) -> bool {
 /// Whether what was chosen shows on the chart, so that a sheet over it has to go.
 fn Msg.leaves_sheet(m: Msg) -> bool {
     match m {
-        .Tool(_) | .Mark { .. } | .Measure | .Zoom | .ZoomBack | .Cursor | .Point(_) | .Frame(_) | .OpenWatched(_) | .OpenAlert(_) | .OpenPair(_) | .PickReplay | .Split | .Picture | .Look(_) | .Menu(_) | .OpenFind | .OpenCompare | .Open(_) | .Bin | .DropDrawings | .DropIndicators { .. } | .ChooseFile(_) | .SaveBackup => true
+        .Tool(_) | .Mark { .. } | .Measure | .Zoom | .ZoomBack | .Cursor | .Point(_) | .Frame(_) | .OpenWatched(_) | .OpenAlert(_) | .OpenPair(_) | .PickReplay | .Split | .Picture | .Look(_) | .Menu(_) | .OpenFind | .OpenCompare | .Open(_) | .Bin | .DropDrawings | .DropIndicators { .. } | .ChooseFile(_) | .SaveBackup | .Canvas(.Open) => true
         _ => false
     }
 }
 
 /// Whether something covers part of a small screen.
-pub fn State.covered(s: State) -> bool { s.small && (s.sheet != .Shut || s.menu != .Shut || s.fly != .Shut || s.find is .Some(_)) }
+pub fn State.covered(s: State) -> bool { s.small && (s.draft is .Some(_) || s.sheet != .Shut || s.menu != .Shut || s.fly != .Shut || s.find is .Some(_)) }
 
 /// Whether a page this wide gets the small layout: the big one is made for a mouse and for its side panel.
 pub fn small_for(w: f64, mouse: bool) -> bool { !mouse || w < SIDE_FROM }
@@ -940,7 +977,9 @@ pub fn small_for(w: f64, mouse: bool) -> bool { !mouse || w < SIDE_FROM }
 pub fn State.lay_out(mut s: State, small: bool) {
     if s.small == small { return }
     s.end_words()
+    // This also puts back what was being tried out.
     let _ = s.on(.Sheet(.Shut))
+    s.alarm_hold = .None
     s.small = small
     s.arrange()
     // What a scanned code or a backup asks still has to be seen.
@@ -969,7 +1008,7 @@ fn State.over(mut s: State, right: bool, act: Act) {
                 return
             }
             .Move { x, y, .. } => {
-                if s.held is .None && s.squeezing is .None && s.drag is .None && !s.stretching && !s.painting && s.zoom_from is .None { s.beside[0].at = .Some((x, y)) }
+                if s.held is .None && s.squeezing is .None && s.drag is .None && s.alarm_hold is .None && !s.stretching && !s.painting && s.zoom_from is .None { s.beside[0].at = .Some((x, y)) }
                 return
             }
             .Leave => {
@@ -977,7 +1016,7 @@ fn State.over(mut s: State, right: bool, act: Act) {
                 return
             }
             .Grab { .. } | .AlertAt { .. } => s.turn()
-            .Drop => {}
+            .Drop | .Lost => {}
         }
     }
     s.act(act)
@@ -991,6 +1030,7 @@ fn State.act(mut s: State, act: Act) {
         .Grab { x, y, clicks, shift, ctrl } => {
             s.end_words()
             s.fly = .Shut
+            s.alarm_hold = .None
             s.shift = shift
             s.ctrl = ctrl
             s.chart.at = .Some((x, y))
@@ -1036,7 +1076,10 @@ fn State.act(mut s: State, act: Act) {
                 s.erased = false
                 s.erase(p)
             }
+            // The tag of a closing alert is on its drawing, and a drawing can be on the line of an alert.
+            else if inside && s.take_alarm(p) { }
             else if inside && !measured && s.take_drawing(p, clicks) { }
+            else if inside && !measured && s.take_alarm_line(p) { }
             else {
                 s.picked = .None
                 let corner = p.0 >= s.chart.plot_w() && p.1 >= s.chart.area_h()
@@ -1061,6 +1104,7 @@ fn State.act(mut s: State, act: Act) {
             if s.erasing { s.erase(p) }
             s.leave_trail(p)
             if s.drag is .Some(_) { s.pull(p) }
+            s.pull_alarm(p)
             if s.squeezing is .Some(from) {
                 // Down squeezes the prices together, up stretches them, both from the middle.
                 s.chart.squeeze(s.log, ((p.1 - from) * 0.005).exp(), s.chart.plot_h() / 2.0)
@@ -1078,6 +1122,7 @@ fn State.act(mut s: State, act: Act) {
             s.erasing = false
             if s.painting { s.lift() }
             s.let_go()
+            let _ = s.drop_alarm()
             let pressed = std.mem.replace(mut s.press, .None)
             if !std.mem.replace(mut s.began, false) { return }
             // What has two ends can be dragged, or made with two clicks.
@@ -1091,8 +1136,29 @@ fn State.act(mut s: State, act: Act) {
                 s.put_point(shape, (std.num.clamp<f64>(p.0, 0.0, s.chart.plot_w() - 1.0), std.num.clamp<f64>(p.1, 0.0, s.chart.plot_h())))
             }
         }
+        .Lost => {
+            s.held = .None
+            s.squeezing = .None
+            s.erasing = false
+            s.alarm_hold = .None
+            s.press = .None
+            s.put_back()
+            if s.painting { s.placed = [] }
+            s.painting = false
+            // What this press began goes. What an earlier click began waits for its second one.
+            if !std.mem.replace(mut s.began, false) { return }
+            if s.stretching { s.chart.measure = .None }
+            s.stretching = false
+            s.zoom_from = .None
+            s.placed = []
+        }
         .Leave => s.chart.at = .None
         .AlertAt { x, y } => {
+            // What is in hand stays where it was.
+            if s.alarm_hold is .Some(_) {
+                s.alarm_hold = .None
+                return
+            }
             let p = (x.to_f64(), y.to_f64())
             s.fly = .Shut
             // The right button ends a path, and gives up anything else that is being made.
@@ -1247,6 +1313,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.layout_why = ""
         }
         .Sheet(sheet) => {
+            s.drop_draft()
             s.menu = .Shut
             s.fly = .Shut
             s.find = .None
@@ -1267,9 +1334,11 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         }
         .Escape => {
             s.sure_clear = false
-            if s.menu != .Shut { s.menu = .Shut }
+            if s.alarm_hold is .Some(_) { s.alarm_hold = .None }
+            else if s.menu != .Shut { s.menu = .Shut }
             else if s.drawer { s.drawer = false }
             else if s.fly != .Shut { s.fly = .Shut }
+            else if s.draft is .Some(_) { s.drop_draft() }
             else if s.words is .Some(_) { s.end_words() }
             else if s.replay.picking { s.replay = Replay {} }
             else if s.busy() { s.put_down() }
@@ -1401,8 +1470,20 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.percent = !s.percent
             s.resave = true
         }
+        .ToggleVolume => {
+            s.paint.volume = !s.paint.volume
+            let draft: Option<Draft> = std.mem.replace(mut s.draft, .None)
+            if draft is .Some(d) {
+                d.was.volume = s.paint.volume
+                s.draft = .Some(d)
+            }
+            s.resave = true
+        }
+        .Canvas(edit) => return s.edit_canvas(move edit)
         .ToggleTheme => {
+            s.drop_draft()
             s.habits.theme = if s.habits.theme == .Blood { .Dark } else { .Blood }
+            s.paint = s.habits.theme.paint()
             s.resave = true
         }
         .Find(text) => {
@@ -1508,6 +1589,17 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .AlertClose { drawing, above } => {
             s.fly = .Shut
             s.toggle_close_alert(drawing, above)
+        }
+        .OpenAlarm(id) => if s.fly is .Alarms { x, y } { s.open_alarm(id, x, y) }
+        .AlarmText(text) => {
+            s.alarm_text = text
+            s.alarm_why = ""
+        }
+        .AlarmEnter => s.enter_alarm()
+        .FlipAlert(id) => s.flip_alert(id)
+        .PickDrawing(id) => {
+            s.fly = .Shut
+            if !s.habits.locked && !s.habits.hidden && s.drawing(id) is .Some(_) { s.picked = .Some(id) }
         }
         .OpenAlert(id) => {
             let i = s.alert_index(id) ?? return false

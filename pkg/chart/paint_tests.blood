@@ -1,0 +1,94 @@
+namespace charts.chart
+
+fn read_paint(text: str) -> Option<Paint> { try { .Some(std.json.decode<Paint>(text)?) } catch { _ => .None } }
+
+test "a look is the same after it was saved, and what an older one doesn't say is as usual" {
+    for x in PRESETS { assert read_paint(std.json.encode(x.1)) == .Some(x.1) }
+    assert read_paint("{}") == .Some(Paint {})
+    assert read_paint("{\"up\":{\"rgb\":255},\"above\":20}") == .Some(Paint { up: Ink { rgb: 255, a: 100 }, above: 20 })
+    assert read_paint("{\"up\":7}") is .None
+}
+
+test "what can't be painted is brought back into what can" {
+    let p = Paint { top: Ink { rgb: 0xFF123456, a: 250 }, words_size: 40, above: 99, below: 51 }.clean()
+    assert p.top == Ink { rgb: 0x123456, a: 100 } && p.words_size == 14 && p.above == 50 && p.below == 50
+    assert Paint { words_size: 2 }.clean().words_size == 10
+    for x in PRESETS { assert x.1.clean() == x.1 }
+}
+
+test "colours are read and written as people write them" {
+    for x in [("#26A69A", 0x26A69Au32), ("26a69a", 0x26A69A), (" #ffFFff ", 0xFFFFFF), ("000000", 0)] { assert hex(x.0) == .Some(x.1) }
+    for x in ["", "#", "#12345", "#1234567", "12345G", "##12345", "#12 456", "ééé"] { assert hex(x) is .None }
+    assert show_hex(0x26A69A) == "#26A69A" && show_hex(10) == "#00000A"
+}
+
+test "the usual look has the colours that charts always had" {
+    let p = PRESETS[PRESET_DARK].1
+    assert p == Paint {} && p == Theme.Dark.paint() && p.theme() == .Dark
+    assert p.up.color() == UP && p.down.color() == DOWN && p.ground_at(0.0) == GROUND && p.ground_at(1.0) == GROUND
+    assert p.rows.color() == ui.Color.srgb(32, 32, 35, 1.0) && p.edge.color() == ui.Color.srgb(39, 39, 42, 1.0) && p.line.color() == ui.Color.srgb(244, 244, 245, 1.0)
+    assert p.words.color() == FAINT && p.cross.color() == ui.Color { a: 0.5, ..FAINT }
+    for c in [UP, DOWN, UP_SOFT, DOWN_SOFT, PLAIN, FAINT, DRAWN] { assert p.ink(c) == c && p.seen(c, 0.5) == c }
+    // The other theme changes the same colours as it did.
+    let blood = Theme.Blood.paint()
+    for c in [UP, DOWN, UP_SOFT, DOWN_SOFT, PLAIN] { assert blood.ink(c) == Theme.Blood.ink(c) }
+    assert blood.theme() == .Blood && Paint { above: 13, ..blood }.theme() == .Dark
+    for t in [Theme.Dark, .Blood] { for c in [UP, DOWN] { assert over(t.paint().ink(c)) == t.over(c) } }
+}
+
+test "on a light ground white turns dark, and colours stay" {
+    let p = PRESETS[3].1
+    assert p.seen(PLAIN, 0.5) == GROUND && light_of(p.seen(FAINT, 0.5)) < 0.15 && p.seen(ui.Color { a: 0.5, ..PLAIN }, 0.5).a == 0.5
+    assert p.seen(DRAWN, 0.5) == DRAWN && p.seen(UP, 0.5) == UP
+    // A ground that goes from light to dark has both.
+    let both = Paint { ground: .Gradient, top: Ink { rgb: 0xFFFFFF }, bottom: Ink { rgb: 0 } }
+    assert both.seen(PLAIN, 0.1) == GROUND && both.seen(PLAIN, 0.95) == PLAIN && both.ground_at(0.5).r == 0.5
+}
+
+fn sample_word(x: f64) -> Word { Word { text: "a", x, y: 10.0, w: 20.0, ink: PLAIN, size: 12.0, bold: false, align: .Center } }
+
+/// A word and a line on the ground, and a word on a card.
+fn white_art() -> Art {
+    Art { cards: [ui.PaintRect { at: ui.Rect { x: 100.0, y: 0.0, w: 50.0, h: 50.0 }, fill: CARD }], words: [sample_word(10.0), sample_word(110.0)], lines: [Stick { a: (0.0, 5.0), b: (20.0, 5.0), ink: PLAIN, width: 1.0, dashed: false }] }
+}
+
+test "white words of drawings turn dark on a light ground, but not on a card or when white was chosen" {
+    let d = Drawing { id: 1, symbol: "A", shape: .Text, a: Point { ms: 0, price: 1.0 }, b: Point { ms: 0, price: 1.0 } }
+    let light = white_art()
+    light.settle(d, PRESETS[3].1, 100.0)
+    assert light.words[0].ink == GROUND && light.words[1].ink == PLAIN && light.lines[0].ink == GROUND
+    let dark = white_art()
+    dark.settle(d, Paint {}, 100.0)
+    assert dark.words[0].ink == PLAIN && dark.lines[0].ink == PLAIN
+    let white = white_art()
+    white.settle(Drawing { ink: PENS.len, ..d }, PRESETS[3].1, 100.0)
+    assert white.words[0].ink == PLAIN
+}
+
+test "the margins that were chosen are over and under the prices, on both scales" {
+    let bars: Vec<charts.core.Bar> = []
+    for i in 0..10i64 { bars.push(charts.core.Bar { open_ms: i * 1000, open: 100.0, high: 200.0, low: 100.0, close: 150.0, volume: 1.0 }) }
+    let cam = Camera { right: 10.0, per_bar: 10.0 }
+    cam.margins(Paint { above: 50, below: 0 })
+    let s = fit(bars, cam, 100.0, 300.0, false) ?? fail std.Malformed { at: 0 }
+    assert (s.top - 250.0).abs() < 1e-9 && (s.bottom - 100.0).abs() < 1e-9
+    let l = fit(bars, cam, 100.0, 300.0, true) ?? fail std.Malformed { at: 0 }
+    assert (l.top - 200.0 * 2.0f64.sqrt()).abs() < 1e-6 && (l.bottom - 100.0).abs() < 1e-6
+    // The usual ones are what charts always had.
+    cam.margins(Paint {})
+    assert cam.above == Camera { right: 0.0 }.above && cam.below == Camera { right: 0.0 }.below
+}
+
+test "the lines of the grid can be turned off one way or the other" {
+    for x in [(true, true, 3u64), (true, false, 2), (false, true, 1), (false, false, 0)] {
+        let out: Vec<ui.PaintRect> = []
+        grid([10.0, 20.0], [30.0], 100.0, 100.0, Paint { rows_on: x.0, cols_on: x.1 }, mut out)
+        assert out.len() == x.2
+    }
+}
+
+test "labels are as large as chosen, unless the longest needs them smaller" {
+    assert label_size(["100.00", "99.50"], 14, 68.0) == 14.0
+    let small = label_size(["100.00", "0.0000123456"], 14, 68.0)
+    assert small < 12.0 && small >= 9.0 && small == small.floor()
+}

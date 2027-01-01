@@ -1,0 +1,461 @@
+/// Waiting alerts on the charts: a small tag for each, which opens what can be done with it, and a line for
+/// those at a price, which can be dragged up and down.
+namespace charts.desk
+
+/// An alert that the mouse is pressed on, until it is let go. Nothing changes before that: while it is
+/// dragged, only `price` moves.
+@derive(Copy)
+pub struct AlarmHold {
+    pub id: u64
+    pub from: (f64, f64)
+    pub price: f64
+    pub moved: bool = false
+    /// It was taken by its line, and not by its tag.
+    line: bool = false
+    /// The tag stands for several alerts, of which `id` is the first.
+    many: bool = false
+}
+
+/// The tag of an alert, or of several that have no room for their own: the alerts, the height they wait at,
+/// and the tag's place in the plot.
+struct Pill { ids: Vec<u64>, y: f64, x: f64, top: f64, w: f64, h: f64, text: str }
+
+/// What shows of the waiting alerts on a chart. Painting and the mouse both go by this.
+struct Alarms {
+    pills: Vec<Pill> = []
+    /// The alerts at a price, and how high their lines are. Closing alerts have their drawing instead.
+    lines: Vec<(u64, f64)> = []
+}
+
+/// An alert before it has a place for its tag.
+struct Waiting { id: u64, y: f64, text: str }
+
+/// How many tags fit beside each other, the gaps between them, and the room for the dot at the axis.
+const PILLS_ACROSS: u64 = 3
+const PILL_GAP: f64 = 3.0
+const PILL_END: f64 = 7.0
+/// Width of a tag that only says how many more there are.
+const MORE_W: f64 = 30.0
+/// How near its line an alert can be taken, with a mouse and with a finger, and the least height of what a
+/// finger can hit.
+const LINE_NEAR: f64 = 5.0
+const LINE_NEAR_SMALL: f64 = 12.0
+const TOUCH_H: f64 = 36.0
+/// From this much light on, a ground needs darker lines.
+const LIGHT_GROUND: f32 = 0.179
+const AMBER_DEEP: ui.Color = ui.Color.srgb(168, 96, 0, 0.9)
+const AMBER_LIT: ui.Color = ui.Color.srgb(255, 200, 92, 1.0)
+
+fn pill_h(s: State) -> f64 { if s.small { 22.0 } else { 18.0 } }
+
+/// The size of the words on a tag.
+fn pill_words(s: State) -> f64 { if s.small { 12.0 } else { 11.0 } }
+
+/// Room enough for this text on a tag.
+fn pill_w(s: State, text: str) -> f64 {
+    let n: f64 = 0.0
+    for _ch: u32 in text.chars() { n += 1.0 }
+    (n * pill_words(s) * 0.58 + 12.0).ceil()
+}
+
+/// Where the tags and lines of a chart's waiting alerts are. Tags that would cover each other go beside each
+/// other, and those that find no room there share one that says how many they are.
+fn alarms_on(s: State, c: Chart, sc: charts.chart.Scale) -> Alarms {
+    let out = Alarms {}
+    let n = c.bars.len()
+    if n == 0 { return out }
+    let (w, h, tall) = (c.plot_w(), c.plot_h(), pill_h(s))
+    let held: Option<AlarmHold> = if s.snap { .None } else { s.alarm_hold }
+    let all: Vec<Waiting> = []
+    let dragged: Option<Waiting> = .None
+    for a in s.alerts {
+        if a.fired_ms != 0 || a.symbol != c.symbol { continue }
+        if !a.tf.is_empty() {
+            if s.habits.hidden { continue }
+            let y = sc.y(s.level_now(a) ?? continue)
+            if y >= 0.0 && y <= h { all.push(Waiting { id: a.id, y, text: "${a.tf} ${arrow(a.above)}" }) }
+            continue
+        }
+        if held is .Some(x) && x.id == a.id && x.moved {
+            let y = std.num.clamp<f64>(sc.y(x.price), 0.0, h)
+            dragged = .Some(Waiting { id: a.id, y, text: "${arrow(x.price >= c.bars[n - 1].close)} ${alarm_price(s, c, x.price)}" })
+            out.lines.push((a.id, y))
+            continue
+        }
+        let y = sc.y(a.price)
+        if !(y >= 0.0 && y <= h) { continue }
+        all.push(Waiting { id: a.id, y, text: "${arrow(a.above)} ${alarm_price(s, c, a.price)}" })
+        out.lines.push((a.id, y))
+    }
+    all.sort_by({ a, b => if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { a.id.cmp(b.id) } })
+    let each: f64 = 0.0
+    for x in all { each = std.num.max<f64>(each, pill_w(s, x.text)) }
+    each += PILL_GAP
+    let across = std.num.clamp<f64>(((w - PILL_END - MORE_W) / each).floor(), 1.0, PILLS_ACROSS.to_f64()).to_u64()
+    // How far down the tags in each column reach so far, and the last tag for several.
+    let ends: Vec<f64> = Vec.filled<f64>(across, -1000.0)
+    let more: Option<u64> = .None
+    for x in all {
+        let top = pill_top(x.y, h, tall)
+        let column = across
+        for k in 0..across { if column == across && ends[k] + 1.0 <= top { column = k } }
+        let right = w - PILL_END - column.to_f64() * each
+        if column < across {
+            ends[column] = top + tall
+            let wide = pill_w(s, x.text)
+            out.pills.push(Pill { ids: [x.id], y: x.y, x: std.num.max<f64>(right - wide, 0.0), top, w: wide, h: tall, text: x.text.clone() })
+            continue
+        }
+        if more is .Some(i) && top < out.pills[i].top + tall + 1.0 {
+            out.pills[i].ids.push(x.id)
+            out.pills[i].text = "+${out.pills[i].ids.len()}"
+            continue
+        }
+        more = .Some(out.pills.len())
+        out.pills.push(Pill { ids: [x.id], y: x.y, x: std.num.max<f64>(right - MORE_W, 0.0), top, w: MORE_W, h: tall, text: "+1" })
+    }
+    // What is in hand is over the others.
+    if dragged is .Some(x) {
+        let wide = pill_w(s, x.text)
+        out.pills.push(Pill { ids: [x.id], y: x.y, x: std.num.max<f64>(w - PILL_END - wide, 0.0), top: pill_top(x.y, h, tall), w: wide, h: tall, text: x.text.clone() })
+    }
+    out
+}
+
+fn arrow(above: bool) -> str { if above { "↑" } else { "↓" } }
+
+fn pill_top(y: f64, h: f64, tall: f64) -> f64 { std.num.clamp<f64>((y - tall / 2.0).round(), 0.0, std.num.max<f64>(h - tall, 0.0)) }
+
+/// A price as an alert's tag says it: as a percentage while those show beside the chart.
+fn alarm_price(s: State, c: Chart, price: f64) -> str { if c.base(s.percent) is .Some(_) { axis_price(s, c, price) } else { show_short(price) } }
+
+/// Whether two tags are at the same height.
+fn Pill.beside(a: Pill, b: Pill) -> bool { a.top < b.top + b.h && b.top < a.top + a.h }
+
+/// The tag at a place in the plot, if any: the nearest one, as a finger covers more than one.
+fn Alarms.pill_at(all: Alarms, p: (f64, f64), small: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    let least: f64 = 1000000.0
+    for i in 0..all.pills.len() {
+        let x = all.pills[i]
+        let (by_x, by_y) = if small { (10.0f64, (TOUCH_H - x.h) / 2.0) } else { (2.0f64, 1.0f64) }
+        let across = std.num.max<f64>(std.num.max<f64>(x.x - p.0, p.0 - x.x - x.w), 0.0)
+        let down = std.num.max<f64>(std.num.max<f64>(x.top - p.1, p.1 - x.top - x.h), 0.0)
+        if across <= by_x && down <= by_y && across + down < least {
+            least = across + down
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+/// The alert whose line is at this height, if any.
+fn Alarms.line_at(all: Alarms, y: f64, small: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    let least = if small { LINE_NEAR_SMALL } else { LINE_NEAR }
+    for x in all.lines {
+        if (x.1 - y).abs() <= least {
+            least = (x.1 - y).abs()
+            found = .Some(x.0)
+        }
+    }
+    found
+}
+
+/// The right end that is free for words at these heights, left of the tags there.
+fn Alarms.free_right(all: Alarms, top: f64, bottom: f64, w: f64) -> f64 {
+    let out = w - 6.0
+    for x in all.pills { if x.top < bottom && top < x.top + x.h { out = std.num.min<f64>(out, x.x - 5.0) } }
+    out
+}
+
+/// Whether the mouse has nothing else to do, so that it can take an alert.
+fn State.idle(s: State) -> bool {
+    !s.busy() && s.held is .None && s.drag is .None && s.squeezing is .None && s.zoom_from is .None && !s.replay.picking && !s.erasing && !s.shift && s.habits.cursor != .Eraser
+}
+
+/// The alert that stands out: the one in hand, the one that is open, or the one under the mouse.
+fn lit_alarm(s: State, c: Chart, all: Alarms) -> Option<u64> {
+    if s.snap { return .None }
+    if s.alarm_hold is .Some(h) { return .Some(h.id) }
+    if s.fly is .Alarm { id, .. } { return .Some(id) }
+    if s.small || !s.idle() { return .None }
+    let at = c.at?
+    let p = (at.0.to_f64(), at.1.to_f64())
+    if p.0 >= c.plot_w() || p.1 >= c.plot_h() { return .None }
+    if all.pill_at(p, false) is .Some(i) { return .Some(all.pills[i].ids[0]) }
+    // A drawing over the line would be taken first.
+    if !active(s, c) || s.replay.on || s.under(p) is .Some(_) { return .None }
+    all.line_at(p.1, false)
+}
+
+/// The lines of the alerts at a price.
+fn alarm_strokes(s: State, c: Chart, sc: charts.chart.Scale) -> Vec<charts.chart.Stroke> {
+    let out: Vec<charts.chart.Stroke> = []
+    let all = alarms_on(s, c, sc)
+    let lit = lit_alarm(s, c, all)
+    for x in all.lines {
+        let y = x.1.round() + 0.5
+        let on = lit == .Some(x.0)
+        let ink = if light_at(s, c, y) { AMBER_DEEP } else if on { AMBER_LIT } else { AMBER_LINE }
+        out.push(charts.chart.Stroke { x0: 0.0, y0: y, x1: c.plot_w(), y1: y, ink, width: if on { 2.0 } else { 1.0 }, top: 0.0, bottom: c.plot_h(), dashed: true })
+    }
+    out
+}
+
+fn light_at(s: State, c: Chart, y: f64) -> bool { charts.chart.light_of(s.paint.ground_at(y / c.h)) > LIGHT_GROUND }
+
+/// The tags, and a dot at the axis for the height that each is about.
+fn draw_alarms(s: State, c: Chart, all: Alarms, mut v: ui.View<Msg>) {
+    let (lit, words) = (lit_alarm(s, c, all), pill_words(s).to_f32())
+    for x in all.pills {
+        let on = if lit is .Some(id) { x.ids.contains(id) } else { false }
+        let light = light_at(s, c, x.y)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: (c.plot_w() - 3.0).to_f32(), y: (x.y.round() - 2.5).to_f32(), w: 6.0, h: 6.0 }, fill: if light { AMBER_DEEP } else { AMBER }, radius: 3.0 })
+        let fill = if on { AMBER_LIT } else { AMBER }
+        let edge = if light { AMBER_DEEP } else if on { WHITE } else { BG }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x.x.to_f32(), y: x.top.to_f32(), w: x.w.to_f32(), h: x.h.to_f32() }, fill, radius: (x.h / 2.0).to_f32(), border_w: 1.0, border_color: edge })
+        say_plain(mut v, x.text, x.x, x.top + (x.h - 16.0) / 2.0, x.w, words, charts.chart.over(fill), .Center)
+    }
+}
+
+/// The index of an alert that still waits.
+fn State.waiting_alert(s: State, id: u64) -> Option<u64> {
+    let i = s.alert_index(id)?
+    if s.alerts[i].fired_ms == 0 { .Some(i) } else { .None }
+}
+
+/// Ends what is being done with an alert that went off or is gone.
+fn State.check_alarms(mut s: State) {
+    if s.alarm_hold is .Some(h) && s.waiting_alert(h.id) is .None { s.alarm_hold = .None }
+    if s.fly is .Alarm { id, .. } && s.waiting_alert(id) is .None { s.fly = .Shut }
+    if s.fly is .Alarms { .. } && s.listed_alarms().is_empty() { s.fly = .Shut }
+}
+
+/// The alerts to choose from, without those that don't wait any more.
+fn State.listed_alarms(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in s.alarm_list { if s.waiting_alert(id) is .Some(_) { out.push(id) } }
+    out
+}
+
+/// Takes hold of the alert whose tag is at a place in the plot. Returns whether there was one.
+fn State.take_alarm(mut s: State, p: (f64, f64)) -> bool {
+    let .Some(sc) = s.scale() else { return false }
+    let all = alarms_on(s, s.chart, sc)
+    let .Some(i) = all.pill_at(p, s.small) else { return false }
+    let many = all.pills[i].text.starts_with("+")
+    if many {
+        // Those with their own tag there are in the list too, as near as they are.
+        s.alarm_list = []
+        for x in all.pills { if x.beside(all.pills[i]) { for id in x.ids { s.alarm_list.push(id) } } }
+    }
+    s.hold_alarm(AlarmHold { id: all.pills[i].ids[0], from: p, price: 0.0, many })
+    true
+}
+
+/// The same by the line of an alert at a price. In a replay those stay where they are.
+fn State.take_alarm_line(mut s: State, p: (f64, f64)) -> bool {
+    if s.replay.on { return false }
+    let .Some(sc) = s.scale() else { return false }
+    let .Some(id) = alarms_on(s, s.chart, sc).line_at(p.1, s.small) else { return false }
+    s.hold_alarm(AlarmHold { id, from: p, price: 0.0, line: true })
+    true
+}
+
+fn State.hold_alarm(mut s: State, h: AlarmHold) {
+    let i = s.alert_index(h.id) ?? return
+    s.picked = .None
+    s.alarm_hold = .Some(AlarmHold { price: s.alerts[i].price, ..h })
+}
+
+/// Follows the mouse with the alert in hand, if that is one at a price.
+fn State.pull_alarm(mut s: State, p: (f64, f64)) {
+    let .Some(h) = s.alarm_hold else { return }
+    if !h.moved {
+        let (across, down) = ((p.0 - h.from.0).abs(), (p.1 - h.from.1).abs())
+        if h.line && across >= DRAG_FROM && across > down {
+            // Sideways it is the chart that is meant, which lines would be in the way of.
+            s.alarm_hold = .None
+            s.held = .Some((h.from.0.to_f32(), h.from.1.to_f32()))
+            return
+        }
+        let i = s.waiting_alert(h.id) ?? return
+        if down < DRAG_FROM || h.many || s.replay.on || !s.alerts[i].tf.is_empty() { return }
+        h.moved = true
+    }
+    let .Some(sc) = s.scale() else { return }
+    let at = (std.num.clamp<f64>(p.0, 0.0, s.chart.plot_w() - 1.0), std.num.clamp<f64>(p.1, 0.0, s.chart.plot_h()))
+    let price = s.pulled(at) ?? s.chart.rounded(sc.price(at.1))
+    if price.is_finite() && price > 0.0 { h.price = price }
+    s.alarm_hold = .Some(h)
+}
+
+/// Lets go of the alert in hand: it stays where it was dragged to, or opens. Returns whether there was one.
+fn State.drop_alarm(mut s: State) -> bool {
+    let held: Option<AlarmHold> = std.mem.replace(mut s.alarm_hold, .None)
+    let .Some(h) = held else { return false }
+    let (x, y) = (h.from.0.to_f32(), h.from.1.to_f32())
+    if h.moved { let _ = s.move_alert(h.id, h.price) }
+    else if h.many { s.fly = .Alarms { x, y } }
+    else { s.open_alarm(h.id, x, y) }
+    true
+}
+
+/// Opens what can be done with an alert, at a place in the active chart.
+fn State.open_alarm(mut s: State, id: u64, x: f32, y: f32) {
+    let i = s.waiting_alert(id) ?? return
+    let priced = s.alerts[i].tf.is_empty()
+    s.alarm_text = if priced { show_short(s.alerts[i].price) } else { "" }
+    s.alarm_why = ""
+    s.fly = .Alarm { id, x, y }
+    if priced && !s.replay.on { s.focus = true }
+}
+
+/// Takes the price that was written for the open alert.
+fn State.enter_alarm(mut s: State) {
+    let .Alarm { id, .. } = s.fly else { return }
+    let i = s.waiting_alert(id) ?? return
+    // What shows can be rounded, so the same text means the same price.
+    if s.alarm_text.trim() == show_short(s.alerts[i].price) {
+        s.fly = .Shut
+        return
+    }
+    let price = std.num.parse_f64(s.alarm_text.trim()) ?? 0.0
+    if !price.is_finite() || price <= 0.0 { s.alarm_why = "Write a price like 1234.5" }
+    else if s.move_alert(id, price) { s.fly = .Shut }
+    else { s.alarm_why = "Wait for live prices" }
+}
+
+/// The last price known for a pair.
+fn State.last_price(s: State, symbol: str) -> Option<f64> {
+    if s.chart.symbol == symbol && !s.chart.file && !s.replay.on && !s.chart.bars.is_empty() { return .Some(s.chart.bars[s.chart.bars.len() - 1].close) }
+    for c in s.beside { if c.symbol == symbol && !c.file && !c.bars.is_empty() { return .Some(c.bars[c.bars.len() - 1].close) } }
+    for q in s.quotes { if q.symbol == symbol { return .Some(q.last) } }
+    .None
+}
+
+/// Has an alert wait at another price. It is a new one to the alarm server and to other devices, which would
+/// otherwise keep the price that they know. Returns whether it waits there now.
+fn State.move_alert(mut s: State, id: u64, price: f64) -> bool {
+    let i = s.waiting_alert(id) ?? return false
+    let old = s.alerts[i].clone()
+    if s.replay.on || !old.tf.is_empty() || !price.is_finite() || price <= 0.0 { return false }
+    if price == old.price { return true }
+    let last = s.last_price(old.symbol) ?? return false
+    let new = charts.alerts.Alert { id: s.free_alert(), symbol: old.symbol.clone(), price, above: price >= last, from_ms: s.fresh_from(old.symbol), made_ms: s.now_ms }
+    s.swap_alert(i, move new)
+    true
+}
+
+/// Puts a new alert in the place of an old one, and has the old one deleted everywhere.
+fn State.swap_alert(mut s: State, i: u64, move new: charts.alerts.Alert) {
+    s.courier.deleted(s.alerts[i].uid)
+    s.alerts[i] = move new
+    s.relist = true
+    s.resave = true
+    s.check_alarms()
+}
+
+/// Whether a closing alert can wait for the other side of its drawing.
+fn State.flippable(s: State, id: u64) -> bool {
+    let i = s.waiting_alert(id) ?? return false
+    let a = s.alerts[i]
+    let d = s.drawing(a.drawing) ?? return false
+    if s.replay.on || a.tf.is_empty() || charts.core.timeframe(a.tf) is .None || s.drawings[d].symbol != a.symbol { return false }
+    for x in s.alerts { if x.fired_ms == 0 && x.symbol == a.symbol && x.drawing == a.drawing && x.tf == a.tf && x.above != a.above { return false } }
+    true
+}
+
+/// Has a closing alert wait for the other side of its drawing, on its own timeframe.
+fn State.flip_alert(mut s: State, id: u64) {
+    if !s.flippable(id) { return }
+    let i = s.alert_index(id) ?? return
+    let old = s.alerts[i].clone()
+    let step = (charts.core.timeframe(old.tf) ?? return).ms()
+    let from = charts.alerts.opening(s.now_ms, step)
+    if charts.market.is_stock(old.symbol) {
+        // A stock's prices are late, so by the clock its newest candle can be over. How far the old alert
+        // was checked says how far they are, as does the chart.
+        from = charts.alerts.opening(old.from_ms, step)
+        if s.chart.symbol == old.symbol && !s.chart.bars.is_empty() { from = std.num.max<i64>(from, charts.alerts.opening(s.chart.bars[s.chart.bars.len() - 1].open_ms, step)) }
+    }
+    let new = charts.alerts.Alert { id: s.free_alert(), symbol: old.symbol.clone(), price: 0.0, above: !old.above, from_ms: from, made_ms: s.now_ms, tf: old.tf.clone(), drawing: old.drawing, about: old.about.clone(), on: old.on.clone() }
+    s.swap_alert(i, move new)
+    s.fly = .Shut
+}
+
+/// The drawing of a closing alert, if it can be picked on the active chart.
+fn State.alarm_drawing(s: State, a: charts.alerts.Alert) -> Option<u64> {
+    if a.tf.is_empty() || s.habits.locked || s.habits.hidden { return .None }
+    let i = s.drawing(a.drawing)?
+    if s.shows(s.drawings[i], s.chart) { .Some(a.drawing) } else { .None }
+}
+
+/// The box with the price of the open alert.
+pub fn alarm_price_id(small: bool) -> ui.Id {
+    let root = ui.key("root")
+    (if small { root.child("body $ALARM_TITLE").child("items") } else { root.child("fly").child("items") }).child("set").child("price")
+}
+
+/// What the sheet with an alert is called. The box in it is found by this.
+const ALARM_TITLE: str = "Alert"
+const SET_H: f64 = 38.0
+
+/// How high that is.
+fn alarm_tall(s: State, id: u64) -> f64 {
+    let i = s.alert_index(id) ?? return 0.0
+    let a = s.alerts[i]
+    let tall = TITLE_H + row_h(s)
+    if a.tf.is_empty() {
+        if s.replay.on { return tall + TITLE_H }
+        return tall + SET_H + if s.alarm_why.is_empty() { 0.0 } else { TITLE_H }
+    }
+    if s.flippable(id) { tall += row_h(s) }
+    if s.alarm_drawing(a) is .Some(_) { tall += row_h(s) }
+    tall
+}
+
+/// What an alert waits for, in one line.
+fn State.alarm_words(s: State, a: charts.alerts.Alert) -> str {
+    if a.tf.is_empty() { return "${a.symbol} ${if a.above { "rises" } else { "falls" }} to ${show_short(a.price)}" }
+    let at = if s.level_now(a) is .Some(level) { ", now ${show_short(level)}" } else { "" }
+    "${a.tf} close ${if a.above { "above" } else { "below" }} the ${a.about}$at"
+}
+
+fn alarm_line(key: str, text: str, look: ui.StyleId, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: TITLE_H.to_f32() }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("text", text, look) }
+}
+
+/// What can be done with an alert.
+fn draw_alarm(s: State, id: u64, look: Flying, mut v: ui.View<Msg>) {
+    let i = s.alert_index(id) ?? return
+    let a = s.alerts[i]
+    alarm_line("what", s.alarm_words(a), look.title, mut v)
+    if a.tf.is_empty() {
+        if s.replay.on { alarm_line("replay", "Leave the replay to change its price", look.title, mut v) }
+        else {
+            let input = typed(mut v, 13.0)
+            v.row("set", ui.Box { w: .Fill, h: .Fixed { pt: SET_H.to_f32() }, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                v.field("price", "Price", s.alarm_text, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: input }) { move t => .AlarmText(t) }
+                v.on_key(.Enter, ui.Mods {}, .AlarmEnter)
+                v.on_key(.Escape, ui.Mods {}, if s.small { .Sheet(.Shut) } else { .Escape })
+                stay(mut v)
+                soft_button("apply", "Apply", true, .Hug, 30.0, .AlarmEnter, mut v)
+            }
+            if !s.alarm_why.is_empty() { alarm_line("why", s.alarm_why, s.themed(mut v, ui.Style { color: .Some(AMBER), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }), mut v) }
+        }
+    } else {
+        if s.flippable(id) { draw_item("flip", "Flip to ${if a.above { "below" } else { "above" }}", false, look, .FlipAlert(id), mut v) }
+        if s.alarm_drawing(a) is .Some(drawing) { draw_item("select", "Select drawing", false, look, .PickDrawing(drawing), mut v) }
+    }
+    draw_item("cancel", "Cancel alert", false, look, .DropAlert(id), mut v)
+}
+
+/// The alerts that one tag stands for, and those beside it.
+fn draw_alarm_list(s: State, look: Flying, mut v: ui.View<Msg>) {
+    for id in s.listed_alarms() {
+        let i = s.alert_index(id) ?? continue
+        draw_item("alarm $id", s.alarm_words(s.alerts[i]), false, look, .OpenAlarm(id), mut v)
+    }
+}

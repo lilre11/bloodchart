@@ -108,18 +108,26 @@ fn heading(key: str, text: str, mut v: ui.View<Msg>) {
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => ui.kit.section_heading(mut v, "text", text, .Dark) }
 }
 
-fn dyed(t: charts.chart.Theme, c: Option<ui.Color>) -> Option<ui.Color> { if c is .Some(x) { .Some(t.ink(x)) } else { .None } }
+/// The least light that a colour needs to be seen on a panel.
+const FAINTEST: f32 = 0.06
 
-/// Makes a style in the theme's colours.
-fn State.themed(s: State, mut v: ui.View<Msg>, look: ui.Style) -> ui.StyleId {
-    let t = s.habits.theme
-    if t == .Dark { return v.style(look) }
-    v.style(ui.Style { bg: dyed(t, look.bg), hover_bg: dyed(t, look.hover_bg), border: dyed(t, look.border), color: dyed(t, look.color), ..look })
+/// The colour that shows for `c` outside of the charts, which stays dark: the candles' colours, unless one is
+/// too dark for that.
+fn State.chrome(s: State, c: ui.Color) -> ui.Color {
+    let ink = s.paint.ink(c)
+    if charts.chart.light_of(ink) < FAINTEST { c } else { ink }
 }
 
-/// Paints a rectangle of a chart in the theme's colours.
+fn State.dyed(s: State, c: Option<ui.Color>) -> Option<ui.Color> { if c is .Some(x) { .Some(s.chrome(x)) } else { .None } }
+
+/// Makes a style outside of the charts in the chosen colours.
+fn State.themed(s: State, mut v: ui.View<Msg>, look: ui.Style) -> ui.StyleId {
+    v.style(ui.Style { bg: s.dyed(look.bg), hover_bg: s.dyed(look.hover_bg), border: s.dyed(look.border), color: s.dyed(look.color), ..look })
+}
+
+/// Paints a rectangle of a chart in the chosen colours.
 fn State.rect(s: State, mut v: ui.View<Msg>, r: ui.PaintRect) {
-    let _ = v.paint_rect(ui.PaintRect { fill: s.habits.theme.ink(r.fill), border_color: s.habits.theme.ink(r.border_color), ..r })
+    let _ = v.paint_rect(ui.PaintRect { fill: s.paint.ink(r.fill), border_color: s.paint.ink(r.border_color), ..r })
 }
 
 fn say(s: State, mut v: ui.View<Msg>, text: str, x: f64, y: f64, w: f64, ink: ui.Color, align: ui.TextAlign) {
@@ -127,15 +135,26 @@ fn say(s: State, mut v: ui.View<Msg>, text: str, x: f64, y: f64, w: f64, ink: ui
 }
 
 fn say_sized(s: State, mut v: ui.View<Msg>, text: str, x: f64, y: f64, w: f64, size: f32, ink: ui.Color, align: ui.TextAlign) {
+    say_plain(mut v, text, x, y, w, size, s.paint.ink(ink), align)
+}
+
+/// The same in exactly this colour. Larger words have their middle where the usual ones have it.
+fn say_plain(mut v: ui.View<Msg>, text: str, x: f64, y: f64, w: f64, size: f32, ink: ui.Color, align: ui.TextAlign) {
+    let h = std.num.max<f32>(size * 1.33, 16.0)
     let _ = v.paint_text(text, ui.PaintText {
-        at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: 16.0 }
-        color: s.habits.theme.ink(ink)
+        at: ui.Rect { x: x.to_f32(), y: y.to_f32() - (h - 16.0) / 2.0, w: w.to_f32(), h }
+        color: ink
         font: ui.Font.aligned(size, ui.FACE_REGULAR, align)
     })
 }
 
 fn block(s: State, mut v: ui.View<Msg>, x: f64, y: f64, w: f64, h: f64, ink: ui.Color) {
     s.rect(mut v, ui.PaintRect { at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() }, fill: ink })
+}
+
+/// A block in exactly this colour.
+fn block_plain(mut v: ui.View<Msg>, x: f64, y: f64, w: f64, h: f64, ink: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() }, fill: ink })
 }
 
 /// Room at the ends of the header.
@@ -228,7 +247,8 @@ fn over_chart(e: ui.InputEvent, right: bool) -> ui.Reply<Msg> {
             else { .Send(Msg.On { right, act: .Grab { x: e.x, y: e.y, clicks, shift: e.mods.shift, ctrl: e.mods.cmd } }) }
         }
         .Move => .Send(Msg.On { right, act: .Move { x: e.x, y: e.y, shift: e.mods.shift, ctrl: e.mods.cmd } })
-        .Up { .. } | .Cancel => .Send(Msg.On { right, act: .Drop })
+        .Up { .. } => .Send(Msg.On { right, act: .Drop })
+        .Cancel => .Send(Msg.On { right, act: .Lost })
         .Leave => .Send(Msg.On { right, act: .Leave })
         _ => .Pass
     }
@@ -271,9 +291,10 @@ pub fn picture_size(s: State) -> (f32, f32) {
 
 /// The charts without the buttons, for a picture.
 pub fn draw_picture(s: State, mut v: ui.View<Msg>) {
-    let base = s.themed(mut v, ui.Style { bg: .Some(BG), color: .Some(TEXT) })
-    let name = s.themed(mut v, ui.Style { color: .Some(WHITE), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    // The line above the charts goes on with their ground.
+    let base = v.style(ui.Style { bg: .Some(s.paint.ground_at(0.0)), color: .Some(s.paint.seen(TEXT, 0.0)) })
+    let name = v.style(ui.Style { color: .Some(s.paint.seen(WHITE, 0.0)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let dim = v.style(ui.Style { color: .Some(s.paint.seen(DIM, 0.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: STRIP }, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             if !s.split() { v.text("name", s.chart.title(), name) }
@@ -319,6 +340,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.shelf.shown && !s.shelf.stars.is_empty() { draw_stars(s, mut v) }
         if s.styled() is .Some(d) { draw_pens(s, d, mut v) }
         if small_hint(s) is .Some(hint) { draw_hint(s, hint, mut v) }
+        if !s.small && s.draft is .Some(d) { draw_canvas_panel(s, d, mut v) }
         draw_beside_tools(s, mut v)
         if s.writing() is .Some(d) { draw_words(s, d, mut v) }
         if s.drawer && s.w < SIDE_FROM {
@@ -344,7 +366,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 /// The keyboard shortcuts, for every size of screen.
 fn keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Escape)
-    if s.drawer { return }
+    // A price may be written in what is open.
+    if s.drawer || s.draft is .Some(_) || s.fly is .Alarm { .. } { return }
     v.key(.Char { ch: 47 }, ui.Mods {}, .OpenFind)
     v.key(.Delete, ui.Mods {}, .DropDrawing)
     // Windows' Ctrl arrives as `cmd`.

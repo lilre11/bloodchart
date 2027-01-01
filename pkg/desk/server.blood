@@ -254,6 +254,7 @@ fn State.take_shared(mut s: State, list: Vec<SentAlert>, gone: Vec<str>) {
         changed = true
     }
     s.link_alerts()
+    s.check_alarms()
     if changed {
         s.relist = true
         s.resave = true

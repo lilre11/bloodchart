@@ -42,7 +42,7 @@ Every icon says what it is for when the mouse is on it. In a window narrower tha
 | Compare with other pairs or stocks | The candles at the top right, then **Compare with another pair**. All lines start at 0% at the first candle on screen, and move with the chart. The same menu removes them. |
 | Stretch or squeeze the prices | Drag the prices at the right up or down, or scroll or pinch on them. Double-click them, or click **Auto** under them, to fit the candles again. |
 | Show Heikin Ashi candles or a line | The candles at the top right. Heikin Ashi candles are averages, so their prices aren't real ones; the price at the right still is. Indicators, alerts and orders always use the real prices. |
-| Use Blood's candle colours | The candles at the top right, then **White and red candles**: white ones rise, red ones fall. Click it again for the usual ones. On a phone it is under **More**. |
+| Change how the chart looks | The gear at the top right, or **Chart settings** under the candles there. On a phone it is under **More**. Start from one of the looks, then change what you like: a solid or gradient background, the grid, the crosshair, the pair's name as a watermark, the scales, the room above and below the candles, the candle colours, and whether **Volume bars** show (also under the candles menu). |
 | Go back to the newest candle | Double-click the chart |
 | Add an indicator, change its settings or hide it for a while | **Indicators** at the top. The eye beside an indicator hides it, and × removes it. |
 | See at which prices the most was traded | **Vol. profile** in the indicators, or **Profile** on a phone. It counts the candles on screen and changes as you move. The line is the price with the most volume, and the stronger rows hold 70% of it. |
@@ -66,7 +66,8 @@ Every icon says what it is for when the mouse is on it. In a window narrower tha
 | Save the chart as a picture | The camera at the top right, or Ctrl+Alt+S. It saves what the charts show, without the buttons, in `Pictures\Blood Charts`. |
 | See what can be done at a place | Right-click the chart. The menu sets an alert at that price and resets the view. On a drawing it also has alerts for its edges, **Edit text** and **Delete drawing**. Locked drawings can't be changed there. |
 | Set an alert | Right-click the chart at a price and choose **Alert when the price reaches** it, or type a price under **Alerts** and press Enter |
-| Be alerted when a candle closes past a drawing | Choose the timeframe, such as 15m. Right-click a line or rectangle, then **Alert when 15m closes above** or **below**. Choose it again to take it away. |
+| Change or cancel an alert | Each waiting alert has a small tag on the chart, and one at a price also has a dashed line. Drag the tag or the line up or down to move it. Click it to write another price or to cancel it. Where there are too many tags, **+2** opens a list of the rest. |
+| Be alerted when a candle closes past a drawing | Choose the timeframe, such as 15m. Right-click a line or rectangle, then **Alert when 15m closes above** or **below**. Choose it again to take it away, or click its tag on the chart to cancel it or to wait for the other side. |
 | Replay the past | The two arrows at the top right, then click a candle. → shows the next candle, and Space plays and pauses. |
 | Hide the watchlist and paper panel | The last button at the top right. In a window narrower than 720 points it opens the panel over the charts, and a click beside it closes it. |
 | Close a menu or put a tool down | Esc |
@@ -119,6 +120,7 @@ On a computer the same page looks and works like the Windows app, as long as it 
 - **It has everything** the Windows app has: all drawing tools, indicators, layouts, two charts, comparing, alerts, paper trading, replay, Istanbul and US stocks, pictures, CSV files and Lua indicators. The buttons at the bottom open them.
 - **Touch:** drag to move, pinch to zoom, and drag the prices to stretch them. A double tap goes back to the newest candle.
 - **Hold a finger** on the chart, then move it to read candles. Let go without moving for an alert on that price or drawing.
+- **Tap an alert** on the chart to change its price or cancel it, or drag it up or down.
 - **Draw:** choose a tool, then tap where each point goes, or drag to aim and let go. Tap a drawing to change its colour or width, or to delete it.
 - **Alerts only go off while the page is open and on the screen.** When you come back, it checks the minutes you missed. [Your own alarm server](#alerts-while-the-app-is-closed) can watch them meanwhile.
 - **Stocks** come through a small relay, because Yahoo doesn't let web pages read its prices. It passes on what you search for and open, and keeps no record of it. Its code is in [`phone/worker/`](phone/worker/worker.js).

@@ -1,0 +1,213 @@
+namespace charts.desk
+
+fn saved_as(s: State, name: str) -> str { kept(s.saves(), name, "?") }
+fn canvas_of(s: State) -> charts.chart.Paint { read<charts.chart.Paint>(saved_as(s, "canvas")) ?? charts.chart.Paint { words_size: 0 } }
+fn edit(mut s: State, move e: Edit) { let _ = s.on(.Canvas(move e)) }
+fn reopened(saved: [(str, str)]) -> State {
+    let s = blank()
+    s.restore(saved, Scan {})
+    s
+}
+
+test "the look comes back, and before there was one the theme says it" {
+    for x in [("{}", 0u64), ("{\"theme\":\"Dark\"}", 0), (std.json.encode(Habits { theme: .Blood }), 1)] {
+        assert reopened([("tools", x.0.clone())]).paint == charts.chart.PRESETS[x.1].1
+    }
+    let light = charts.chart.PRESETS[3].1
+    let s = reopened([("tools", std.json.encode(Habits { theme: .Blood })), ("canvas", std.json.encode(light))])
+    assert s.paint == light && canvas_of(s) == light
+    assert reopened([("canvas", "{\"words_size\":99}")]).paint.words_size == 14
+}
+
+test "a damaged look leaves the other settings alone, and isn't written over" {
+    let s = reopened([("tools", std.json.encode(Habits { theme: .Blood, magnet: false })), ("canvas", "{oops")])
+    assert !s.habits.magnet && s.paint == charts.chart.PRESETS[1].1 && s.trouble.contains("canvas")
+    assert saved_as(s, "canvas") == "?" && saved_as(s, "tools") != "?"
+}
+
+test "what is tried out shows, but is only saved with Ok" {
+    let s = shown(0, 300)
+    let usual = s.paint
+    edit(mut s, .Open)
+    edit(mut s, .Preset(3))
+    edit(mut s, .Above("30"))
+    assert s.paint != usual && s.chart.cam.above == 0.3
+    // Something else that is saved meanwhile doesn't take it along.
+    let _ = s.on(.ToggleLog)
+    assert s.resave && canvas_of(s) == usual
+    edit(mut s, .Cancel)
+    assert s.draft is .None && s.paint == usual && s.chart.cam.above == 0.12
+    edit(mut s, .Open)
+    edit(mut s, .Preset(1))
+    s.resave = false
+    assert s.habits.theme == .Dark
+    edit(mut s, .Ok)
+    assert s.resave && s.draft is .None && s.habits.theme == .Blood && canvas_of(s) == charts.chart.PRESETS[1].1
+    edit(mut s, .Open)
+    edit(mut s, .Slot(.Up))
+    edit(mut s, .Rgb(0x123456))
+    edit(mut s, .Ok)
+    assert s.habits.theme == .Dark && s.paint.up.rgb == 0x123456
+}
+
+test "Esc, another layout and a backup give up what was tried out" {
+    for way in 0..4u64 {
+        let s = shown(0, 300)
+        let usual = s.paint
+        let text = s.backup().0
+        edit(mut s, .Open)
+        edit(mut s, .Preset(4))
+        match way {
+            0 => { let _ = s.on(.Escape) }
+            1 => s.lay_out(true)
+            2 => edit(mut s, .Open)
+            _ => {
+                s.backup_came("b.json", std.bytes.of_str(text)[0..])
+                let _ = s.on(.Restore(true))
+            }
+        }
+        assert s.draft is .None && s.paint == usual && canvas_of(s) == usual
+    }
+    // Changing the theme isn't about what was being tried out either.
+    let s = shown(0, 300)
+    edit(mut s, .Open)
+    edit(mut s, .Preset(3))
+    let _ = s.on(.ToggleTheme)
+    assert s.draft is .None && s.paint == charts.chart.PRESETS[1].1
+}
+
+test "a backup brings the look along" {
+    let s = shown(0, 300)
+    edit(mut s, .Open)
+    edit(mut s, .Preset(4))
+    edit(mut s, .Ok)
+    let t = shown(0, 300)
+    t.backup_came("b.json", std.bytes.of_str(s.backup().0)[0..])
+    let _ = t.on(.Restore(true))
+    assert t.paint == charts.chart.PRESETS[4].1
+}
+
+test "a colour that can't be read keeps the last one and says so, as margins do" {
+    let s = shown(0, 300)
+    edit(mut s, .Open)
+    assert s.on(.Canvas(.Slot(.Cross))) && s.focus_id().0 == hex_id(false)
+    edit(mut s, .Hex("#FF0000"))
+    edit(mut s, .Hex("#FF00"))
+    let d = s.draft ?? fail std.Malformed { at: 0 }
+    assert s.paint.cross == charts.chart.Ink { rgb: 0xFF0000, a: 50 } && d.hex == "#FF00" && !d.hex_why.is_empty()
+    edit(mut s, .Alpha(75))
+    edit(mut s, .Rgb(0x00FF00))
+    let d = s.draft ?? fail std.Malformed { at: 0 }
+    assert s.paint.cross == charts.chart.Ink { rgb: 0x00FF00, a: 75 } && d.hex == "#00FF00" && d.hex_why.is_empty()
+    for bad in ["51", "-1", "x", ""] {
+        edit(mut s, .Below("20"))
+        edit(mut s, .Below(bad.clone()))
+        assert s.paint.below == 20 && !(s.draft ?? fail std.Malformed { at: 0 }).room_why.is_empty()
+    }
+    edit(mut s, .Below("0"))
+    assert s.paint.below == 0 && (s.draft ?? fail std.Malformed { at: 0 }).room_why.is_empty()
+    // Only what can be see-through gets that.
+    edit(mut s, .Slot(.Up))
+    edit(mut s, .Alpha(10))
+    assert s.paint.up.a == 100
+}
+
+test "the gear opens the settings, and everything in them can be pressed without touching the chart" {
+    for size in [(1200.0f64, 720.0f64), (720.0, 720.0), (900.0, 440.0)] {
+        let s = State { w: size.0, h: size.1, ..shown(0, 300) }
+        s.arrange()
+        let w = ui.Scene.open<Msg>(4096, size.0.to_f32(), size.1.to_f32())
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(s, mut sh, text, paint)
+        if low(s) { edit(mut s, .Open) } else { click(mut s, mut w, mut sh, text, tool_id(s, "canvas")) }
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, text, paint)
+        assert s.draft is .Some(_)
+        let panel = looks_id(false)
+        let at = w.rect_of(panel) ?? fail std.Malformed { at: 0 }
+        assert at.x + at.w <= size.0.to_f32() && at.y + at.h <= size.1.to_f32()
+        let right = s.chart.cam.right
+        let per_bar = s.chart.cam.per_bar
+        // The panel's own ground.
+        press_at(mut s, mut w, mut sh, text, at.x + 4.0, at.y + at.h - 4.0)
+        w.input_with(mut s, ui.Input.Wheel { x: at.x + 4.0, y: at.y + at.h - 4.0, dy: 60.0 }, paint, react)
+        assert s.held is .None && s.chart.cam.right == right && s.chart.cam.per_bar == per_bar
+        click(mut s, mut w, mut sh, text, looks_list(false).child("row ${Slot.Up}").child("slot ${Slot.Up}"))
+        let _ = w.step_with(s, mut sh, text, paint)
+        assert w.focused() == hex_id(false)
+        click(mut s, mut w, mut sh, text, looks_list(false).child("picker").child("row 1").child("swatch 13"))
+        assert s.paint.up.rgb == SWATCHES[13]
+        // A key that is typed there is no shortcut, and Esc closes the settings.
+        type_key(mut s, mut w, mut sh, text, .Char { ch: 49 }, ui.Mods {})
+        assert s.chart.want is .None
+        click(mut s, mut w, mut sh, text, panel.child("end").child("ok"))
+        assert s.draft is .None && s.paint.up.rgb == SWATCHES[13]
+        edit(mut s, .Open)
+        edit(mut s, .Slot(.Down))
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, text, paint)
+        type_key(mut s, mut w, mut sh, text, .Escape, ui.Mods {})
+        assert s.draft is .None
+    }
+}
+
+test "every part of the settings is drawn, in the window and in the sheet" {
+    let slots: [(u64, Slot); 11] = [(0, .Up), (0, .Down), (0, .Line), (1, .Top), (1, .Bottom), (1, .Cols), (1, .Rows), (1, .Cross), (1, .Mark), (2, .Words), (2, .Edge)]
+    for small in [false, true] {
+        let s = shown(0, 300)
+        if small {
+            s.w = 390.0
+            s.h = 760.0
+            s.lay_out(true)
+        }
+        edit(mut s, .Open)
+        edit(mut s, .Ground(.Gradient))
+        assert s.covered() == small
+        let room = s.sheet_room()
+        if small { assert room.h * room.zoom <= s.h * 0.55 }
+        let w = if small { ui.Scene.open<Msg>(4096, room.w.to_f32(), room.h.to_f32()) } else { ui.Scene.open<Msg>(4096, s.w.to_f32(), s.h.to_f32()) }
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        for x in slots {
+            edit(mut s, .Tab(x.0))
+            edit(mut s, .Slot(x.1))
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, text, { s, mut v => if small { draw_sheet(s, mut v) } else { draw(s, mut v) } })
+            assert w.rect_of(hex_id(small)) is .Some(_) && w.rect_of(looks_id(small).child("end").child("ok")) is .Some(_)
+        }
+        assert w.rect_of(margin_id(small, "above")) is .Some(_) && keyboard_for(margin_id(small, "above")) == 2 && keyboard_for(hex_id(small)) == 0
+    }
+}
+
+test "panels keep the usual colour where the chosen one couldn't be seen" {
+    let s = shown(0, 300)
+    s.paint.up = charts.chart.Ink { rgb: 0x000000 }
+    s.paint.down = charts.chart.Ink { rgb: 0xFF00FF }
+    assert s.chrome(charts.chart.UP) == charts.chart.UP && s.chrome(charts.chart.DOWN) == ui.Color.srgb(255, 0, 255, 1.0) && s.chrome(PANEL) == PANEL
+}
+
+test "volume bars can be turned off from the chart menu or in settings" {
+    let s = shown(0, 300)
+    let w = ui.Scene.open<Msg>(4096, 1174.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, paint)
+    let soft = ui.Color { a: 0.35, ..charts.chart.UP }
+    assert !painted(w, soft).is_empty()
+    let _ = s.on(.ToggleVolume)
+    assert !s.paint.volume && !s.chart.cam.volume && s.resave
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert painted(w, soft).is_empty()
+    // Turning them on in settings previews and reverts on Cancel, or keeps on Ok.
+    edit(mut s, .Open)
+    edit(mut s, .Volume)
+    assert s.paint.volume && s.chart.cam.volume
+    edit(mut s, .Cancel)
+    assert !s.paint.volume && !s.chart.cam.volume
+    edit(mut s, .Open)
+    edit(mut s, .Volume)
+    edit(mut s, .Ok)
+    assert s.paint.volume && s.chart.cam.volume
+}

@@ -121,8 +121,7 @@ fn Phone.scroll(mut p: Phone, sheet: bool, at: (f32, f32), dy: f32) {
 fn Phone.settle(mut p: Phone) {
     if !std.mem.replace(mut p.s.focus, false) { return }
     p.draw()
-    let (id, sheet) = if !p.s.small { (if p.s.words is .Some(_) { charts.desk.words_id() } else { charts.desk.find_id() }, false) }
-    else if p.s.words is .Some(_) { (charts.desk.small_words_id(), false) } else { (charts.desk.small_find_id(), true) }
+    let (id, sheet) = p.s.focus_id()
     p.send(sheet, .Focus { id })
     p.writing = .Some((id, sheet))
 }
@@ -300,7 +299,7 @@ fn Phone.next_ms(p: Phone, moves: bool) -> i64 {
     let next: i64 = if p.s.replay.on && p.s.replay.playing { 30 } else { 1000 - p.s.now_ms % 1000 }
     // The search waits a moment for more letters.
     if p.s.find is .Some(_) && p.s.now_ms - p.s.typed_ms < 1000 { next = std.num.min<i64>(next, 100) }
-    for at in [p.net.due(), p.touch.due(), p.s.post_due()] { if at != 0 { next = std.num.min<i64>(next, std.num.max<i64>(at - p.s.now_ms, 1)) } }
+    for at in [p.net.due(), p.press_due(), p.s.post_due()] { if at != 0 { next = std.num.min<i64>(next, std.num.max<i64>(at - p.s.now_ms, 1)) } }
     next
 }
 
@@ -459,7 +458,8 @@ pub fn Phone.painting(p: Phone, picture: bool) -> Vec<u32> {
     let shift = p.under.text.len().to_f32()
     let place: [f32; 6] = [x, y, zoom, shift, p.s.w.to_f32(), p.s.h.to_f32()]
     out.push(PLACE)
-    out.push(0x00000073)
+    // How the charts look is chosen by looking at them.
+    out.push(if p.s.previewing() { 0 } else { 0x00000073 })
     for i in 0..RECORD - 2 { out.push(if i < 6 { place[i].to_bits() } else { 0 }) }
     for v in p.over.out { out.push(v) }
     out

@@ -889,7 +889,7 @@ test "a setting that can't be read is never written over" {
     let s = shown(0, 300)
     let names: Vec<str> = []
     for x in s.saves() { names.push(x.0.clone()) }
-    assert names == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "shelf", "server", "synced"]
+    assert names == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "canvas", "shelf", "server", "synced"]
     s.cannot_read("layouts")
     s.cannot_read("paper")
     assert s.trouble == "Can't read saved layouts, paper: not saving changes to them"
@@ -899,7 +899,7 @@ test "a setting that can't be read is never written over" {
     assert s.resave && s.layouts.len() == 1
     let left: Vec<str> = []
     for x in s.saves() { left.push(x.0.clone()) }
-    assert left == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "lua", "log", "percent", "compare", "tools", "shelf", "server", "synced"]
+    assert left == ["symbol", "timeframe", "beside", "watchlist", "alerts", "indicators", "drawings", "lua", "log", "percent", "compare", "tools", "canvas", "shelf", "server", "synced"]
 }
 
 fn press(mut s: State, right: bool, act: Act) { let _ = s.on(.On { right, act }) }

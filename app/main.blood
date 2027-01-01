@@ -32,7 +32,7 @@ fn shell(s: charts.desk.State, mut sh: ui.app.Shell<ui.app.Main, charts.desk.Msg
 }
 
 fn update(mut s: charts.desk.State, move msg: charts.desk.Msg, mut cmds: ui.Cmds<charts.desk.Msg>) {
-    if s.on(move msg) { cmds.focus(if s.words is .Some(_) { charts.desk.words_id() } else { charts.desk.find_id() }) }
+    if s.on(move msg) { cmds.focus(s.focus_id().0) }
 }
 
 /// Where the user's `folder` is, such as Pictures, or `.None` when that isn't known.

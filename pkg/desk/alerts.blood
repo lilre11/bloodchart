@@ -10,13 +10,15 @@ fn State.add_alert(mut s: State, price: f64) {
     let n = s.chart.bars.len()
     if price <= 0.0 { s.alert_why = "Write a price above 0" }
     else if s.next_alert() is .Some(id) {
-        // From this minute on, as the pair may still be catching up on older ones. A stock's prices are
-        // late, so that one waits for the newest minute there is.
-        let from = if charts.market.is_stock(s.chart.symbol) { 0 } else { s.now_ms - s.now_ms % 60_000 + 60_000 }
+        let from = s.fresh_from(s.chart.symbol)
         s.push_alert(charts.alerts.Alert { id, symbol: s.chart.symbol.clone(), price, above: price >= s.chart.bars[n - 1].close, from_ms: from })
         s.alert_text = ""
     }
 }
+
+/// The first minute that counts in full for a new alert at a price: the next one, as the pair may still be
+/// catching up on older ones. A stock's prices are late, so that one waits for the newest minute there is.
+fn State.fresh_from(s: State, symbol: str) -> i64 { if charts.market.is_stock(symbol) { 0 } else { s.now_ms - s.now_ms % 60_000 + 60_000 } }
 
 fn State.push_alert(mut s: State, move a: charts.alerts.Alert) {
     a.made_ms = s.now_ms
@@ -53,6 +55,7 @@ fn State.keep_alerts(mut s: State, stays: |charts.alerts.Alert| -> bool) {
     s.alerts = move left
     s.relist = true
     s.resave = true
+    s.check_alarms()
 }
 
 /// Whether alerts can wait for the prices on the active chart now.
@@ -225,6 +228,7 @@ pub fn State.minute(mut s: State, symbol: str, bar: charts.core.Bar) {
         }
         if fired || s.alerts[i].from_ms != from { s.resave = true }
     }
+    s.check_alarms()
     for o in s.paper.orders { if o.symbol == symbol && bar.closed && bar.open_ms >= o.from_ms { s.resave = true } }
     for x in s.paper.shorts { if x.symbol == symbol && bar.closed && bar.open_ms >= x.from_ms { s.resave = true } }
     let news = s.paper.minute(symbol, bar)

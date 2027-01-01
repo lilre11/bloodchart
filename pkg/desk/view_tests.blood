@@ -2,7 +2,7 @@ namespace charts.desk
 
 fn paint(s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
 fn react(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    if s.on(move m) { cmds.focus(if s.words is .Some(_) { words_id() } else { find_id() }) }
+    if s.on(move m) { cmds.focus(s.focus_id().0) }
     cmds
 }
 
@@ -1052,7 +1052,7 @@ fn written(w: ui.Scene<Msg>, text: str) -> bool {
     false
 }
 
-test "an alert on a close has a mark where its drawing is, and no line at 0" {
+test "an alert on a close has a tag where its drawing is, and no line at 0" {
     let s = drawn_on_15m(.Zone)
     let id = s.drawings[0].id
     let _ = s.on(.AlertClose { drawing: id, above: true })
@@ -1066,8 +1066,9 @@ test "an alert on a close has a mark where its drawing is, and no line at 0" {
     let _ = w.step_with(s, mut sh, text, paint)
     let y = sc.y(s.level_now(s.alerts[0]) ?? fail std.Malformed { at: 0 }).round().to_f32()
     let marks = painted(w, AMBER)
-    assert painted(w, AMBER_LINE).is_empty() && marks.len() == 2
-    for m in marks { assert m.y <= y && m.y + m.h > y && m.w <= 12.0 && m.x >= s.chart.plot_w().to_f32() - 12.0 }
+    // The tag and its dot at the axis.
+    assert marks.len() == 2 && written(w, "15m ↑") && alarm_strokes(s, s.chart, sc).is_empty()
+    for m in marks { assert m.y <= y && m.y + m.h > y && m.x >= s.chart.plot_w().to_f32() - 80.0 }
     // It hides with the drawings, and goes when the alert went off.
     s.habits.hidden = true
     w.invalidate()
@@ -1078,11 +1079,12 @@ test "an alert on a close has a mark where its drawing is, and no line at 0" {
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, paint)
     assert painted(w, AMBER).is_empty()
-    // An alert at a price keeps its line.
+    // An alert at a price has a line too.
     s.add_alert(100.0)
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, paint)
-    assert painted(w, AMBER_LINE).len() == 2 && painted(w, AMBER).is_empty()
+    let lines = alarm_strokes(s, s.chart, sc)
+    assert painted(w, AMBER).len() == 2 && lines.len() == 1 && lines[0].dashed && (lines[0].y0 - sc.y(100.0)).abs() <= 1.0
 }
 
 test "the crosshair in Stochastic's pane shows two decimals, however many the prices have" {

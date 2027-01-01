@@ -18,8 +18,9 @@ const BUTTONS: [(str, str); 20] = [
     ("drop", "Delete the picked drawing (Delete), or choose what to remove"), ("stars", "Show or hide the bar of favourites"),
 ]
 /// The buttons that are about the whole chart, as above.
-const VIEWS: [(str, str); 7] = [
+const VIEWS: [(str, str); 8] = [
     ("split", "Two charts"), ("link", "The same pair on both charts"), ("look", "Chart: candles or a line, percentages, comparing"),
+    ("canvas", "Chart settings"),
     ("log", "Log scale"), ("picture", "Save a picture (Ctrl+Alt+S)"), ("replay", "Replay past candles"),
     ("side", "Show or hide the watchlist and paper panel"),
 ]
@@ -162,6 +163,7 @@ fn tool_msg(s: State, key: str) -> Msg {
         "split" => .Split
         "link" => .ToggleLink
         "look" => .Open(.Look)
+        "canvas" => .Canvas(.Open)
         "log" => .ToggleLog
         "picture" => .Picture
         "replay" => .PickReplay
@@ -185,6 +187,7 @@ fn tool_on(s: State, key: str) -> bool {
         "split" => s.beside.len() > 0
         "link" => s.habits.linked
         "look" => s.fly == .Look
+        "canvas" => s.draft is .Some(_)
         "log" => s.log
         "replay" => s.replay.picking
         "side" => s.side() > 0.0 || s.drawer
@@ -276,6 +279,15 @@ fn draw_icon(key: str, on: bool, ink: ui.Color, mut g: ui.canvas.Ctx) {
             g.arc(ui.canvas.Pt.new(19.0, 14.0), 4.0, -1.5708, 1.5708, st)
         }
         "look" => lines = [[9.5, 5.0, 9.5, 9.0], [6.5, 9.0, 12.5, 9.0], [12.5, 9.0, 12.5, 18.0], [12.5, 18.0, 6.5, 18.0], [6.5, 18.0, 6.5, 9.0], [9.5, 18.0, 9.5, 22.0], [18.5, 7.0, 18.5, 11.0], [15.5, 11.0, 21.5, 11.0], [21.5, 11.0, 21.5, 20.0], [21.5, 20.0, 15.5, 20.0], [15.5, 20.0, 15.5, 11.0], [18.5, 20.0, 18.5, 23.0]]
+        // A gear.
+        "canvas" => {
+            for i in 0u64..8 {
+                let a = i.to_f64() * 0.785398
+                let (x, y) = (std.f64.cos(a).to_f32(), std.f64.sin(a).to_f32())
+                lines.push([14.0 + x * 6.5, 14.0 + y * 6.5, 14.0 + x * 9.0, 14.0 + y * 9.0])
+            }
+            rings = [[14.0, 14.0, 6.2], [14.0, 14.0, 2.6]]
+        }
         // The word itself, as nothing else says it.
         "log" => {
             lines = [[5.5, 8.0, 5.5, 18.0], [22.9, 12.0, 22.9, 19.0]]
@@ -342,8 +354,8 @@ fn draw_button(s: State, key: str, usual: str, mut v: ui.View<Msg>) {
         // At rest a small corner says that there is more. Under the mouse the arrow takes its place.
         let corner = fly_of(key) is .Some(_) && s.fly != (fly_of(key) ?? .Shut) && !v.hover_within(id)
         v.canvas_static("icon", ui.Size { w: ICON.to_f32(), h: ICON.to_f32() }) { mut g =>
-            draw_icon(icon_of(s, key), lit, s.habits.theme.ink(ink), mut g)
-            if corner { g.tri_solid(pt((25.5, 22.5)), pt((25.5, 25.5)), pt((22.5, 25.5)), ui.Color { a: 0.55, ..s.habits.theme.ink(ink) }, 0) }
+            draw_icon(icon_of(s, key), lit, s.chrome(ink), mut g)
+            if corner { g.tri_solid(pt((25.5, 22.5)), pt((25.5, 25.5)), pt((22.5, 25.5)), ui.Color { a: 0.55, ..s.chrome(ink) }, 0) }
         }
         // More of its kind is behind the small arrow at its side, which shows under the mouse.
         if fly_of(key) is .Some(fly) {
@@ -353,7 +365,7 @@ fn draw_button(s: State, key: str, usual: str, mut v: ui.View<Msg>) {
                 v.stack("more", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fill }) { mut v =>
                     if seen {
                         v.canvas_static("tip", ui.Size { w: 9.0, h: ICON.to_f32() }) { mut g =>
-                            let st = ui.canvas.StrokeStyle { width: 1.3, ink: s.habits.theme.ink(ink) }
+                            let st = ui.canvas.StrokeStyle { width: 1.3, ink: s.chrome(ink) }
                             g.line(ui.canvas.Pt.new(3.5, 19.0), ui.canvas.Pt.new(6.5, 22.0), st)
                             g.line(ui.canvas.Pt.new(6.5, 22.0), ui.canvas.Pt.new(3.5, 25.0), st)
                         }
@@ -411,11 +423,13 @@ fn fly_tall(s: State) -> f64 {
             let (some, more) = (!s.habits.locked && !s.showing().is_empty(), s.indicators() > 0)
             if some && more { 3.0 * row_h(s) } else { row_h(s) }
         }
-        .Look => 2.0 * SWITCH_H + (3 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * row_h(s)
+        .Look => 2.0 * SWITCH_H + (4 + s.chart.others.len() + if comparable(s) { 1 } else { 0 }).to_f64() * row_h(s)
         .Magnet => 2.0 * row_h(s) + SWITCH_H
         .Hide => 4.0 * SWITCH_H
         .Sync => 3.0 * row_h(s)
         .Alert { drawing, .. } => s.place_menu(drawing).len().to_f64() * row_h(s)
+        .Alarm { id, .. } => alarm_tall(s, id)
+        .Alarms { .. } => s.listed_alarms().len().to_f64() * row_h(s)
         .Shut => 0.0
     }
 }
@@ -438,13 +452,26 @@ fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
             left = std.num.min<f64>(x, s.w - FLY_W - 8.0)
             top = HEADER.to_f64() + 2.0
         }
-        if s.fly is .Alert { x, y, .. } {
-            // At the mouse.
-            left = std.num.min<f64>(s.rail() + x.to_f64() + if s.split() && s.on_right { s.chart.w + 1.0 } else { 0.0 }, std.num.max<f64>(s.w - FLY_W - 8.0, 0.0))
+        // At the mouse. For a waiting alert it is beside the mouse, as a second click must not hit anything in it.
+        let at: Option<(f32, f32, bool)> = match s.fly {
+            .Alert { x, y, .. } => .Some((x, y, false))
+            .Alarm { x, y, .. } => .Some((x, y, true))
+            .Alarms { x, y } => .Some((x, y, true))
+            _ => .None
+        }
+        if at is .Some((x, y, aside)) {
+            let mouse = s.rail() + x.to_f64() + if s.split() && s.on_right { s.chart.w + 1.0 } else { 0.0 }
+            left = if aside { if mouse >= FLY_W + 20.0 { mouse - FLY_W - 12.0 } else { mouse + 12.0 } } else { mouse }
+            left = std.num.clamp<f64>(left, 0.0, std.num.max<f64>(s.w - FLY_W - 8.0, 0.0))
             top = std.num.min<f64>(HEADER.to_f64() + y.to_f64() + if s.split() { STRIP.to_f64() } else { 0.0 }, low_end)
         }
         v.col("fly", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.to_f32(), right: 0.0, top: top.to_f32(), bottom: 0.0 } }) { mut v =>
-            v.scroll("items", ui.Box { w: .Fixed { pt: FLY_W.to_f32() }, h: .Fixed { pt: tall.to_f32() }, gap: 0.0, pad: ui.Insets.xy(5.0, 5.0), style: look.panel }) { mut v => draw_items(s, look, mut v) }
+            let items = ui.Box { w: .Fixed { pt: FLY_W.to_f32() }, h: .Fixed { pt: tall.to_f32() }, gap: 0.0, pad: ui.Insets.xy(5.0, 5.0), style: look.panel }
+            if s.fly is .Alarm { .. } {
+                // Beside what can be pressed in it there are words, which aren't the chart.
+                v.col("items", items) { mut v => draw_items(s, look, mut v) }
+                v.on_input { move e => match e.kind { .Wheel { .. } | .Down { .. } | .Up { .. } | .Move => .Send(.Stay), _ => .Pass } }
+            } else { v.scroll("items", items) { mut v => draw_items(s, look, mut v) } }
         }
         return
     }
@@ -544,6 +571,8 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
                 }
             }
         }
+        .Alarm { id, .. } => draw_alarm(s, id, look, mut v)
+        .Alarms { .. } => draw_alarm_list(s, look, mut v)
         .Shut => {}
     }
 }
@@ -554,7 +583,8 @@ fn draw_looks(s: State, look: Flying, mut v: ui.View<Msg>) {
     draw_item("heikin ashi", "Heikin Ashi (averages)", s.habits.look == .HeikinAshi, look, .Look(.HeikinAshi), mut v)
     draw_item("line", "Line", s.habits.look == .Line, look, .Look(.Line), mut v)
     draw_switch("percent", "Percentages instead of prices", s.percent, .TogglePercent, mut v)
-    draw_switch("blood", "White and red candles", s.habits.theme == .Blood, .ToggleTheme, mut v)
+    draw_switch("volume", "Volume bars", s.paint.volume, .ToggleVolume, mut v)
+    draw_item("canvas", "Chart settings", s.draft is .Some(_), look, .Canvas(.Open), mut v)
     for i in 0..s.chart.others.len() { draw_item("other $i", "Stop comparing with ${s.chart.others[i].symbol}", false, look, .DropOther(i), mut v) }
     if comparable(s) { draw_item("compare", "Compare with another pair", false, look, .OpenCompare, mut v) }
 }

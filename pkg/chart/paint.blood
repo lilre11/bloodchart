@@ -1,0 +1,205 @@
+/// How a chart is painted: its ground, grid, scales and candles, as chosen in the settings. Everything else
+/// in the window keeps its own dark colours.
+namespace charts.chart
+
+/// A colour as it is saved: `rgb` is 0xRRGGBB, and `a` is how much of it shows, in percent.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Ink { pub rgb: u32, pub a: u8 = 100 }
+
+pub fn Ink.color(i: Ink) -> ui.Color {
+    ui.Color.srgb(((i.rgb >> 16) & 255).to_u8(), ((i.rgb >> 8) & 255).to_u8(), (i.rgb & 255).to_u8(), i.a.to_f32() / 100.0)
+}
+
+/// The ground has one colour, or goes from one at the top to another at the bottom.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Ground { Solid, Gradient }
+
+/// The smallest and largest words of the scales, and the most room over or under the candles, in percent.
+pub const WORDS_LEAST: u8 = 10
+pub const WORDS_MOST: u8 = 14
+pub const MARGIN_MOST: u8 = 50
+
+/// What is chosen for the charts. A new one looks as charts did before there was a choice.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Paint {
+    pub ground: Ground = .Solid
+    /// The ground at the top, which is all of it when it has one colour, and at the bottom.
+    pub top: Ink = Ink { rgb: 0x0A0A0A }
+    pub bottom: Ink = Ink { rgb: 0x1A2033 }
+    /// The level and the upright lines of the grid.
+    pub rows_on: bool = true
+    pub cols_on: bool = true
+    pub rows: Ink = Ink { rgb: 0x202023 }
+    pub cols: Ink = Ink { rgb: 0x202023 }
+    pub cross: Ink = Ink { rgb: 0xA1A1AA, a: 50 }
+    pub cross_dashed: bool = false
+    /// The name of the pair, large behind the candles.
+    pub mark_on: bool = false
+    pub mark: Ink = Ink { rgb: 0xA1A1AA, a: 12 }
+    /// The words and the edges of the scales.
+    pub words: Ink = Ink { rgb: 0xA1A1AA }
+    pub words_size: u8 = 12
+    pub edge: Ink = Ink { rgb: 0x27272A }
+    /// Room over and under the candles, in percent of the prices that show.
+    pub above: u8 = 12
+    pub below: u8 = 12
+    /// Candles and volume that go up and down, and the line that can show instead of candles.
+    pub up: Ink = Ink { rgb: 0x26A69A }
+    pub down: Ink = Ink { rgb: 0xEF5350 }
+    pub line: Ink = Ink { rgb: 0xF4F4F5 }
+    /// Whether the volume bars show under the candles.
+    pub volume: bool = true
+}
+
+/// The looks to choose from, and which of them are the two that `Theme` knows.
+pub const PRESETS: [(str, Paint); 6] = [
+    ("Dark", Paint {})
+    ("Blood", Paint { up: Ink { rgb: 0xF2F2F2 }, down: Ink { rgb: 0xE8324C } })
+    ("TradingView Dark", Paint {
+        top: Ink { rgb: 0x131722 }, bottom: Ink { rgb: 0x1E222D }, rows: Ink { rgb: 0x232733 }, cols: Ink { rgb: 0x232733 }
+        cross: Ink { rgb: 0x9598A1 }, cross_dashed: true, mark: Ink { rgb: 0xD1D4DC, a: 8 }
+        words: Ink { rgb: 0xB2B5BE }, edge: Ink { rgb: 0x2A2E39 }, line: Ink { rgb: 0x2962FF }
+    })
+    ("Light", Paint {
+        top: Ink { rgb: 0xFFFFFF }, bottom: Ink { rgb: 0xE3EAF6 }, rows: Ink { rgb: 0xEDEFF3 }, cols: Ink { rgb: 0xEDEFF3 }
+        cross: Ink { rgb: 0x787B86 }, cross_dashed: true, mark: Ink { rgb: 0x131722, a: 8 }
+        words: Ink { rgb: 0x131722 }, edge: Ink { rgb: 0xD1D4DC }, up: Ink { rgb: 0x089981 }, down: Ink { rgb: 0xF23645 }, line: Ink { rgb: 0x2962FF }
+    })
+    ("Midnight", Paint {
+        ground: .Gradient, top: Ink { rgb: 0x16244F }, bottom: Ink { rgb: 0x060A18 }, rows: Ink { rgb: 0x8FA3D9, a: 10 }, cols: Ink { rgb: 0x8FA3D9, a: 10 }
+        cross: Ink { rgb: 0x8FA3D9, a: 75 }, cross_dashed: true, mark: Ink { rgb: 0x8FA3D9, a: 10 }
+        words: Ink { rgb: 0x9FB0D8 }, edge: Ink { rgb: 0x2A3867 }, up: Ink { rgb: 0x2EBD85 }, down: Ink { rgb: 0xF6465D }, line: Ink { rgb: 0x7AA2FF }
+    })
+    ("Classic", Paint {
+        top: Ink { rgb: 0x181C27 }, bottom: Ink { rgb: 0x0C0E14 }, rows: Ink { rgb: 0x2E3444 }, cols: Ink { rgb: 0x2E3444 }
+        cross: Ink { rgb: 0xFFFFFF, a: 50 }, mark: Ink { rgb: 0xFFFFFF, a: 8 }
+        words: Ink { rgb: 0xD9DCE3 }, edge: Ink { rgb: 0x4A5163 }, up: Ink { rgb: 0x00C853 }, down: Ink { rgb: 0xFF1744 }, line: Ink { rgb: 0xFFFFFF }
+    })
+]
+const PRESET_DARK: u64 = 0
+const PRESET_BLOOD: u64 = 1
+
+/// The look that goes with a theme, which is all that was saved before there was more to choose.
+pub fn Theme.paint(t: Theme) -> Paint { PRESETS[if t == .Blood { PRESET_BLOOD } else { PRESET_DARK }].1 }
+
+/// The theme nearest to it, for versions that know only those.
+pub fn Paint.theme(p: Paint) -> Theme { if p == PRESETS[PRESET_BLOOD].1 { .Blood } else { .Dark } }
+
+/// A colour as people write it, such as #26A69A, or `None`.
+pub fn hex(text: str) -> Option<u32> {
+    let t = text.trim()
+    if t.starts_with("#") { t = t[1..t.len()].clone() }
+    if t.len() != 6 { return .None }
+    let out: u32 = 0
+    for b in std.bytes.of_str(t) {
+        let digit: u8 = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+        out = out * 16 + digit.to_u32()
+    }
+    .Some(out)
+}
+
+pub fn show_hex(rgb: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = "#"
+    for i in 0..6u32 {
+        let k = ((rgb >> ((5 - i) * 4)) & 15).to_u64()
+        out.push(digits[k..k + 1])
+    }
+    out
+}
+
+fn Ink.clean(i: Ink) -> Ink { Ink { rgb: i.rgb & 0xFFFFFF, a: std.num.min<u8>(i.a, 100) } }
+
+/// Without anything that can't be painted, whatever was saved.
+pub fn Paint.clean(p: Paint) -> Paint {
+    Paint {
+        top: p.top.clean(), bottom: p.bottom.clean(), rows: p.rows.clean(), cols: p.cols.clean(), cross: p.cross.clean(), mark: p.mark.clean()
+        words: p.words.clean(), edge: p.edge.clean(), up: p.up.clean(), down: p.down.clean(), line: p.line.clean()
+        words_size: std.num.clamp<u8>(p.words_size, WORDS_LEAST, WORDS_MOST)
+        above: std.num.min<u8>(p.above, MARGIN_MOST), below: std.num.min<u8>(p.below, MARGIN_MOST)
+        ..p
+    }
+}
+
+/// The colour that shows for `c`: the chosen ones in place of `UP` and `DOWN`, as see-through as `c` is.
+pub fn Paint.ink(p: Paint, c: ui.Color) -> ui.Color {
+    if same(c, UP) { ui.Color { a: c.a, ..p.up.color() } } else if same(c, DOWN) { ui.Color { a: c.a, ..p.down.color() } } else { c }
+}
+
+/// Gives the prices the room that was chosen for them, and whether volume shows.
+pub fn Camera.margins(mut cam: Camera, p: Paint) {
+    cam.above = p.above.to_f64() / 100.0
+    cam.below = p.below.to_f64() / 100.0
+    cam.volume = p.volume
+}
+
+/// How much light a colour gives, from 0 to 1, as an eye sees it.
+pub fn light_of(c: ui.Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
+
+/// From this much light on, black stands out more than white.
+const MIDDLE: f32 = 0.179
+/// Tags keep white words for longer, as they always had on green and red.
+const BRIGHT: f32 = 0.4
+
+/// The ground at a height of the chart, from 0 at its top to 1 at its bottom. Both colours mix as light, as
+/// on the screen.
+pub fn Paint.ground_at(p: Paint, t: f64) -> ui.Color {
+    let a = p.top.color()
+    if p.ground == .Solid { return ui.Color { a: 1.0, ..a } }
+    let (b, k) = (p.bottom.color(), std.num.clamp<f64>(t, 0.0, 1.0).to_f32())
+    ui.Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
+}
+
+/// The colour of words on a tag of this colour.
+pub fn over(tag: ui.Color) -> ui.Color { if light_of(tag) > BRIGHT { GROUND } else { PLAIN } }
+
+/// `ink` as it can be seen on the ground at height `t`. White and light grey, which are made for a dark
+/// ground, turn dark on a light one. Colours stay.
+pub fn Paint.seen(p: Paint, ink: ui.Color, t: f64) -> ui.Color {
+    let high = std.num.max<f32>(ink.r, std.num.max<f32>(ink.g, ink.b))
+    let low = std.num.min<f32>(ink.r, std.num.min<f32>(ink.g, ink.b))
+    if high - low > 0.1 || light_of(ink) < 0.25 || light_of(p.ground_at(t)) <= MIDDLE { return ink }
+    ui.Color { a: ink.a, ..if light_of(ink) > 0.8 { GROUND } else { SHADED } }
+}
+
+/// What light grey turns to on a light ground.
+const SHADED: ui.Color = ui.Color.srgb(82, 82, 91, 1.0)
+
+/// Whether something of its own is behind this place, so that the ground doesn't show there.
+fn Art.backed(o: Art, p: (f64, f64)) -> bool {
+    for r in o.cards { if r.fill.a > 0.5 && within(r, p) { return true } }
+    for t in o.tris { if t.3.a > 0.5 && in_triangle(p, t.0, t.1, t.2) { return true } }
+    false
+}
+
+/// Makes the white parts of a drawing dark where they are on a light ground, and not on a card of the
+/// drawing's own. The chart is `tall`. Who chose a white pen gets white.
+pub fn Art.settle(mut o: Art, d: Drawing, p: Paint, tall: f64) {
+    if light_of(p.ground_at(0.0)) <= MIDDLE && light_of(p.ground_at(1.0)) <= MIDDLE { return }
+    if d.ink > 0 && d.ink <= PENS.len && same(PENS[d.ink - 1].1, PLAIN) { return }
+    for i in 0..o.lines.len() {
+        let mid = along(o.lines[i].a, o.lines[i].b, 0.5)
+        if !o.backed(mid) { o.lines[i].ink = p.seen(o.lines[i].ink, mid.1 / tall) }
+    }
+    for i in 0..o.words.len() {
+        let at = match o.words[i].align { .Left => 2.0, .Right => o.words[i].w - 2.0, _ => o.words[i].w / 2.0 }
+        let mid = (o.words[i].x + at, o.words[i].y + o.words[i].size * 0.67)
+        if !o.backed(mid) { o.words[i].ink = p.seen(o.words[i].ink, mid.1 / tall) }
+    }
+}
+
+/// How wide a price, a percentage or a time is, for a size of 1. Digits are all as wide.
+fn wide_label(text: str) -> f64 {
+    let out: f64 = 0.0
+    for c in text.chars() { out += if c >= 48 && c <= 57 { 0.55 } else if c == 46 || c == 44 || c == 58 || c == 32 { 0.25 } else if c == 45 { 0.41 } else if c == 37 { 0.84 } else { 0.68 } }
+    out
+}
+
+/// The largest whole size up to `most` at which all of these labels fit in `w` points.
+pub fn label_size(labels: [str], most: u8, w: f64) -> f32 {
+    let widest: f64 = 0.0
+    for x in labels { widest = std.num.max<f64>(widest, wide_label(x)) }
+    let size = most.to_f64()
+    while size > 7.0 && widest * size > w { size -= 1.0 }
+    size.to_f32()
+}

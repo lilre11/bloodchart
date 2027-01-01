@@ -130,6 +130,7 @@ fn State.put_down(mut s: State) {
     if s.stretching { s.chart.measure = .None }
     s.stretching = false
     s.press = .None
+    s.alarm_hold = .None
     s.fly = .Shut
     s.measuring = false
     s.zooming = false
@@ -354,6 +355,7 @@ fn State.steer(s: State, shape: charts.chart.Shape, from: charts.chart.Point, p:
 /// Whether the mouse is about to place or is moving a point, so the crosshair shows where it goes.
 pub fn State.aiming(s: State) -> bool {
     if s.drag is .Some(drag) { return drag.grip != .Whole || level_line(drag.was.shape) }
+    if s.alarm_hold is .Some(h) { return h.moved }
     if s.tool is .Some(shape) { return !shape.brushed() && shape != .AnchoredText }
     s.measuring || s.stretching
 }
@@ -657,6 +659,18 @@ fn State.let_go(mut s: State) {
         s.leave_out(drag.was.id)
         s.picked = .None
     }
+}
+
+/// Puts the drawing being held back where it was. A copy goes again.
+fn State.put_back(mut s: State) {
+    let held: Option<Drag> = std.mem.replace(mut s.drag, .None)
+    let .Some(drag) = held else { return }
+    if drag.fresh {
+        s.leave_out(drag.was.id)
+        s.picked = .None
+        return
+    }
+    for i in 0..s.drawings.len() { if s.drawings[i].id == drag.was.id { s.drawings[i] = drag.was.clone() } }
 }
 
 /// Takes a drawing off the chart.
