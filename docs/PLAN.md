@@ -797,7 +797,7 @@ Published as version 1.6.0.
 
 ## The same alerts on every device (1 January 2027)
 
-Not published yet. Devices on the same alarm server now share one list of alerts.
+Published as version 1.7.0. Devices on the same alarm server now share one list of alerts.
 
 - **Each alert has a `uid`**, made from the device's name, the time and the id. Ids stay a device's own, because they are used again.
 - **Deleting is said, not guessed.** A device sends what it has and what was deleted there (`gone`). An alert that is only missing may be new to that device. The server remembers the last 2,000 deleted ones, or a device that was away would bring them back. What a device deletes while the server is away is saved until it has heard.
@@ -823,8 +823,10 @@ Not published yet. Devices on the same alarm server now share one list of alerts
 | The link and the key in `charts.db` after connecting | Neither can be found |
 | The same link a second time, and a removed device | Both refused |
 | Both against the server of version 1.6.1, and connecting the real app to it | They went back to lists of their own |
+| A real Android phone, through Tailscale | It connected with one scan, shared the PC's alert and got the test message |
+| The server on an always-on Android tablet, in Termux, and a restart of it | It was back within a minute, with the alert and live prices, and the PC connected again by itself |
 
-**Not tested:** a real phone, Tailscale, the server in Docker after these changes, and sharing for days. Nobody from outside has looked at the security.
+**Not tested:** an iPhone, the server in Docker after these changes, and sharing for days. Nobody from outside has looked at the security.
 
 ## Setup
 
