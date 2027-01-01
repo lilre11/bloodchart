@@ -849,7 +849,7 @@ Online since the same day, at <https://bloodcharts.github.io/>. The page shows t
 
 ## Backups (1 January 2027)
 
-Not published yet. One file with everything that is saved, which the Windows app and the browser version both write and read (`pkg/desk/backup.blood`). It takes what you have from one to the other, and brings it back after a browser's data was cleared.
+Published as version 1.8.0. One file with everything that is saved, which the Windows app and the browser version both write and read (`pkg/desk/backup.blood`). It takes what you have from one to the other, and brings it back after a browser's data was cleared.
 
 - **The file** is JSON with the same names and texts as `charts.db` and the page's storage have, and the Lua files. `blood_charts` is the kind of file, now 1, so that an older version can say that it can't read a newer one.
 - **All or nothing.** A backup with a part that can't be read is refused before anything changes. A good one is described first and needs a yes.
@@ -868,7 +868,7 @@ Not published yet. One file with everything that is saved, which the Windows app
 
 ## The page looks like the Windows app (1 January 2027)
 
-Not published yet. Both versions draw the same scene, but a browser paints it in its own way. `phone/site/page.js` now paints as Windows does.
+Published as version 1.8.0. Both versions draw the same scene, but a browser paints it in its own way. `phone/site/page.js` now paints as Windows does.
 
 - **Letters** are Segoe UI Variable in the cut for their size, with the same widths, kerning and places. The page measures them and tells the program (`Letters`). Other systems keep their own font.
 - **Colours** are mixed by light, as on Windows, where a canvas mixes numbers: see-through boxes, soft edges, shadows, and the dark behind a dialog. `over`, `cover` and `extra` work out the colour that looks the same, from the box behind it.
@@ -888,7 +888,7 @@ Not published yet. Both versions draw the same scene, but a browser paints it in
 
 ## Everything the same on every device (1 January 2027)
 
-Not published yet, and it needs the new server. Devices on the same alarm server now also have the same drawings, watchlist, layouts and indicators (`pkg/desk/sync.blood`).
+Published as version 1.8.0, and it needs the new server. Devices on the same alarm server now also have the same drawings, watchlist, layouts and indicators (`pkg/desk/sync.blood`).
 
 - **Each thing is a text under a key:** a drawing under its `uid`, a layout under its name, and the two lists under theirs. The server doesn't know what a text means, so it needs no update when drawings get something new.
 - **Who changed what** both sides see from `Synced`: the number of the last change that the device saw, and a mark for each text it had then. What differs from its mark was changed here. What has a mark but isn't here was deleted here.
@@ -910,10 +910,11 @@ Not published yet, and it needs the new server. Devices on the same alarm server
 | A phone-sized page that connects later | It had everything when first looked at, 7 seconds after opening |
 | The server stopped while a line was drawn, an indicator added and the page loaded again | Everything was on the other device 4 seconds after it was back |
 | Two pages on the server of version 1.7.0, which was then replaced by the new one | Only alerts were shared before, and everything after, without connecting again |
+| The server on the Android tablet, updated from 1.7.0 | It kept its alert, devices and settings, and followed live prices again |
 
 **Found by this:** after a start, the PC said that its old line was the newest one, and the server took it. It now waits until it knows.
 
-**Not tested:** a real phone, the tablet, and days of use. The test server had no `https`, so the browser's rule about that was off.
+**Not tested:** sharing all this with a real phone or through the tablet, and days of use. The test server had no `https`, so the browser's rule about that was off.
 
 ## Setup
 

@@ -1,6 +1,6 @@
 # Alarm server
 
-Watches your Blood Charts alerts while the app is closed, and sends a message to your phone when one goes off. It also keeps the alerts the same on all your devices. It is optional: without it, alerts go off while the app is open. It needs Blood Charts 1.7.0 or newer.
+Watches your Blood Charts alerts while the app is closed, and sends a message to your phone when one goes off. It also keeps the alerts, drawings, watchlist, layouts and indicators the same on all your devices. It is optional: without it, alerts go off while the app is open. It needs Blood Charts 1.7.0 or newer, and 1.8.0 to share more than alerts.
 
 You run it yourself, on anything that stays on: an old PC, a Raspberry Pi, a home server or a rented one. Nobody else is involved except Binance, for the prices, and [ntfy](https://ntfy.sh), which brings the messages.
 
@@ -62,6 +62,10 @@ Don't open port 8787 to the internet itself. Tailscale is the safer one, because
 - **The topic** lets anyone read your messages, and so can whoever runs the ntfy server. New servers therefore send messages that don't say which alert went off. For messages with the pair and the price, set `private` to `false`, if possible with your own ntfy server.
 - **On a PC** the key is kept so that only your Windows account can read it. On a phone it is in the browser's storage for the page, which has no such protection. A program that runs as you on the PC, or someone with your unlocked phone, can get at what you share. Remove that device then.
 - **The phone page** comes from GitHub. Whoever controls its account could change the page and use your device's key.
+
+### A server from 1.7
+
+It only shares alerts. Get the new version of this folder and restart the server. Your devices stay connected.
 
 ### A server from before 1.7
 
