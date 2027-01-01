@@ -76,6 +76,7 @@ test "without a server nothing is sent, and a wrong link is said" {
     assert s.courier.server.address.is_empty() && !s.courier.link_why.is_empty()
     // A page can't ask over http.
     s.small = true
+    s.web = true
     s.courier.link = "http://192.168.1.5:8787/#$KEY"
     let _ = s.on(.ServerJoin)
     assert s.courier.server.address.is_empty() && s.courier.link_why.contains("https://")
@@ -471,6 +472,7 @@ fn phone_with(text: str) -> State {
     let s = shown(0, 300)
     s.now_ms = 1_000_000
     s.small = true
+    s.web = true
     s.scanned(text)
     s
 }
@@ -501,6 +503,7 @@ test "a phone that says no connects to nothing, and nonsense isn't offered" {
 test "a phone leaves the server before only once the new one took it" {
     let s = joined()
     s.small = true
+    s.web = true
     s.scanned("b.example/$KEY")
     let _ = s.on(.ServerOffer(true))
     let _ = s.next_post()

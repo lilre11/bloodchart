@@ -108,6 +108,7 @@ test "the button that clears the saved candles is only in the big window" {
     // The panel is the same on a phone, but for this.
     for small in [false, true] {
         s.small = small
+        s.web = small
         let panel = ui.Scene.open<Msg>(4096, 390.0, 900.0)
         let _ = panel.step_with(s, mut sh, text, { s, mut v => draw_side(s, mut v) })
         assert panel.rect_of(ui.key("side").child("server")) is .Some(_)

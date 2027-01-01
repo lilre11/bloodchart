@@ -255,7 +255,7 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
     let down = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
     let input = typed(mut v, 13.0)
     v.scroll("side", ui.Box { w: .Fixed { pt: SIDE.to_f32() }, h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0, 8.0), style: side }) { mut v =>
-        if s.small { draw_offer(s, mut v) }
+        if s.web { draw_offer(s, mut v) }
         v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
             for x in [(Tab.Watch, "Watchlist"), (Tab.Paper, "Paper")] {
                 choice_button(x.1, x.1, s.tab == x.0, .Fill, .Tab(x.0), mut v)
@@ -320,8 +320,12 @@ fn draw_side(s: State, mut v: ui.View<Msg>) {
             heading("app title", "App", mut v)
         }
         draw_server(s, mut v)
-        // A phone keeps no candles.
-        if !s.small {
+        if s.web && !s.small {
+            full_button("candles file", "Open a CSV file with candles", .Secondary, .ChooseFile(.Candles), mut v)
+            aside("where", "Prices come from Binance and Yahoo. Everything you save stays in this browser, and goes when you clear its data for this page. Not financial advice.", dim, mut v)
+        }
+        // A page keeps only its last downloads.
+        if !s.web {
             v.spacer("before clear", .Fill, .Fixed { pt: 6.0 })
             full_button("clear", if s.sure_clear { "Press again to clear them" } else { "Clear saved candles" }, if s.sure_clear { .Danger } else { .Secondary }, .ClearCandles, mut v)
         }

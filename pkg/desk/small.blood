@@ -48,10 +48,14 @@ pub fn small_find_id() -> ui.Id { ui.key("root").child("body").child("text") }
 /// Which keyboard suits a box: 0 for any text, 1 for a search, 2 for a price or another number, and 3 for a
 /// link. The size of an order can have a %, and the settings of an indicator have spaces.
 pub fn keyboard_for(id: ui.Id) -> u32 {
-    let (side, stake) = (ui.key("root").child("side"), ui.key("root").child("low").child("stake"))
-    if id == small_find_id() { return 1 }
-    if id == side.child("link") { return 3 }
-    for x in [side.child("price"), side.child("order price"), stake.child("account box").child("account"), stake.child("risk box").child("risk")] { if id == x { return 2 } }
+    if id == small_find_id() || id == find_id() { return 1 }
+    let root = ui.key("root")
+    // The small layout has them in a sheet and over the chart, the big one beside the charts and on a bar.
+    for side in [root.child("side"), root.child("main").child("body").child("side")] {
+        if id == side.child("link") { return 3 }
+        if id == side.child("price") || id == side.child("order price") { return 2 }
+    }
+    for stake in [root.child("low").child("stake"), root.child("pens").child("bar")] { if id == stake.child("account box").child("account") || id == stake.child("risk box").child("risk") { return 2 } }
     0
 }
 
@@ -365,7 +369,8 @@ fn draw_small_words(s: State, d: charts.chart.Drawing, mut v: ui.View<Msg>) {
 /// The chart that a place on the screen is on, whether it is the right or lower one, and that place in it.
 pub fn State.chart_under(s: State, x: f64, y: f64) -> Option<(bool, f64, f64)> {
     let top = y - HEADER.to_f64()
-    if top < 0.0 || y >= s.h - BAR.to_f64() || x < 0.0 || x >= s.w { return .None }
+    let x = x - s.rail()
+    if top < 0.0 || y >= s.h - if s.small { BAR.to_f64() } else { 0.0 } || x < 0.0 || x >= s.w - s.rail() - s.side() { return .None }
     if !s.split() { return .Some((s.on_right, x, top)) }
     let strip = STRIP.to_f64()
     if s.stacked() {
@@ -381,10 +386,11 @@ pub fn State.chart_under(s: State, x: f64, y: f64) -> Option<(bool, f64, f64)> {
 
 /// Where that chart begins on the screen.
 pub fn State.chart_corner(s: State, right: bool) -> (f64, f64) {
-    if !s.split() { return (0.0, HEADER.to_f64()) }
+    let left = s.rail()
+    if !s.split() { return (left, HEADER.to_f64()) }
     let top = (HEADER + STRIP).to_f64()
-    if !right { return (0.0, top) }
-    if s.stacked() { (0.0, top + s.chart.h + STRIP.to_f64() + 1.0) } else { (s.chart.w + 1.0, top) }
+    if !right { return (left, top) }
+    if s.stacked() { (left, top + s.chart.h + STRIP.to_f64() + 1.0) } else { (left + s.chart.w + 1.0, top) }
 }
 
 /// Whether a tap places a point, so that a finger can aim first and the point goes where it lets go.

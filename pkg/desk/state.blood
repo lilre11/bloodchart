@@ -303,6 +303,8 @@ pub struct State {
     pub clocks: Vec<charts.chart.Shift> = []
     /// The screen is a phone's: a finger instead of a mouse, and one thing at a time.
     pub small: bool = false
+    /// The program runs in a web page, which has the user choose files and can't do all that Windows can.
+    pub web: bool = false
     pub sheet: Sheet = .Shut
     /// The main loop must have the user choose a file, or forget a Lua file.
     pub errand: Option<Errand> = .None
@@ -913,7 +915,29 @@ fn Msg.leaves_sheet(m: Msg) -> bool {
 }
 
 /// Whether something covers part of a small screen.
-pub fn State.covered(s: State) -> bool { s.sheet != .Shut || s.menu != .Shut || s.fly != .Shut || s.find is .Some(_) }
+pub fn State.covered(s: State) -> bool { s.small && (s.sheet != .Shut || s.menu != .Shut || s.fly != .Shut || s.find is .Some(_)) }
+
+/// Whether a page this wide gets the small layout: the big one is made for a mouse and for its side panel.
+pub fn small_for(w: f64, mouse: bool) -> bool { !mouse || w < SIDE_FROM }
+
+/// Changes between the small and the big layout. What is open doesn't look the same in both, so it shuts.
+pub fn State.lay_out(mut s: State, small: bool) {
+    if s.small == small { return }
+    s.end_words()
+    let _ = s.on(.Sheet(.Shut))
+    s.small = small
+    s.arrange()
+    // What a scanned code asks still has to be seen.
+    if s.courier.offer is .Some(_) || s.courier.fresh { s.show_side() }
+}
+
+/// Shows the panel with the lists, wherever this screen has it.
+fn State.show_side(mut s: State) {
+    if s.small {
+        s.sheet = .Shut
+        let _ = s.on(.Sheet(.Side))
+    } else if s.side() <= 0.0 && !s.drawer { let _ = s.on(.ToggleSide) }
+}
 
 /// The mouse over the left or the right chart. Pressing a chart makes it the active one; it can be
 /// zoomed and looked at without that.

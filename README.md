@@ -114,6 +114,8 @@ These are the real shares, ETFs and indexes, such as `THYAO.IS`, `XU100.IS` or `
 
 The phone version is a web page that runs the same program as the Windows app, laid out for fingers. Open **<https://bloodcharts.github.io/>** on your phone. Added to the home screen, it opens like an app, even without a connection.
 
+On a computer the same page looks and works like the Windows app, as long as it is used with a mouse and is at least 720 points wide. CSV files and Lua indicators are opened with buttons there, or dropped on the page.
+
 - **It has everything** the Windows app has: all drawing tools, indicators, layouts, two charts, comparing, alerts, paper trading, replay, Istanbul and US stocks, pictures, CSV files and Lua indicators. The buttons at the bottom open them.
 - **Touch:** drag to move, pinch to zoom, and drag the prices to stretch them. A double tap goes back to the newest candle.
 - **Hold a finger** on the chart, then move it to read candles. Let go without moving for an alert on that price or drawing.
@@ -200,7 +202,8 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
 | Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
-| Automated tests | 421 pass, and 68 for the alarm server |
+| The same in the browser version, in Chrome on that PC | The page's own work takes under 3.1 ms for half of the frames and 4.9 ms for 99%. Zoomed out, 8.2 ms and 13.1 ms |
+| Automated tests | 432 pass, and 68 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

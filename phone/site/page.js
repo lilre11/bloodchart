@@ -70,7 +70,7 @@ const store = {
     } catch { /* Private windows may keep nothing. */ }
     return pairs;
   },
-  set(name, text) { try { localStorage.setItem(`charts.${name}`, text); } catch { say("This phone can't save any more"); } },
+  set(name, text) { try { localStorage.setItem(`charts.${name}`, text); } catch { say("This browser can't save any more"); } },
 };
 
 const say = (text) => lend(text, (p, n) => wasm.shared(at, p, n, Date.now()));
@@ -92,6 +92,9 @@ async function load() {
 // ---- When to do something ----
 
 let timer = 0, soon = 0;
+/** A mouse or a trackpad is what the page is used with. With enough room it then looks as on Windows. */
+const mouse = matchMedia('(hover: hover) and (pointer: fine)');
+mouse.addEventListener('change', () => wake());
 /** Lets the program work in `ms` milliseconds, or with the screen's next picture. */
 function wake(ms = 0) {
   clearTimeout(timer);
@@ -102,7 +105,7 @@ function turn() {
   if (!wasm) return;
   const r = screen.getBoundingClientRect();
   if (r.width < 50 || r.height < 50) return;
-  let next = wasm.frame(at, Math.round(r.width), Math.round(r.height), Date.now()) >>> 0;
+  let next = wasm.frame(at, Math.round(r.width), Math.round(r.height), mouse.matches ? 1 : 0, Date.now()) >>> 0;
   if (next >= 1e6) {
     next -= 1e6;
     if (!document.hidden) paint(pen, 0, r.width, r.height, Math.min(devicePixelRatio || 1, 3));
@@ -260,10 +263,12 @@ const same = (f, a, b) => (f[a + 2] < 0 && f[b + 2] < 0) || (f[a] === f[b] && f[
 // ---- Fingers and the keyboard ----
 
 const DOWN = 0, MOVE = 1, UP = 2, LOST = 3;
-function touch(what, list) {
+const SHIFT = 1, CTRL = 2, ALT = 4;
+const held = (e) => (e.shiftKey ? SHIFT : 0) | (e.ctrlKey || e.metaKey ? CTRL : 0) | (e.altKey ? ALT : 0);
+function touch(what, list, e) {
   if (!wasm) return;
   const r = screen.getBoundingClientRect(), a = list[0] || { clientX: 0, clientY: 0 }, b = list[1] || a;
-  wasm.touch(at, what, list.length, a.clientX - r.left, a.clientY - r.top, b.clientX - r.left, b.clientY - r.top, Date.now());
+  wasm.touch(at, what, list.length, a.clientX - r.left, a.clientY - r.top, b.clientX - r.left, b.clientY - r.top, held(e), Date.now());
   if (what === UP) { turn(); write(); } else wake();
 }
 for (const [name, what] of [['touchstart', DOWN], ['touchmove', MOVE], ['touchend', UP], ['touchcancel', LOST]]) {
@@ -272,12 +277,14 @@ for (const [name, what] of [['touchstart', DOWN], ['touchmove', MOVE], ['touchen
     // Something ends once the last finger is gone.
     if (what >= UP && e.touches.length) return;
     if (what === DOWN && e.touches.length > 2) return;
-    touch(what, e.touches);
+    touch(what, e.touches, e);
+    // Nothing is under a finger that is gone.
+    if (what >= UP) hover(0, e);
   }, { passive: false });
 }
 // A mouse is one finger while it is pressed, and otherwise shows the candle under it.
 let pressed = false, right = false;
-screen.addEventListener('mousedown', (e) => { right = e.button === 2; if (e.button === 0) { pressed = true; touch(DOWN, [e]); } });
+screen.addEventListener('mousedown', (e) => { right = e.button === 2; if (e.button === 0) { pressed = true; touch(DOWN, [e], e); } });
 // Its right button asks about an alert. A finger that rests does so by itself, so then only the browser's menu is kept away.
 screen.addEventListener('touchstart', () => { right = false; }, { passive: true });
 screen.addEventListener('contextmenu', (e) => {
@@ -289,12 +296,14 @@ screen.addEventListener('contextmenu', (e) => {
   turn();
   write();
 });
-addEventListener('mousemove', (e) => { if (pressed) touch(MOVE, [e]); });
-addEventListener('mouseup', (e) => { if (pressed && e.button === 0) { pressed = false; touch(UP, []); if (e.target === screen) hover(1, e); } });
+addEventListener('mousemove', (e) => { if (pressed) touch(MOVE, [e], e); });
+addEventListener('mouseup', (e) => { if (pressed && e.button === 0) { pressed = false; touch(UP, [], e); if (e.target === screen) hover(1, e); } });
+// Another window came in front while the button was down, so nothing says when it is let go.
+addEventListener('blur', () => { if (pressed) { pressed = false; touch(LOST, [], {}); } });
 function hover(on, e) {
   if (!wasm || pressed) return;
   const r = screen.getBoundingClientRect();
-  wasm.hover(at, on, e.clientX - r.left, e.clientY - r.top, Date.now());
+  wasm.hover(at, on, (e.clientX ?? 0) - r.left, (e.clientY ?? 0) - r.top, held(e), Date.now());
   wake();
 }
 screen.addEventListener('mousemove', (e) => hover(1, e));
@@ -364,12 +373,14 @@ box.addEventListener('input', () => {
 box.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   if (e.key === 'Enter') { e.preventDefault(); typed(1); } else if (e.key === 'Escape') { e.preventDefault(); press(KEYS.Escape); }
+  // They go through what a search found.
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); press(KEYS[e.key]); }
 });
-box.addEventListener('blur', () => { if (shown) { typed(2); putAway(); } });
+// When another window comes in front, the box gets the keyboard back with this one.
+box.addEventListener('blur', () => { if (shown && !(mouse.matches && !document.hasFocus())) { typed(2); putAway(); } });
 
 /** The shortcuts of the Windows app: keys by the numbers that `Phone.key` knows, and letters by what is held with them. */
 const KEYS = { Escape: 1, Delete: 2, Enter: 3, ' ': 4, ArrowUp: 5, ArrowDown: 6, ArrowRight: 7 };
-const SHIFT = 1, CTRL = 2, ALT = 4;
 const LETTERS = { [CTRL]: 'zy', [CTRL | SHIFT]: 'z', [ALT]: 'thjvcf', [ALT | SHIFT]: 'r', [CTRL | ALT]: 'hs' };
 function press(kind, letter = '', mods = 0) {
   wasm.key(at, kind, letter ? letter.charCodeAt(0) : 0, mods, Date.now());
@@ -384,7 +395,7 @@ addEventListener('keydown', (e) => {
   if (!wasm || e.defaultPrevented || e.isComposing || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
   // AltGr writes characters, though it looks like Ctrl and Alt.
   if (e.getModifierState?.('AltGraph')) return;
-  const mods = (e.shiftKey ? SHIFT : 0) | (e.ctrlKey || e.metaKey ? CTRL : 0) | (e.altKey ? ALT : 0);
+  const mods = held(e);
   if (!mods && Object.hasOwn(KEYS, e.key)) { e.preventDefault(); press(KEYS[e.key]); return; }
   // Some keyboards need Shift for these.
   if (!(mods & ~SHIFT) && /^[/1-8]$/.test(e.key)) { e.preventDefault(); press(0, e.key); return; }
@@ -544,18 +555,21 @@ function choose(what) {
   const file = $('file');
   file.accept = what === 'script' ? '.lua,text/plain,application/octet-stream' : '.csv,text/csv,text/plain';
   file.value = '';
-  file.onchange = async () => {
-    const f = file.files[0];
-    if (!f) return;
-    if (f.size > 64e6) return say(`${f.name} is too big`), wake();
-    try {
-      const data = new Uint8Array(await f.arrayBuffer());
-      lend(f.name, (a, an) => lend(data, (b, bn) => wasm.file_came(at, what === 'script' ? 1 : 0, a, an, b, bn, Date.now())));
-    } catch { say(`${f.name} can't be opened`); }
-    wake();
-  };
+  file.onchange = () => take(file.files[0], what === 'script');
   file.click();
 }
+async function take(f, script) {
+  if (!f || !wasm) return;
+  if (f.size > 64e6) return say(`${f.name} is too big`), wake();
+  try {
+    const data = new Uint8Array(await f.arrayBuffer());
+    lend(f.name, (a, an) => lend(data, (b, bn) => wasm.file_came(at, script ? 1 : 0, a, an, b, bn, Date.now())));
+  } catch { say(`${f.name} can't be opened`); }
+  wake();
+}
+// Files can also be dropped on the page, which would otherwise leave for them.
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; take(f, /\.lua$/i.test(f?.name ?? '')); });
 
 let photo = '';
 function picture(name, w, h) {

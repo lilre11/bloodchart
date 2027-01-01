@@ -83,6 +83,7 @@ fn draw_eye(size: f32, hidden: bool, mut g: ui.canvas.Ctx) {
 fn active_room(s: State) -> f64 {
     let under: f64 = 280.0
     if !s.chart.scripts.is_empty() { under += 24.0 }
+    if s.web { under += 38.0 }
     for x in s.chart.scripts { under += if x.why.is_empty() { 36.0 } else { 58.0 } }
     std.num.max<f64>(s.h - under, 76.0)
 }
@@ -128,9 +129,16 @@ fn draw_indicators(s: State, mut v: ui.View<Msg>) {
     for i in 0..s.chart.scripts.len() {
         let on = s.chart.lua_shown(i)
         let look = s.themed(mut v, ui.Style { bg: .Some(if on { HOVER } else { LINE }), hover_bg: .Some(HOVER), radius: 6.0, color: .Some(lua_ink(i)), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
-        v.button_box("lua $i", lua_label(s, i), .Fill, .Fixed { pt: 30.0 }, look, .ToggleLua(s.chart.scripts[i].file.clone()))
+        if s.web && !s.small {
+            v.row("lua row $i", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.button_box("lua $i", lua_label(s, i), .Fill, .Fixed { pt: 30.0 }, look, .ToggleLua(s.chart.scripts[i].file.clone()))
+                let cross = s.themed(mut v, ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(HOVER), radius: 6.0, text_align: .Some(.Center), color: .Some(DIM), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+                v.button_box("forget $i", "×", .Fixed { pt: end_size(s) }, .Fixed { pt: end_size(s) }, cross, .ForgetLua(s.chart.scripts[i].file.clone()))
+            }
+        } else { v.button_box("lua $i", lua_label(s, i), .Fill, .Fixed { pt: 30.0 }, look, .ToggleLua(s.chart.scripts[i].file.clone())) }
         if !s.chart.scripts[i].why.is_empty() { v.text("lua why $i", s.chart.scripts[i].why, bad) }
     }
+    if s.web && !s.small { full_button("add lua", "Add a Lua indicator from a file", .Secondary, .ChooseFile(.Script), mut v) }
     if s.lua_skipped > 0 { v.text("lua skipped", "${s.lua_skipped} more Lua file${if s.lua_skipped == 1 { "" } else { "s" }} not used: at most $MOST_SCRIPTS", dim) }
 }
 

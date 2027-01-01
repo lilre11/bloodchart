@@ -828,6 +828,25 @@ Published as version 1.7.0. Devices on the same alarm server now share one list 
 
 **Not tested:** an iPhone, the server in Docker after these changes, and sharing for days. Nobody from outside has looked at the security.
 
+## The big layout in a browser (1 January 2027)
+
+Not published yet. The page shows the layout of the Windows app when it is used with a mouse or trackpad and is at least 720 points wide (`small_for`). It changes along with the page, and what was open then shuts. Phones, tablets and narrow pages keep the small layout.
+
+- **`web` is apart from `small`.** `small` says how it looks, and `web` that it runs in a page: the user chooses files, links need `https`, and there are no saved candles to clear.
+- **The mouse** goes straight to the scene, as on Windows. Blood lets a scene hear only of a left button without keys, so `meant` in `phone/touch.blood` puts Shift, Ctrl and the right button into the message afterwards.
+- **Files** can be dropped on the page. The side panel has a button for a CSV file, and the indicators one for a Lua file.
+- **Left out:** adding a phone to the alarm server from the page, which still takes the Windows app, and moving what is saved between the two.
+
+| Check | Result |
+|---|---|
+| Tests | 432 pass, 11 of them new |
+| The page in headless Chrome with live prices, at 1440, 900 and 500 points wide | Search with the arrows, indicators, the right-click menu, an alert, a trendline, two charts, paper trading, a dropped CSV file and changing between the layouts work, without an error |
+| At 390 points with touches | The small layout, as before |
+| Moving with 8 indicators, at 1440 × 900 and 2560 × 1440, one and two charts | The page's own work is 3.4 to 5.8 ms for half of the frames, and under 9 ms for 99% |
+| 200,000 candles with 8 indicators | 3.1 ms, and 4.9 ms for 99%. Zoomed out 8.2 and 13.1 ms |
+
+**Not tested:** a visible window on a real screen, so how smooth it looks, other browsers, a trackpad, a laptop with a touch screen, and the Windows app itself after these changes, except by its tests.
+
 ## Setup
 
 See the [README](../README.md#build-it).

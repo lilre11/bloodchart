@@ -9,7 +9,7 @@ pub struct Script { pub file: str, pub source: str }
 const LUA_MOST: u64 = 65_536
 
 pub struct Phone {
-    pub s: charts.desk.State = charts.desk.State { chart: charts.desk.Chart { symbol: "" }, small: true }
+    pub s: charts.desk.State = charts.desk.State { chart: charts.desk.Chart { symbol: "" }, small: true, web: true }
     top: ui.Scene<charts.desk.Msg> = ui.Scene.open<charts.desk.Msg>(4096, 390.0, 700.0)
     sheet: ui.Scene<charts.desk.Msg> = ui.Scene.open<charts.desk.Msg>(4096, 300.0, 300.0)
     letters: Letters = Letters {}
@@ -20,6 +20,10 @@ pub struct Phone {
     /// The sheet's size.
     room: charts.desk.Room = charts.desk.Room { w: 300.0, h: 300.0, zoom: 1.0 }
     touch: Touch = Touch {}
+    /// The page is used with a mouse, and with room for it gets the big layout. Then the keys held with it.
+    pub mouse: bool = false
+    pub shift: bool = false
+    pub ctrl: bool = false
     pub net: Net = Net {}
     /// The picture has to be drawn again.
     stale: bool = true
@@ -36,7 +40,7 @@ pub struct Phone {
     drawn_ms: i64 = 0
 }
 
-fn draw_top(s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw_small(s, mut v) }
+fn draw_top(s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { if s.small { charts.desk.draw_small(s, mut v) } else { charts.desk.draw(s, mut v) } }
 fn draw_over(s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw_sheet(s, mut v) }
 fn draw_photo(s: charts.desk.State, mut v: ui.View<charts.desk.Msg>) { charts.desk.draw_picture(s, mut v) }
 fn react(mut s: charts.desk.State, move m: charts.desk.Msg, move cmds: ui.Cmds<charts.desk.Msg>) -> ui.Cmds<charts.desk.Msg> {
@@ -117,7 +121,8 @@ fn Phone.scroll(mut p: Phone, sheet: bool, at: (f32, f32), dy: f32) {
 fn Phone.settle(mut p: Phone) {
     if !std.mem.replace(mut p.s.focus, false) { return }
     p.draw()
-    let (id, sheet) = if p.s.words is .Some(_) { (charts.desk.small_words_id(), false) } else { (charts.desk.small_find_id(), true) }
+    let (id, sheet) = if !p.s.small { (if p.s.words is .Some(_) { charts.desk.words_id() } else { charts.desk.find_id() }, false) }
+    else if p.s.words is .Some(_) { (charts.desk.small_words_id(), false) } else { (charts.desk.small_find_id(), true) }
     p.send(sheet, .Focus { id })
     p.writing = .Some((id, sheet))
 }
@@ -154,6 +159,8 @@ pub fn Phone.type_in(mut p: Phone, what: u32, text: str, now_ms: i64) {
     let .Some((id, sheet)) = p.writing else { return }
     if what == 2 {
         p.writing = .None
+        // A click on another box has already moved on to that one.
+        if !p.s.small && p.top.focused() == id { p.send(false, .Focus { id: ui.Id.none() }) }
         // The page's back button and a tap elsewhere end a drawing's text as Enter does.
         if p.s.words is .Some(_) { let _ = p.s.on(.EndWords) }
         p.stale = true
@@ -184,7 +191,9 @@ pub fn Phone.key(mut p: Phone, kind: u32, ch: u32, shift: bool, ctrl: bool, alt:
         if !(key is .Escape) { return }
         p.give_up()
     }
-    if key is .Escape { p.writing = .None }
+    // On a big screen a box may have a use for the key itself: the search for the arrows and Esc.
+    if p.s.small && key is .Escape { p.writing = .None }
+    if p.writing is .Some(x) && p.value_of(x.0, x.1) is .None { p.writing = .None }
     // Else Enter and Space would press the button that was tapped last.
     if p.writing is .None { p.send(false, .Focus { id: ui.Id.none() }) }
     // The shortcuts are drawn with the screen, which may be older than what a finger just did.
@@ -192,6 +201,10 @@ pub fn Phone.key(mut p: Phone, kind: u32, ch: u32, shift: bool, ctrl: bool, alt:
     p.send(false, .Key { key, mods: ui.Mods { cmd: ctrl, shift, opt: alt } })
     // What was pressed on a chart ends when a sheet comes over it.
     if p.s.covered() { p.give_up() }
+    if !p.s.small && key is .Escape {
+        p.writing = .None
+        p.send(false, .Focus { id: ui.Id.none() })
+    }
     p.settle()
     p.stale = true
 }
@@ -229,6 +242,14 @@ pub fn Phone.frame(mut p: Phone, w: f64, h: f64, now_ms: i64) -> (i64, bool) {
         p.s.h = h
         p.s.arrange()
         p.send(false, .Resize { width: w.to_f32(), height: h.to_f32() })
+    }
+    let small = charts.desk.small_for(w, p.mouse)
+    if small != p.s.small {
+        p.give_up()
+        p.writing = .None
+        p.touch.coast = .None
+        p.s.lay_out(small)
+        p.stale = true
     }
     let moves = p.go_on(took)
     if p.s.play() { p.stale = true }
@@ -393,7 +414,8 @@ pub fn Phone.file_came(mut p: Phone, script: bool, name: str, data: [u8], now_ms
     }
     try {
         let fresh = charts.desk.from_csv(name, data)?
-        fresh.small = true
+        fresh.small = p.s.small
+        fresh.web = true
         fresh.w = p.s.w
         fresh.h = p.s.h
         fresh.now_ms = now_ms

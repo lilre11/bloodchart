@@ -16,6 +16,12 @@ fn write(from: [u8], mut out: [u8]) -> u32 {
     from.len.to_u32()
 }
 
+/// Notes the keys that are held with the mouse.
+fn Phone.hold(mut p: Phone, mods: u32) {
+    p.shift = mods & 1 != 0
+    p.ctrl = mods & 2 != 0
+}
+
 /// Starts the program. `saved` is a JSON list of names and texts, `clocks` has the time and offset of
 /// each clock change, and `letters` how wide the letters are.
 @export("start")
@@ -35,12 +41,13 @@ pub fn start(at: u32, saved: [u8], clocks: [f64], letters: [f32], now: f64) {
 }
 
 /// Does what is due and draws. Returns how many milliseconds later it should be called again, with
-/// a million more when there is something new to paint.
+/// a million more when there is something new to paint. `mouse` is 1 on a computer.
 @export("frame")
-pub fn frame(at: u32, w: f64, h: f64, now: f64) -> u32 {
+pub fn frame(at: u32, w: f64, h: f64, mouse: u32, now: f64) -> u32 {
     provide { std.Unsafe } {
         let place = held(at)
         std.sync.Mutex.with(place[0], |mut all| {
+            all[0].mouse = mouse == 1
             let r = all[0].frame(w, h, now.to_i64())
             r.0.to_u32() + if r.1 { 1_000_000u32 } else { 0u32 }
         })
@@ -48,12 +55,13 @@ pub fn frame(at: u32, w: f64, h: f64, now: f64) -> u32 {
 }
 
 /// Fingers on the screen: `what` is 0 when one comes down, 1 when they move, 2 when the last one lets
-/// go and 3 when the phone took them away. `n` is how many there are.
+/// go and 3 when the phone took them away. `n` is how many there are, and `mods` the keys held, as in `key`.
 @export("touch")
-pub fn touch(at: u32, what: u32, n: u32, x: f32, y: f32, x2: f32, y2: f32, now: f64) {
+pub fn touch(at: u32, what: u32, n: u32, x: f32, y: f32, x2: f32, y2: f32, mods: u32, now: f64) {
     provide { std.Unsafe } {
         let place = held(at)
         std.sync.Mutex.with(place[0], |mut all| {
+            all[0].hold(mods)
             let second: Option<(f32, f32)> = if n > 1 { .Some((x2, y2)) } else { .None }
             match what {
                 0 => all[0].finger_down((x, y), second, now.to_i64())
@@ -75,11 +83,14 @@ pub fn wheel(at: u32, x: f32, y: f32, dy: f32, now: f64) {
 
 /// A mouse that isn't pressed is at a place of the screen, or with `on` 0 has left it.
 @export("hover")
-pub fn hover(at: u32, on: u32, x: f32, y: f32, now: f64) {
+pub fn hover(at: u32, on: u32, x: f32, y: f32, mods: u32, now: f64) {
     provide { std.Unsafe } {
         let place = held(at)
         let spot: Option<(f32, f32)> = if on == 1 { .Some((x, y)) } else { .None }
-        std.sync.Mutex.with(place[0], |mut all| all[0].hover(spot, now.to_i64()))
+        std.sync.Mutex.with(place[0], |mut all| {
+            all[0].hold(mods)
+            all[0].hover(spot, now.to_i64())
+        })
     }
 }
 

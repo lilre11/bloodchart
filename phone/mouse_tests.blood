@@ -1,0 +1,176 @@
+/// The big layout, which a wide page gets with a mouse: what the mouse does there, and its way back.
+namespace charts.phone
+
+const WIDE: (f64, f64) = (1280.0, 760.0)
+
+fn drawn(mut p: Phone, now: i64) { let _ = p.frame(WIDE.0, WIDE.1, now) }
+
+/// The page on a computer, with a chart.
+fn at_desk(saved: [(str, str)]) -> Phone {
+    let p = opened(saved)
+    p.mouse = true
+    drawn(mut p, NOW)
+    p
+}
+
+fn click(mut p: Phone, x: f32, y: f32, now: i64) {
+    p.hover(.Some((x, y)), now)
+    p.finger_down((x, y), .None, now)
+    p.finger_up(false, now + 40)
+    drawn(mut p, now + 50)
+}
+
+/// Where a text is on the screen.
+fn spot(p: Phone, name: str) -> (f32, f32) {
+    for x in texts(p) { if x.0 == name { return (x.1, x.2) } }
+    (-1.0, -1.0)
+}
+
+fn press_on(mut p: Phone, name: str, now: i64) -> bool {
+    let at = spot(p, name)
+    if at.0 < 0.0 { return false }
+    click(mut p, at.0, at.1, now)
+    true
+}
+
+test "only a wide page with a mouse gets the big layout, and it changes with the page" {
+    let p = opened([])
+    drawn(mut p, NOW)
+    assert p.s.small && shows(p, "More")
+    p.mouse = true
+    drawn(mut p, NOW + 1)
+    assert !p.s.small && p.s.side() > 0.0 && !shows(p, "More") && shows(p, "Paper") && shows(p, "15m") && shows(p, "Layouts")
+    // What is open shuts when the page gets narrow.
+    assert press_on(mut p, "Layouts", NOW + 100) && p.s.menu == .Layouts
+    let _ = p.frame(600.0, 760.0, NOW + 200)
+    assert p.s.small && p.s.menu == .Shut && !p.s.covered() && shows(p, "More") && p.s.chart.w == 600.0
+}
+
+test "buttons, and the timeframes, work with one click" {
+    let p = at_desk([])
+    assert press_on(mut p, "4h", NOW + 100) && p.s.chart.tf == .H4
+    assert press_on(mut p, "Paper", NOW + 1000) && p.s.tab == .Paper
+}
+
+test "the mouse moves the chart, its wheel zooms, and it shows the candle under it" {
+    let p = at_desk([])
+    let (was, wide) = (p.s.chart.cam.right, p.s.chart.cam.per_bar)
+    p.hover(.Some((500.0, 300.0)), NOW)
+    assert p.s.chart.at is .Some(at) && (at.0 + p.s.chart_corner(false).0.to_f32() - 500.0).abs() < 0.01
+    p.finger_down((500.0, 300.0), .None, NOW)
+    p.finger_move((600.0, 300.0), .None, NOW + 20)
+    p.finger_up(false, NOW + 40)
+    let there = p.s.chart.cam.right
+    assert there < was - 5.0
+    // Nothing goes on after a mouse lets go.
+    drawn(mut p, NOW + 60)
+    drawn(mut p, NOW + 200)
+    assert p.s.chart.cam.right == there
+    p.wheel((500.0, 300.0), -200.0, NOW + 300)
+    assert p.s.chart.cam.per_bar > wide
+    p.hover(.None, NOW + 400)
+    assert p.s.chart.at is .None
+}
+
+test "two clicks far apart in time aren't a double click" {
+    let p = at_desk([])
+    p.finger_down((500.0, 300.0), .None, NOW)
+    p.finger_move((650.0, 300.0), .None, NOW + 20)
+    p.finger_up(false, NOW + 40)
+    drawn(mut p, NOW + 50)
+    let there = p.s.chart.cam.right
+    click(mut p, 400.0, 300.0, NOW + 2000)
+    click(mut p, 400.0, 300.0, NOW + 4000)
+    assert p.s.chart.cam.right == there
+    click(mut p, 400.0, 300.0, NOW + 4150)
+    assert p.s.chart.cam.right > there
+}
+
+test "the right button opens the menu of a place on the chart, and presses nothing else" {
+    let p = at_desk([])
+    p.menu((500.0, 300.0), NOW)
+    drawn(mut p, NOW + 10)
+    assert p.s.fly is .Alert { .. } && p.s.held is .None
+    push_at(mut p, ESCAPE, NOW + 20)
+    assert p.s.fly == .Shut
+    let at = spot(p, "4h")
+    p.menu(at, NOW + 100)
+    assert p.s.chart.tf == .H1
+}
+
+fn push_at(mut p: Phone, kind: u32, now: i64) {
+    p.key(kind, 0, false, false, false, now)
+    drawn(mut p, now + 1)
+}
+
+test "Shift measures, and the keys held reach the chart" {
+    let p = at_desk([])
+    p.shift = true
+    p.finger_down((500.0, 300.0), .None, NOW)
+    p.finger_move((600.0, 250.0), .None, NOW + 20)
+    p.finger_up(false, NOW + 40)
+    assert p.s.chart.measure is .Some(_)
+}
+
+test "the search takes the keyboard, its arrows and Esc" {
+    let p = at_desk([])
+    p.key(0, 47, false, false, false, NOW)
+    drawn(mut p, NOW + 1)
+    assert p.s.find == .Some("") && p.field() is .Some(_)
+    p.type_in(0, "e", NOW + 10)
+    drawn(mut p, NOW + 11)
+    assert p.s.find == .Some("e") && p.field() is .Some(_)
+    push_at(mut p, DOWN_KEY, NOW + 20)
+    // Without a list of pairs there is nothing to go through, but it doesn't open another pair either.
+    assert p.s.chart.symbol == "BTCUSDT" && p.s.find is .Some(_)
+    push_at(mut p, ESCAPE, NOW + 30)
+    assert p.s.find is .None && p.field() is .None
+}
+
+test "a click in a box writes there, and a click elsewhere ends that" {
+    let p = at_desk([])
+    assert press_on(mut p, "Price for BTCUSDT", NOW)
+    let f = p.field() ?? fail std.Malformed { at: 0 }
+    assert f.0.x > 1000.0 && f.3 == 2
+    p.type_in(0, "130", NOW + 100)
+    p.type_in(1, "", NOW + 110)
+    assert p.s.alerts.len() == 1 && p.s.alerts[0].price == 130.0
+    click(mut p, 500.0, 300.0, NOW + 1000)
+    p.type_in(2, "", NOW + 1050)
+    assert p.field() is .None
+    push_at(mut p, DOWN_KEY, NOW + 1100)
+    assert p.s.chart.want is .Some(_) || p.s.chart.symbol != "BTCUSDT"
+}
+
+test "files are chosen from the panel and the indicators, and there are no candles to clear" {
+    let p = at_desk([])
+    assert !shows(p, "Clear saved candles") && press_on(mut p, "Open a CSV file with candles", NOW)
+    let asks = asked(mut p, "choose")
+    assert asks.len() == 1 && asks[0].name == "candles"
+    assert press_on(mut p, "Indicators", NOW + 1000) && press_on(mut p, "Add a Lua indicator from a file", NOW + 2000)
+    assert asked(mut p, "choose")[0].name == "script"
+    p.file_came(true, "mid.lua", std.bytes.of_str("function bar(o, h, l, c, v, t) return (h + l) / 2 end")[0..], NOW + 2100)
+    drawn(mut p, NOW + 2110)
+    assert p.s.chart.scripts.len() == 1 && shows(p, "Lua: mid")
+    p.file_came(false, "a.csv", std.bytes.of_str("time,open,high,low,close\n2026-12-01,1,2,0.5,1.5\n2026-12-02,1,2,0.5,1.5\n")[0..], NOW + 3000)
+    drawn(mut p, NOW + 3010)
+    assert p.s.chart.file && !p.s.small && p.s.side() > 0.0
+}
+
+test "two fingers on a big touch screen zoom the chart" {
+    let p = at_desk([])
+    let wide = p.s.chart.cam.per_bar
+    p.finger_down((500.0, 300.0), .None, NOW)
+    p.finger_down((500.0, 300.0), .Some((550.0, 300.0)), NOW + 10)
+    p.finger_move((450.0, 300.0), .Some((600.0, 300.0)), NOW + 50)
+    p.finger_up(false, NOW + 100)
+    assert p.s.chart.cam.per_bar > wide * 1.5 && p.s.held is .None
+}
+
+test "what a scanned code asks shows in the panel, also one that was put away" {
+    let p = at_desk([("tools", "{\"side_off\":true}")])
+    assert p.s.side() == 0.0
+    p.scanned("a.example/0123456789abcdef", NOW)
+    drawn(mut p, NOW + 1)
+    assert p.s.side() > 0.0 && shows(p, "Connect this browser?")
+}

@@ -1,4 +1,4 @@
-/// What fingers on the screen mean.
+/// What fingers on the screen mean, and a mouse. In the big layout both do what a mouse does on Windows.
 namespace charts.phone
 
 /// A finger that moves less than this hasn't moved.
@@ -92,6 +92,33 @@ fn Phone.on_panel(p: Phone, at: (f32, f32)) -> bool {
     false
 }
 
+/// What a message from the big layout means with the keys that are held, or with the right button. Blood's
+/// windows know those by themselves, but a scene only hears of a left button without keys.
+fn meant(move m: charts.desk.Msg, shift: bool, ctrl: bool, second: bool) -> charts.desk.Msg {
+    match move m {
+        .On { right, act: .Grab { x, y, clicks, .. } } => .On { right, act: if second { .AlertAt { x, y } } else { .Grab { x, y, clicks, shift, ctrl } } }
+        .On { right, act: .Move { x, y, .. } } => .On { right, act: .Move { x, y, shift, ctrl } }
+        .On { right, act: .Drop } => if second { .Stay } else { .On { right, act: .Drop } }
+        other => move other
+    }
+}
+
+/// Sends what a mouse does to the big layout, with its right button if `second`.
+fn Phone.point(mut p: Phone, ev: ui.Input, second: bool) {
+    let (shift, ctrl) = (p.shift, p.ctrl)
+    // By this it tells two clicks from a double one.
+    if ev is .Down { .. } { p.send(false, .Tick { now_ns: std.num.max<i64>(p.s.now_ms, 0).to_u64() * 1_000_000 }) }
+    p.top.input_with(mut p.s, ev, draw_top, { mut s, move m, move cmds => react(mut s, meant(move m, shift, ctrl, second), move cmds) })
+    p.stale = true
+}
+
+/// After a click, the keyboard writes in the box that has the focus, if one has it.
+fn Phone.follow_focus(mut p: Phone) {
+    let id = p.top.focused()
+    p.writing = if p.value_of(id, false) is .Some(_) { .Some((id, false)) } else { .None }
+    p.settle()
+}
+
 /// One finger came down at `a`, or a second one at `b`.
 pub fn Phone.finger_down(mut p: Phone, a: (f32, f32), b: Option<(f32, f32)>, now_ms: i64) {
     p.s.now_ms = now_ms
@@ -113,6 +140,12 @@ pub fn Phone.finger_down(mut p: Phone, a: (f32, f32), b: Option<(f32, f32)>, now
     p.touch.since_ms = now_ms
     p.touch.last_ms = now_ms
     p.touch.speed = (0.0, 0.0)
+    if !p.s.small {
+        p.touch.mode = .Press { sheet: false }
+        p.point(.Move { x: a.0, y: a.1 }, false)
+        p.point(.Down { x: a.0, y: a.1 }, false)
+        return
+    }
     if p.s.covered() {
         let (left, top, zoom) = p.sheet_place()
         if a.1 < top || a.0 < left || a.0 >= left + p.room.w.to_f32() * zoom {
@@ -173,6 +206,13 @@ pub fn Phone.finger_move(mut p: Phone, a: (f32, f32), b: Option<(f32, f32)>, now
         p.touch.at = mid
         return
     }
+    if !p.s.small {
+        if p.touch.mode is .Press { .. } {
+            p.touch.at = a
+            p.point(.Move { x: a.0, y: a.1 }, false)
+        }
+        return
+    }
     let (dx, dy) = (a.0 - p.touch.at.0, a.1 - p.touch.at.1)
     if !p.touch.moved {
         if far(a, p.touch.from) < STILL { return }
@@ -209,6 +249,13 @@ pub fn Phone.finger_up(mut p: Phone, lost: bool, now_ms: i64) {
     }
     let (mode, a) = (p.touch.mode, p.touch.at)
     p.touch.mode = .Idle
+    if !p.s.small {
+        if mode is .Press { .. } {
+            p.point(.Up { x: a.0, y: a.1 }, false)
+            p.follow_focus()
+        }
+        return
+    }
     let thrown = p.touch.moved && now_ms - p.touch.last_ms < 60
     match mode {
         .Press { sheet } => p.press(sheet, p.touch.from, false)
@@ -258,6 +305,10 @@ pub fn Phone.finger_up(mut p: Phone, lost: bool, now_ms: i64) {
 pub fn Phone.wheel(mut p: Phone, at: (f32, f32), dy: f32, now_ms: i64) {
     p.s.now_ms = now_ms
     p.touch.coast = .None
+    if !p.s.small {
+        p.point(.Wheel { x: at.0, y: at.1, dy, precise: true }, false)
+        return
+    }
     if p.s.covered() {
         if at.1 >= p.sheet_place().1 { p.scroll(true, at, -dy) }
         return
@@ -274,6 +325,11 @@ pub fn Phone.wheel(mut p: Phone, at: (f32, f32), dy: f32, now_ms: i64) {
 pub fn Phone.hover(mut p: Phone, at: Option<(f32, f32)>, now_ms: i64) {
     if !(p.touch.mode is .Idle) { return }
     p.s.now_ms = now_ms
+    if !p.s.small {
+        let (x, y) = at ?? (-50.0, -50.0)
+        p.point(.Move { x, y }, false)
+        return
+    }
     if std.mem.replace(mut p.touch.over, false) {
         p.chart_act(false, .Leave)
         p.chart_act(true, .Leave)
@@ -289,7 +345,17 @@ pub fn Phone.hover(mut p: Phone, at: Option<(f32, f32)>, now_ms: i64) {
 /// there, or ends or puts down what is being drawn, as on Windows.
 pub fn Phone.menu(mut p: Phone, at: (f32, f32), now_ms: i64) {
     // While something is pressed, that goes on.
-    if !(p.touch.mode is .Idle) || p.s.covered() || p.on_panel(at) { return }
+    if !(p.touch.mode is .Idle) { return }
+    if !p.s.small {
+        p.s.now_ms = now_ms
+        p.point(.Move { x: at.0, y: at.1 }, true)
+        p.point(.Down { x: at.0, y: at.1 }, true)
+        // Only the charts have a use for this button. Anything else is let go without a click.
+        p.point(.Cancel, true)
+        p.follow_focus()
+        return
+    }
+    if p.s.covered() || p.on_panel(at) { return }
     let .Some(on) = p.s.chart_under(at.0.to_f64(), at.1.to_f64()) else { return }
     p.s.now_ms = now_ms
     p.touch.coast = .None
