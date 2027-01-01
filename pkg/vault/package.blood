@@ -1,0 +1,9 @@
+/// Keeps a text so that only this Windows account can read it.
+Package {
+    name: "charts.vault"
+    caps: []
+    ffi: Ffi {
+        symbols: ["charts_seal", "charts_unseal"]
+        windows: Link { c_sources: ["vault.c"], libs: ["crypt32"] }
+    }
+}

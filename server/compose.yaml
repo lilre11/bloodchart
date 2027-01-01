@@ -3,7 +3,8 @@ services:
     build: .
     init: true
     restart: unless-stopped
-    ports: ["8787:8787"]
+    # Only this computer reaches it. Put Tailscale or a web server with https in front.
+    ports: ["127.0.0.1:8787:8787"]
     volumes: ["data:/data"]
 volumes:
   data:

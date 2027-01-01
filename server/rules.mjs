@@ -193,9 +193,11 @@ function ago(ms) {
   return hours < 48 ? `${hours} hours` : `${Math.round(hours / 24)} days`;
 }
 
-/** The phone message for an alert that went off. */
-export function message(a, now) {
+/** The phone message for an alert that went off. A `hidden` one doesn't say which. */
+export function message(a, now, hidden = false) {
   const what = a.tf ? `${a.tf} closed ${a.above ? "above" : "below"} the ${a.about || "line"}, ${show(a.price)}` : `${a.above ? "rose" : "fell"} to ${show(a.price)}`;
   const late = now - a.fired_ms;
-  return { title: `${a.symbol} ${what}`, message: late > 3 * MINUTE ? `Late: this was about ${ago(late)} ago.` : "Your alert in Blood Charts went off." };
+  const when = late > 3 * MINUTE ? `Late: this was about ${ago(late)} ago.` : "";
+  if (hidden) return { title: "An alert went off", message: `${when} Open Blood Charts to see which one.`.trim() };
+  return { title: `${a.symbol} ${what}`, message: when || "Your alert in Blood Charts went off." };
 }

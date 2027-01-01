@@ -1,6 +1,6 @@
 # Alarm server
 
-Watches your Blood Charts alerts while the app is closed, and sends a message to your phone when one goes off. It also keeps the alerts the same on all your devices. It is optional: without it, alerts go off while the app is open. It needs Blood Charts 1.4.0 or newer.
+Watches your Blood Charts alerts while the app is closed, and sends a message to your phone when one goes off. It also keeps the alerts the same on all your devices. It is optional: without it, alerts go off while the app is open. It needs Blood Charts 1.7.0 or newer.
 
 You run it yourself, on anything that stays on: an old PC, a Raspberry Pi, a home server or a rented one. Nobody else is involved except Binance, for the prices, and [ntfy](https://ntfy.sh), which brings the messages.
 
@@ -19,33 +19,50 @@ docker compose up -d --build
 docker compose exec alarms node server.mjs link
 ```
 
-Either way it shows a **topic** and a **link**. To see them again, run `node server.mjs link`.
+Either way it shows a **topic** and a **link**. The link connects one device, once, within an hour. Run `node server.mjs link` for a new one, with `docker compose exec alarms` before it in Docker.
 
 **2. On your phone,** install the [ntfy app](https://ntfy.sh/docs/subscribe/phone/) and subscribe to the topic.
 
-**3. In Blood Charts,** open **Alarm server** under the alerts. Paste the link with your server's address in place of `ADDRESS`, such as `http://192.168.1.5:8787/#…`, and choose **Connect**. Then try **Send a test message**.
+**3. In Blood Charts,** open **Alarm server** under the alerts. Paste the link with your server's [`https` address](#the-https-address) in place of `ADDRESS`, and choose **Connect**. On the server's own computer, `http://127.0.0.1:8787/#…` works too. Then try **Send a test message**. Make a new link for each device.
 
-All PCs and phones that connect share one list of alerts. What you add, delete or dismiss on one changes on the others within about 15 seconds, or when the app is next opened there. Devices with Blood Charts 1.6 or older each keep a list of their own, up to ten of them.
+All PCs and phones that connect share one list of alerts. What you add, delete or dismiss on one changes on the others within about 15 seconds, or when the app is next opened there. Up to ten devices can connect.
 
-After you update the server, restart the app on your devices so that they start sharing. Connecting a device adds its alerts to the shared list, so the same alert made on two devices before is there twice. Delete one of them.
+Connecting a device adds its alerts to the shared list, so the same alert made on two devices before is there twice. Delete one of them.
 
-## The phone version, and away from home
+## The https address
 
-The web page can only talk to a server with `https`. Two ways to get that:
+Without `https`, others on the way could read your alerts and the device's key, so the app refuses to connect. A new server can only be reached from its own computer until you put one of these in front:
 
-- **[Tailscale](https://tailscale.com)**, without opening anything to the internet. With it on the server and on your phone, run `tailscale serve --bg 8787` on the server. Use the `https://….ts.net` address that it shows. Your browser may ask whether the page may reach your local network: allow it.
+- **[Tailscale](https://tailscale.com)**, without opening anything to the internet. With it on the server and on your phone, run `tailscale serve --bg 8787` on the server. Use the `https://….ts.net` address that it shows, on the PC too. Your browser may ask whether the page may reach your local network: allow it.
 - **Your own domain**, with a web server such as [Caddy](https://caddyserver.com) in front: `caddy reverse-proxy --from alarms.example.com --to localhost:8787`.
 
-Don't open port 8787 to the internet itself. Without `https`, others on the way can read the key.
+Don't open port 8787 to the internet itself. Tailscale is the safer one, because only your own devices reach the server at all.
+
+## Keep it safe
+
+- **Each device has a key of its own.** `node server.mjs devices` shows them, and `node server.mjs remove NAME` ends the access of one that you lost, without touching the others. Its alerts stay on your other devices. The server only keeps a hash of each key.
+- **A link that wasn't used yet** lets anyone connect who has it, and then see and change your alerts. Don't share it or a picture of it. A new link ends the one before.
+- **The topic** lets anyone read your messages, and so can whoever runs the ntfy server. New servers therefore send messages that don't say which alert went off. For messages with the pair and the price, set `private` to `false`, if possible with your own ntfy server.
+- **On a PC** the key is kept so that only your Windows account can read it. On a phone it is in the browser's storage for the page, which has no such protection. A program that runs as you on the PC, or someone with your unlocked phone, can get at the alerts. Remove that device then.
+- **The phone page** comes from GitHub. Whoever controls its account could change the page and use your device's key.
+
+### A server from before 1.7
+
+It had one key for all devices. That still works for devices with an older Blood Charts, but they don't share alerts, and the key lets anyone who has it change those devices' lists. To close this:
+
+1. Update the server and Blood Charts on all devices.
+2. On each device choose **Disconnect**, then connect with a new link.
+3. In `config.json` delete `key`, set `host` to `"127.0.0.1"` (not in Docker) and `private` to `true`, and restart the server.
+
+With Docker, the new `compose.yaml` only lets the server's own computer in. Older devices that used its address at home then can't reach it any more.
 
 ## Good to know
 
-- **Keep the link and the topic to yourself.** The link lets anyone change your alerts, and the topic lets anyone read your messages.
 - **It watches Binance only.** Alerts on Istanbul and US stocks from Yahoo are shared too, but still need the app open on one of your devices. When one goes off there, you get the message as well.
 - **Prices missed** while the server was off or offline are checked when it is back, up to about two weeks. The message then says that it is late.
 - **Drawings:** it knows the lines as they were when the app was last open on the device you drew them on. Your other devices show the alert and its price, but not the line.
 - **Is it working?** The app shows under the alerts whether the server watches them, and why not. The server can't tell you when it is off itself.
-- **A device you no longer have:** choose **Disconnect** there first, while the server is on. Its alerts stay for your other devices, until the last one disconnects. If that isn't possible, stop the server, delete `state.json` in its data folder and start it again. Your other devices send their alerts again within a minute, once the app is open there.
+- **A device you no longer have:** choose **Disconnect** there first, while the server is on. Its alerts stay for your other devices, until the last one disconnects. If that isn't possible, [remove it](#keep-it-safe) on the server.
 
 ## Settings
 
@@ -53,10 +70,11 @@ They are in `config.json`, in the folder `data` beside the server, or in the Doc
 
 | Name | What it is |
 |---|---|
-| `key` | The part of the link after `#` |
+| `key` | Only on servers from before 1.7: the one key of devices with an older Blood Charts |
+| `private` | `true` for messages that don't say which alert went off, as on new servers |
 | `topic` | The ntfy topic |
 | `port` | 8787, unless you change it. With Docker, change the first number under `ports` in `compose.yaml` instead. |
-| `host` | The address it listens on, all of them unless you set it. Use `"127.0.0.1"` behind Caddy or Tailscale on the same computer, so that nothing else reaches it directly. Leave it out with Docker. |
+| `host` | The address it listens on, `"127.0.0.1"` on new servers, so that only what runs on the same computer reaches it, such as Tailscale or Caddy. Empty is all of them. In Docker, `compose.yaml` decides this instead. |
 | `ntfy` | Your own ntfy server, such as `https://ntfy.example.com` |
 | `ntfy_token` | An access token, if your topic needs one |
 | `spot` | Where Binance's spot prices come from. If your country can't reach Binance's usual address: `{"rest": "https://data-api.binance.vision/api/v3", "live": "wss://data-stream.binance.vision"}` |
@@ -65,11 +83,12 @@ They are in `config.json`, in the folder `data` beside the server, or in the Doc
 
 `rules.mjs` decides when an alert goes off, with the same rules as [`pkg/alerts`](../pkg/alerts/alerts.blood); keep them the same. `server.mjs` does the rest. There are no packages to install. Run the tests with `node --test server.test.mjs`.
 
-Every request but `GET /` needs the header `Authorization: Bearer KEY`.
+Every request but `GET /` needs the header `Authorization: Bearer KEY`, with the key of that device. It only gets at its own NAME. `devices.json` has the hashes of the keys.
 
 | Request | Does |
 |---|---|
+| `POST /join` | With the code of a link as the key and `{"name": "NAME"}`: answers with the device's own `key`. The code then no longer works. |
 | `PUT /shared/NAME` | Adds a device's alerts to the shared list, `{"alerts": […], "gone": […]}`. Each has a `uid`, and `gone` has the `uid` of those deleted there. The answer has the whole list in `alerts`, those of this device that were deleted elsewhere in `gone`, and `why` and `busy` as below. |
-| `PUT /alerts/NAME` | For Blood Charts 1.6 and older: replaces a device's own list, `{"alerts": […]}`. The answer's `why` is empty, or says why they aren't watched. `busy` means that it is still connecting to Binance. |
-| `DELETE /alerts/NAME` | Forgets the device |
+| `PUT /alerts/NAME` | For Blood Charts 1.6 and older, with the one key of older servers: replaces a device's own list, `{"alerts": […]}`. The answer's `why` is empty, or says why they aren't watched. `busy` means that it is still connecting to Binance. |
+| `DELETE /alerts/NAME` | Forgets the device and its key |
 | `POST /test` | Sends a test message |

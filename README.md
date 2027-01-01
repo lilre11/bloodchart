@@ -149,7 +149,8 @@ Times are UTC: a date, a date and time, or Unix seconds or milliseconds. Prices 
 ## Your data
 
 - **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. **Clear saved candles** at the bottom of the Watchlist tab clears cached candles while keeping your settings, drawings, alerts and paper account. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
-- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. If you connect it to [your own alarm server](server/README.md), it sends your alerts there and gets those of your other devices. It connects to nothing else. It has no accounts, keys, ads or tracking.
+- **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. If you connect it to [your own alarm server](server/README.md), it sends your alerts there and gets those of your other devices, only over `https`. It connects to nothing else. It has no accounts, keys, ads or tracking.
+- **The key of your alarm server** is the only secret that the app keeps. On Windows only your own account can read it. In the phone's browser it isn't encrypted.
 - **One window saves.** A second window on the same file still works, but says "Not saving" and keeps nothing.
 
 ## Build it
@@ -199,7 +200,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | 200,000 candles with 8 indicators, moving and zooming | Half of the frames under 5.6 ms, the pace of the 180 Hz screen, and 99% under 8.6 ms, on one PC with integrated graphics |
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
 | Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
-| Automated tests | 403 pass, and 57 for the alarm server |
+| Automated tests | 409 pass, and 62 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 
@@ -217,7 +218,7 @@ The details are in [the plan](docs/PLAN.md).
 |---|---|
 | `app/` | The Windows app around the shared program: its window, downloads and storage, and three command-line tools: `record`, `values` and `luavalues` |
 | `pkg/desk/` | The program itself, the same on Windows and the phone: what you can do, and how it looks, with the widgets and dark colours of Blood's own UI package |
-| `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage, the price sources (`market`) and downloading from them (`feed`) |
+| `pkg/` | One package each for candles, indicators, chart geometry, alerts, paper trading, Lua scripts, storage, protecting the saved key (`vault`, with a little C), the price sources (`market`) and downloading from them (`feed`) |
 | `phone/` | The phone version around the shared program: touches, prices and painting as a package, the web page, and the relay for stocks (`worker/`) |
 | `server/` | The optional [alarm server](server/README.md), in JavaScript for Node |
 | `examples/` | Lua indicators and a sample CSV file |

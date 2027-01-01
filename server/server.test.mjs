@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { MINUTE, check, level, merge, message, opening, readAlerts, readGone, share } from "./rules.mjs";
-import { start } from "./server.mjs";
+import { newLink, removeDevice, start } from "./server.mjs";
 
 const bar = (m, low, high, close, closed) => ({ open_ms: m * MINUTE, high, low, close, closed });
 const flat = (price) => ({ a_ms: 0, a: price, b_ms: 1, b: price, log: false });
@@ -461,30 +461,42 @@ test("guessing keys is slowed down, but the right key always gets in", async (t)
   assert.equal((await guess()).code, 429);
 });
 
-test("the first run makes up a key and a topic, and a weak key is refused", async (t) => {
+test("the first run makes up a topic and a link and is closed to others, and a weak key is refused", async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "alarms-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, "config.json");
   writeFileSync(file, JSON.stringify({ key: "short", topic: "t", port: 0 }));
   await assert.rejects(start(dir), /"key"/);
   rmSync(file);
-  const shown = t.mock.method(console, "log", () => {});
+  const lines = [];
+  const shown = t.mock.method(console, "log", (...x) => lines.push(x.join(" ")));
   // The usual port may be taken here, and then it still has its settings.
   await start(dir).then((app) => app.stop(), () => {});
   shown.mock.restore();
   const made = JSON.parse(readFileSync(file, "utf8"));
-  assert.match(made.key, /^[0-9a-f]{48}$/);
+  assert.deepEqual([made.key, made.host, made.private], [undefined, "127.0.0.1", true]);
+  assert.match(lines.join(), /https:\/\/ADDRESS\/#[0-9a-f]{48}/);
   assert.match(made.topic, /^charts-[0-9a-f]{24}$/);
 });
 
+/** Connects a device with a new link. */
+async function join(ask, dir, name) {
+  const r = await ask("POST", "/join", { name }, newLink(dir));
+  assert.equal(r.code, 200);
+  return r.key;
+}
 /** Two devices on one server, which send what they have as the app does. */
-const sharer = (ask) => async (name, alerts, gone = []) => {
-  for (;;) { const r = await ask("PUT", `/shared/${name}`, { alerts, gone }); if (!r.busy) return r; await pause(10); }
-};
+function sharer(ask, dir) {
+  const keys = {};
+  return async (name, alerts, gone = []) => {
+    keys[name] ??= await join(ask, dir, name);
+    for (;;) { const r = await ask("PUT", `/shared/${name}`, { alerts, gone }, keys[name]); if (!r.busy) return Object.assign(r, { key: keys[name] }); await pause(10); }
+  };
+}
 
 test("devices have the same alerts, and one price gives one message", async (t) => {
-  const { f, ask, restart } = await rig(t);
-  const put = sharer(ask);
+  const { f, dir, ask, restart } = await rig(t);
+  const put = sharer(ask, dir);
   await put("pc", [ours("a")]);
   const got = await put("phone", [ours("b", { symbol: "ETHUSDT", price: 50 })]);
   assert.deepEqual([got.code, got.why, got.alerts.map((a) => a.uid), got.gone], [200, "", ["a", "b"], []]);
@@ -502,38 +514,102 @@ test("devices have the same alerts, and one price gives one message", async (t) 
 });
 
 test("stocks are shared but not watched", async (t) => {
-  const { f, ask } = await rig(t);
-  const r = await sharer(ask)("pc", [ours("a", { symbol: "THYAO.IS" })]);
+  const { f, dir, ask } = await rig(t);
+  const r = await sharer(ask, dir)("pc", [ours("a", { symbol: "THYAO.IS" })]);
   assert.deepEqual([r.why, r.alerts[0].from_ms, f.paths], ["", 0, []]);
 });
 
 test("a device that leaves doesn't take the shared alerts along, but the last one does", async (t) => {
-  const { ask, saved } = await rig(t);
-  const put = sharer(ask);
-  await put("pc", [ours("a")]);
-  await put("phone", []);
-  await ask("DELETE", "/alerts/pc");
+  const { dir, ask, saved } = await rig(t);
+  const put = sharer(ask, dir);
+  const { key } = await put("pc", [ours("a")]);
+  const phone = (await put("phone", [])).key;
+  await ask("DELETE", "/alerts/pc", undefined, key);
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: [] }, key)).code, 401);
   assert.equal((await put("phone", [])).alerts.length, 1);
-  await ask("DELETE", "/alerts/phone");
-  await until(() => saved().shared.alerts.length === 0, "forgotten");
-});
-
-test("a device that is updated moves its list into the shared one", async (t) => {
-  const { f, ask, put, saved } = await rig(t);
-  await put([make()], "pc");
-  f.live("BTCUSDT", now(), 90, 101, 101);
-  await until(() => f.sent.length === 1, "message");
-  const r = await sharer(ask)("pc", [ours("a")]);
-  assert(r.alerts[0].fired_ms > 0);
-  await pause(50);
-  assert.deepEqual([saved().lists, f.sent.length], [{}, 1]);
+  await ask("DELETE", "/alerts/phone", undefined, phone);
+  assert.deepEqual([saved().shared.alerts, saved().heard], [[], {}]);
 });
 
 test("the shared list has its limits", async (t) => {
-  const { ask } = await rig(t);
+  const { dir, ask } = await rig(t);
   const many = (p) => Array.from({ length: 150 }, (_, i) => ours(`${p}${i}`));
-  assert.equal((await ask("PUT", "/shared/pc", { alerts: many("a") })).code, 200);
-  assert.equal((await ask("PUT", "/shared/phone", { alerts: many("b") })).code, 409);
-  assert.equal((await ask("PUT", "/shared/pc", { alerts: [make()] })).code, 400);
-  assert.equal((await ask("PUT", "/shared/pc", { alerts: [] }, "x".repeat(16))).code, 401);
+  const pc = await join(ask, dir, "pc"), phone = await join(ask, dir, "phone");
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: many("a") }, pc)).code, 200);
+  assert.equal((await ask("PUT", "/shared/phone", { alerts: many("b") }, phone)).code, 409);
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: [make()] }, pc)).code, 400);
+});
+
+test("a link works once, for an hour, and only for connecting", async (t) => {
+  const { dir, ask } = await rig(t);
+  const code = newLink(dir);
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: [] }, code)).code, 401);
+  assert.equal((await ask("POST", "/test", undefined, code)).code, 401);
+  assert.equal((await ask("POST", "/join", { name: "../x" }, code)).code, 400);
+  // Two that ask at the same moment.
+  const both = await Promise.all(["pc", "thief"].map((name) => ask("POST", "/join", { name }, code)));
+  assert.deepEqual(both.map((r) => r.code).sort(), [200, 401]);
+  assert.equal((await ask("POST", "/join", { name: "late" }, code)).code, 401);
+  assert.equal((await ask("POST", "/join", { name: "old" }, newLink(dir, Date.now() - 61 * MINUTE))).code, 401);
+  // A new link ends the one before.
+  const first = newLink(dir);
+  newLink(dir);
+  assert.equal((await ask("POST", "/join", { name: "x" }, first)).code, 401);
+});
+
+test("a device only gets at itself, and can be removed without the others", async (t) => {
+  const { dir, ask } = await rig(t);
+  const put = sharer(ask, dir);
+  const pc = (await put("pc", [ours("a")])).key, phone = (await put("phone", [])).key;
+  assert.notEqual(pc, phone);
+  assert.equal((await ask("PUT", "/shared/phone", { alerts: [] }, pc)).code, 404);
+  assert.equal((await ask("DELETE", "/alerts/phone", undefined, pc)).code, 404);
+  assert.equal((await ask("POST", "/join", { name: "x" }, pc)).code, 404);
+  assert(removeDevice(dir, "phone") && !removeDevice(dir, "phone") && !removeDevice(dir, "constructor"));
+  assert.equal((await ask("PUT", "/shared/phone", { alerts: [] }, phone)).code, 401);
+  assert.equal((await put("pc", [])).alerts.length, 1);
+});
+
+test("the files on the server let nobody in", async (t) => {
+  const { dir, ask, restart } = await rig(t);
+  const code = newLink(dir);
+  const text = () => ["state.json", "devices.json"].map((f) => readFileSync(path.join(dir, f), "utf8")).join();
+  assert(!text().includes(code));
+  const { key } = await ask("POST", "/join", { name: "pc" }, code);
+  const { hash } = JSON.parse(readFileSync(path.join(dir, "devices.json"), "utf8")).devices.pc;
+  assert(!text().includes(key));
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: [] }, hash)).code, 401);
+  await restart();
+  assert.equal((await ask("PUT", "/shared/pc", { alerts: [] }, key)).code, 200);
+});
+
+test("the one key of older servers can't see or change what is shared", async (t) => {
+  const { dir, ask } = await rig(t);
+  const put = sharer(ask, dir);
+  await put("pc", [ours("a")]);
+  for (const [method, url] of [["PUT", "/shared/pc"], ["PUT", "/shared/new"], ["POST", "/join"]]) {
+    const r = await ask(method, url, { alerts: [], name: "x" });
+    assert.deepEqual([r.code, r.alerts], [404, undefined]);
+  }
+  await ask("DELETE", "/alerts/pc");
+  assert.equal((await put("pc", [])).alerts.length, 1);
+});
+
+test("a private message doesn't say which alert it was", async (t) => {
+  const { f, put } = await rig(t, { private: true });
+  await put([make()]);
+  f.live("BTCUSDT", now(), 90, 101, 101);
+  await until(() => f.sent.length === 1, "message");
+  assert.deepEqual([f.sent[0].title, f.sent[0].message], ["An alert went off", "Open Blood Charts to see which one."]);
+  assert(!/BTC|100/.test(JSON.stringify(f.sent[0])));
+});
+
+test("lists that came with the old key go when that is taken away", async (t) => {
+  const { dir, put, saved, restart } = await rig(t);
+  await put([make()]);
+  await restart(() => {
+    const { key, ...rest } = JSON.parse(readFileSync(path.join(dir, "config.json"), "utf8"));
+    writeFileSync(path.join(dir, "config.json"), JSON.stringify(rest));
+  });
+  assert.deepEqual(saved().lists, {});
 });

@@ -1,0 +1,34 @@
+/// Keeps a text so that only this Windows account can read it, for the key of the user's alarm server in
+/// `charts.db`. A copy of that file is no use on another PC or to another user. It doesn't help against a
+/// program that runs as the same user.
+namespace charts.vault
+
+/// What a sealed text starts with. Settings from older versions don't, and are read as they are.
+const MARK: str = "sealed:"
+/// Room for what Windows adds.
+const EXTRA: u64 = 4096
+
+pub shareable extern service Dpapi {
+    fn seal(text: [u8], mut to: [u8]) -> i64 = "charts_seal";
+    fn unseal(sealed: [u8], mut to: [u8]) -> i64 = "charts_unseal";
+}
+
+/// The text so that only this Windows account can read it, or `None` if Windows refuses.
+pub fn seal(text: str) -> Option<str> needs { Dpapi } {
+    let to: Vec<u8> = Vec.zeroed_u8(text.len() + EXTRA)
+    let n = Dpapi.seal(std.bytes.of_str(text), mut to[0..])
+    if n <= 0 { return .None }
+    .Some("$MARK${std.enc.base64_str(to[0..n.to_u64()], .Standard)}")
+}
+
+/// What was sealed, or the text itself if it never was. `None` on another PC or for another user.
+pub fn unseal(text: str) -> Option<str> needs { Dpapi } {
+    if !text.starts_with(MARK) { return .Some(text.clone()) }
+    try {
+        let sealed = std.enc.base64_decode_vec(std.bytes.of_str(text[MARK.len()..text.len()]), .Standard)?
+        let to: Vec<u8> = Vec.zeroed_u8(sealed.len() + EXTRA)
+        let n = Dpapi.unseal(sealed[0..], mut to[0..])
+        if n <= 0 { return .None }
+        .Some(std.text.from_utf8_slice(to[0..n.to_u64()])?)
+    } catch { _ => .None }
+}

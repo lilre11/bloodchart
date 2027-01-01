@@ -22,10 +22,10 @@ pub struct Server { pub address: str = "", pub key: str = "", pub name: str = ""
 @derive(Eq, Show)
 pub struct Post { pub method: str, pub url: str, pub key: str, pub body: str = "" }
 
-/// What a request is about: the alerts, by what they wait for, a message to try, or goodbye. The answer to
-/// an old one doesn't matter any more.
+/// What a request is about: connecting, the alerts, by what they wait for, a message to try, or goodbye. The
+/// answer to an old one doesn't matter any more.
 @derive(Eq, Show)
-enum Parcel { Alerts(str), Test, Bye, Old }
+enum Parcel { Join, Alerts(str), Test, Bye, Old }
 
 /// What is saved about alarm servers: the one in use, those that must still forget this device, and the
 /// shared alerts that were deleted here and that the one in use hasn't heard of.
@@ -35,6 +35,8 @@ pub struct Servers { pub now: Server = Server {}, pub leaving: Vec<Server> = [],
 /// What passes between the program and the alarm server.
 pub struct Courier {
     server: Server = Server {}
+    /// The server in a link that is being exchanged for a key of this device's own, with the link's code.
+    joining: Option<Server> = .None
     /// The link being written, why it can't be used, and whether the settings are open.
     link: str = ""
     link_why: str = ""
@@ -77,10 +79,12 @@ fn Courier.deleted(mut c: Courier, uid: str) {
 @derive(std.Json)
 struct SentAlert { id: u64, made_ms: i64, symbol: str, price: f64, above: bool, from_ms: i64, fired_ms: i64, tf: str, about: str, held_ms: i64, held: f64, line: Option<charts.alerts.Line>, uid: str = "", mine: bool = false }
 @derive(std.Json)
+struct Hello { name: str }
+@derive(std.Json)
 struct SentList { alerts: Vec<SentAlert>, gone: Vec<str> }
 /// `alerts` is the whole shared list, and `gone` those of this device that were deleted on another.
 @derive(std.Json)
-struct Reply { why: str = "", error: str = "", busy: bool = false, alerts: Option<Vec<SentAlert>> = .None, gone: Vec<str> = [] }
+struct Reply { key: str = "", why: str = "", error: str = "", busy: bool = false, alerts: Option<Vec<SentAlert>> = .None, gone: Vec<str> = [] }
 
 /// The address and the key in a link like `http://192.168.1.5:8787/#KEY`, or `.None`.
 pub fn parse_link(text: str) -> Option<(str, str)> {
@@ -91,9 +95,24 @@ pub fn parse_link(text: str) -> Option<(str, str)> {
     let rest = if address.starts_with("https://") { 8u64 } else if address.starts_with("http://") { 7u64 } else { return .None }
     if address.len() == rest { return .None }
     for b in std.bytes.of_str(address) { if b <= ' ' || b > '~' || b == '"' || b == '?' || b == '@' || b == '\\' { return .None } }
-    if parts[1].len() < 16 || parts[1].len() > 200 { return .None }
-    for b in std.bytes.of_str(parts[1]) { if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return .None } }
+    if !is_key(parts[1]) { return .None }
     .Some((address, parts[1].clone()))
+}
+
+fn is_key(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false } }
+    text.len() >= 16 && text.len() <= 200
+}
+
+/// Whether nobody on the way to an address can read the key and the alerts: it has https, or it is this
+/// computer itself.
+pub fn is_private(address: str) -> bool {
+    if address.starts_with("https://") { return true }
+    if !address.starts_with("http://") { return false }
+    for own in ["http://127.0.0.1", "http://localhost"] {
+        if address == own || address.starts_with("$own:") || address.starts_with("$own/") { return true }
+    }
+    false
 }
 
 /// Where a closing alert's drawing is, or `None` while that is deleted.
@@ -196,9 +215,13 @@ fn State.goodbye(mut s: State) -> Post {
 pub fn State.next_post(mut s: State) -> Option<Post> {
     if s.resave { s.courier.changed = true }
     if s.courier.out is .Some(_) { return .None }
+    if s.courier.joining is .Some(to) {
+        s.courier.out = .Some(.Join)
+        return .Some(Post { method: "POST", url: "${to.address}/join", key: to.key.clone(), body: std.json.encode(Hello { name: to.name.clone() }) })
+    }
     if !s.courier.leaving.is_empty() && s.now_ms >= s.courier.bye_ms { return .Some(s.goodbye()) }
     let to = s.courier.server.clone()
-    if to.address.is_empty() { return .None }
+    if !is_private(to.address) { return .None }
     if s.courier.trying {
         s.courier.trying = false
         s.courier.out = .Some(.Test)
@@ -227,9 +250,10 @@ pub fn State.parting(mut s: State) -> Option<Post> {
     let key = s.sent_alerts().0
     // A list on its way is newer than the one that was taken.
     let known = if s.courier.out is .Some(.Alerts(k)) { Option<str>.Some(k.clone()) } else { s.courier.covered.clone() }
-    if s.courier.server.address.is_empty() || !s.sendable() || s.courier.down || known == .Some(key.clone()) { return .None }
+    if !is_private(s.courier.server.address) || !s.sendable() || s.courier.down || known == .Some(key.clone()) { return .None }
     s.courier.out = .None
     s.courier.again_ms = 0
+    s.courier.joining = .None
     s.courier.trying = false
     s.courier.bye_ms = std.i64.MAX
     s.next_post()
@@ -244,12 +268,28 @@ pub fn State.posted_back(mut s: State, status: u32, text: str) {
     let took = status == 200 && reply is .Some(_)
     let busy = if reply is .Some(r) { r.busy } else { false }
     let why = if status == 0 { "it can't be reached" }
-    else if status == 401 { "the key in the link is wrong" }
+    else if status == 401 { "it doesn't know this device's key. Disconnect, and connect with a new link" }
     else if status == 200 && reply is .None { "that address isn't an alarm server" }
     else if status != 200 && said.is_empty() { "it answered with error $status" }
     else { said }
     match parcel {
         .Old => {}
+        .Join => {
+            let .Some(to) = std.mem.replace(mut s.courier.joining, .None) else { return }
+            let own = if reply is .Some(r) { r.key.clone() } else { "" }
+            if took && is_key(own) { s.courier.server = Server { address: to.address.clone(), key: own, name: to.name.clone() } }
+            // A server from before devices had keys of their own. Its link has the key for all of them.
+            else if status == 404 && reply is .Some(_) {
+                s.courier.server = to
+                s.courier.old = true
+            } else {
+                s.courier.link_why = if status == 401 { "This link was used already, or is older than an hour. Make a new one on the server." } else if took { "That address isn't an alarm server." } else { "Not connected: $why." }
+                return
+            }
+            s.courier.link = ""
+            s.courier.changed = true
+            s.resave = true
+        }
         .Bye => {
             // Any answer means that there is nothing more to do there.
             if status != 0 {
@@ -300,7 +340,7 @@ pub fn State.posted_back(mut s: State, status: u32, text: str) {
 pub fn State.post_due(s: State) -> i64 {
     if s.courier.out is .Some(_) { return 0 }
     let bye: i64 = if s.courier.leaving.is_empty() { 0 } else { s.courier.bye_ms }
-    let again: i64 = if s.courier.server.address.is_empty() || !s.sendable() { 0 } else { s.courier.again_ms }
+    let again: i64 = if !is_private(s.courier.server.address) || !s.sendable() { 0 } else { s.courier.again_ms }
     if bye == 0 { again } else if again == 0 { bye } else { std.num.min<i64>(bye, again) }
 }
 
@@ -318,8 +358,13 @@ fn State.join(mut s: State) {
         s.courier.link_why = "On a phone the link has to start with https://"
         return
     }
+    if !is_private(address) {
+        s.courier.link_why = "The link has to start with https://, or others on the way could read your alerts"
+        return
+    }
     let (open, out) = (s.courier.open, s.courier.ignored())
-    s.courier = Courier { server: Server { address, key, name: "${if s.small { "phone" } else { "pc" }}-${s.now_ms}" }, open, out, leaving: s.courier.leaving.clone() }
+    let to = Server { address, key, name: "${if s.small { "phone" } else { "pc" }}-${s.now_ms}" }
+    s.courier = Courier { joining: .Some(to), link: s.courier.link.clone(), open, out, leaving: s.courier.leaving.clone() }
     s.resave = true
 }
 
@@ -335,6 +380,7 @@ fn State.part(mut s: State) {
 /// What to say under the alerts about the server, and whether it is trouble. Empty without one.
 pub fn State.server_note(s: State) -> (str, bool) {
     if s.courier.server.address.is_empty() { return ("", false) }
+    if !is_private(s.courier.server.address) { return ("Your alarm server isn't watching: its address has no https, so others could read the key. Disconnect, and connect with a new link.", true) }
     if !s.sendable() { return ("Your alarm server gets no changes, because the saved alerts can't be read.", true) }
     if !s.courier.why.is_empty() { return ("Your alarm server isn't watching: ${s.courier.why}.", true) }
     let (key, _) = s.sent_alerts()
@@ -371,11 +417,12 @@ fn draw_server(s: State, mut v: ui.View<Msg>) {
         v.on_key(.Enter, ui.Mods {}, .ServerJoin)
         stay(mut v)
         if !c.link_why.is_empty() { aside("server why", c.link_why, bad, mut v) }
+        if c.joining is .Some(_) { aside("joining", "Connecting", dim, mut v) }
         full_button("join", "Connect", .Primary, .ServerJoin, mut v)
         return
     }
     aside("server at", c.server.address, dim, mut v)
-    if c.old { aside("server old", "This server is an older version. Update it to have the same alerts on all your devices.", dim, mut v) }
+    if c.old { aside("server old", "This device has a list of its own there. To have the same alerts on all your devices, update the server, disconnect here and connect with a new link.", dim, mut v) }
     if !c.tried.is_empty() { aside("server said", c.tried, if c.tried.starts_with("Not") { bad } else { dim }, mut v) }
     full_button("test", "Send a test message", .Secondary, .ServerTest, mut v)
     full_button("part", "Disconnect", .Secondary, .ServerPart, mut v)

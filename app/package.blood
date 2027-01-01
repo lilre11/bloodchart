@@ -14,6 +14,7 @@ Package {
         Dep { name: "charts.chart", caps: [] }
         Dep { name: "charts.market", caps: [] }
         Dep { name: "charts.desk", caps: [], allow_ffi: true }
+        Dep { name: "charts.vault", caps: [], allow_ffi: true }
         Dep { name: "charts.store", caps: [.Clock, .Scheduler] }
         Dep { name: "charts.feed", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

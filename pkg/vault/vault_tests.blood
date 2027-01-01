@@ -1,0 +1,19 @@
+namespace charts.vault
+
+test "a sealed text comes back, and doesn't show what is in it" {
+    provide { Dpapi } {
+        let text = "{\"key\":\"0123456789abcdef\",\"ü\":1}"
+        let sealed = seal(text) ?? ""
+        assert sealed.starts_with(MARK) && !sealed.contains("0123456789") && unseal(sealed) == .Some(text.clone())
+        // Not the same twice.
+        assert seal(text) != .Some(sealed.clone())
+    }
+}
+
+test "older settings are read as they are, and damaged ones aren't" {
+    provide { Dpapi } {
+        assert unseal("{}") == .Some("{}")
+        let sealed = seal("secret") ?? ""
+        for bad in [MARK.clone(), "${MARK}AAAA", "${MARK}?", "${sealed[0..sealed.len() - 8]}AAAAAAA="] { assert unseal(bad) is .None }
+    }
+}

@@ -7,9 +7,58 @@ const NO_POST: Post = Post { method: "", url: "", key: "" }
 fn joined() -> State {
     let s = shown(0, 300)
     s.now_ms = 1_000_000
-    s.courier.link = "http://192.168.1.5:8787/#$KEY"
+    s.courier.server = Server { address: "https://a.example", key: KEY, name: "pc-1000000" }
+    s
+}
+
+fn joining(link: str) -> State {
+    let s = shown(0, 300)
+    s.now_ms = 1_000_000
+    s.courier.link = link.clone()
     let _ = s.on(.ServerJoin)
     s
+}
+
+test "a link is exchanged for a key that only this device has" {
+    let s = joining("https://a.example/#$KEY")
+    assert s.courier.server.address.is_empty() && s.next_post() == .Some(Post { method: "POST", url: "https://a.example/join", key: KEY, body: "{\"name\":\"pc-1000000\"}" })
+    s.posted_back(200, "{\"why\":\"\",\"key\":\"fedcba9876543210\"}")
+    assert s.courier.server == Server { address: "https://a.example", key: "fedcba9876543210", name: "pc-1000000" } && s.courier.link.is_empty() && s.resave
+    // The link isn't saved anywhere.
+    for x in s.saves() { assert !x.1.contains(KEY) }
+    assert (s.next_post() ?? NO_POST).key == "fedcba9876543210"
+}
+
+test "a link that can't be used any more is said, and isn't tried again by itself" {
+    for x in [(401u32, "{\"error\":\"no\"}", "used already"), (0, "", "can't be reached"), (200, "<html>", "isn't an alarm server"), (200, OK, "isn't an alarm server"), (409, "{\"error\":\"it already has 10 devices\"}", "10 devices"), (404, "<html>", "404")] {
+        let s = joining("https://a.example/#$KEY")
+        let _ = s.next_post()
+        s.posted_back(x.0, x.1)
+        assert s.courier.server.address.is_empty() && s.courier.link_why.contains(x.2) && s.next_post() is .None
+    }
+}
+
+test "an older server's link has its key, and it gets the alerts as before" {
+    let s = joining("https://a.example/#$KEY")
+    let _ = s.next_post()
+    s.posted_back(404, "{\"error\":\"it doesn't know that question\"}")
+    assert s.courier.server.key == KEY && (s.next_post() ?? NO_POST).url == "https://a.example/alerts/pc-1000000"
+}
+
+test "nothing but goodbye goes over an address that others can read" {
+    for good in ["https://a", "http://127.0.0.1:8787", "http://localhost", "http://127.0.0.1/x"] { assert is_private(good) }
+    for bad in ["", "http://192.168.1.5:8787", "http://127.0.0.1.evil.com", "http://localhost.evil.com:80", "http://evil.com/127.0.0.1", "ftp://127.0.0.1"] { assert !is_private(bad) }
+    let s = joining("http://192.168.1.5:8787/#$KEY")
+    assert s.courier.joining is .None && s.courier.link_why.contains("https://") && s.next_post() is .None
+    // One that an older version saved.
+    let t = blank()
+    t.now_ms = 2_000_000
+    t.restore([("server", "{\"now\":{\"address\":\"http://192.168.1.5:8787\",\"key\":\"$KEY\",\"name\":\"pc-1\"}}")], Scan {})
+    t.courier.trying = true
+    assert t.next_post() is .None && t.parting() is .None && t.post_due() == 0 && t.server_note().1
+    // That server must still forget its copy, or its messages would go on.
+    let _ = t.on(.ServerPart)
+    assert (t.next_post() ?? NO_POST).method == "DELETE"
 }
 
 test "a link has an address and a key, and nothing odd" {
@@ -36,7 +85,7 @@ test "the alerts are sent when they change, and once a minute" {
     let s = joined()
     s.add_alert(500.0)
     let p = s.next_post() ?? Post { method: "", url: "", key: "" }
-    assert p.method == "PUT" && p.url == "http://192.168.1.5:8787/shared/pc-1000000" && p.key == KEY
+    assert p.method == "PUT" && p.url == "https://a.example/shared/pc-1000000" && p.key == KEY
     assert p.body.contains("\"symbol\":\"BTCUSDT\",\"price\":500") && p.body.contains("\"made_ms\":1000000")
     // One at a time.
     assert s.next_post() is .None && s.server_note().0.starts_with("Sending")
@@ -143,8 +192,8 @@ test "stocks are shared but not watched, and an old server doesn't get them" {
 
 test "alerts that couldn't be read don't clear the server's" {
     let s = blank()
-    s.restore([("alerts", "broken"), ("server", "{\"now\":{\"address\":\"http://a\",\"key\":\"$KEY\",\"name\":\"pc-1\"}}")], Scan {})
-    assert s.courier.server.address == "http://a" && s.next_post() is .None && s.parting() is .None && s.server_note().1
+    s.restore([("alerts", "broken"), ("server", "{\"now\":{\"address\":\"https://a\",\"key\":\"$KEY\",\"name\":\"pc-1\"}}")], Scan {})
+    assert s.courier.server.address == "https://a" && s.next_post() is .None && s.parting() is .None && s.server_note().1
 }
 
 test "leaving a server has it forget the alerts, and its late answers don't count" {
@@ -156,7 +205,7 @@ test "leaving a server has it forget the alerts, and its late answers don't coun
     s.posted_back(200, "{\"why\":\"late\"}")
     assert s.courier.why.is_empty()
     let bye = s.next_post() ?? Post { method: "", url: "", key: "" }
-    assert bye.method == "DELETE" && bye.url == "http://192.168.1.5:8787/alerts/pc-1000000" && bye.key == KEY
+    assert bye.method == "DELETE" && bye.url == "https://a.example/alerts/pc-1000000" && bye.key == KEY
     // It is told until it answers, also after a restart.
     s.posted_back(0, "")
     assert s.next_post() is .None && s.post_due() == 1_002_000 && s.parting() is .None
@@ -174,7 +223,7 @@ test "a message to try says what became of it" {
     let s = joined()
     let _ = s.on(.ServerTest)
     let p = s.next_post() ?? Post { method: "", url: "", key: "" }
-    assert p.method == "POST" && p.url == "http://192.168.1.5:8787/test"
+    assert p.method == "POST" && p.url == "https://a.example/test"
     s.posted_back(200, "{\"why\":\"it can't send messages (x)\"}")
     assert s.courier.tried == "Not sent: it can't send messages (x)" && s.courier.why.is_empty()
     let _ = s.on(.ServerTest)
@@ -221,9 +270,13 @@ test "the panel connects, tries and disconnects through the real view" {
     let side = ui.key("root").child("main").child("body").child("side")
     click(mut s, mut w, mut sh, text, side.child("server"))
     assert s.courier.open
-    s.courier.link = "http://192.168.1.5:8787/#$KEY"
+    s.courier.link = "https://a.example/#$KEY"
     click(mut s, mut w, mut sh, text, side.child("join"))
-    assert s.courier.server.address == "http://192.168.1.5:8787"
+    let _ = s.next_post()
+    s.posted_back(200, "{\"why\":\"\",\"key\":\"fedcba9876543210\"}")
+    assert s.courier.server.address == "https://a.example"
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, paint)
     click(mut s, mut w, mut sh, text, side.child("test"))
     assert s.courier.trying
     click(mut s, mut w, mut sh, text, side.child("part"))
@@ -346,7 +399,7 @@ test "a server from before alerts were shared still watches them" {
     s.posted_back(404, "{\"error\":\"it doesn't know that question\"}")
     assert !s.server_note().1
     let p = s.next_post() ?? NO_POST
-    assert p.url == "http://192.168.1.5:8787/alerts/pc-1000000" && p.body.contains("BTCUSDT")
+    assert p.url == "https://a.example/alerts/pc-1000000" && p.body.contains("BTCUSDT")
     s.posted_back(200, OK)
     s.resave = false
     assert s.server_note().0 == "Your alarm server watches these too." && s.next_post() is .None && s.post_due() == 1_060_000
