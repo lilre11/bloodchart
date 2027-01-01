@@ -61,7 +61,7 @@ pub enum Sheet { Shut, Draw, Side, Frames, More }
 
 /// What only the program around this can do, because it means choosing a file.
 @derive(Copy, Eq, Show)
-pub enum Errand { Candles, Script }
+pub enum Errand { Candles, Script, Backup }
 
 pub enum Msg {
     /// The mouse over the left or the right chart. With one chart, both mean that one.
@@ -207,10 +207,14 @@ pub enum Msg {
     DropOther(u64)
     /// Opens a part of a small screen, or shuts whatever is open there.
     Sheet(Sheet)
-    /// Has the user choose a file, on a small screen.
+    /// Has the user choose a file. On Windows that is the newest backup.
     ChooseFile(Errand)
     /// Forgets the Lua indicator from this file, on a small screen.
     ForgetLua(str)
+    /// Saves everything to a file.
+    SaveBackup
+    /// Uses the backup that was read, or puts it away.
+    Restore(bool)
     /// Writes the picked text drawing again.
     Rewrite
     /// Opens the settings of the alarm server, or shuts them.
@@ -309,6 +313,11 @@ pub struct State {
     /// The main loop must have the user choose a file, or forget a Lua file.
     pub errand: Option<Errand> = .None
     pub forget: Option<str> = .None
+    /// The main loop must save a backup, or the Lua files that came with one.
+    pub back_up: bool = false
+    pub new_scripts: Vec<Found> = []
+    /// A backup that was read, until the user says whether to use it.
+    pub offered: Option<Offered> = .None
     /// A link to open outside the program, on a small screen.
     pub visit: Option<str> = .None
     /// The window's size.
@@ -909,7 +918,7 @@ pub fn State.on(mut s: State, move msg: Msg) -> bool {
 /// Whether what was chosen shows on the chart, so that a sheet over it has to go.
 fn Msg.leaves_sheet(m: Msg) -> bool {
     match m {
-        .Tool(_) | .Mark { .. } | .Measure | .Zoom | .ZoomBack | .Cursor | .Point(_) | .Frame(_) | .OpenWatched(_) | .OpenAlert(_) | .OpenPair(_) | .PickReplay | .Split | .Picture | .Look(_) | .Menu(_) | .OpenFind | .OpenCompare | .Open(_) | .Bin | .DropDrawings | .DropIndicators { .. } | .ChooseFile(_) => true
+        .Tool(_) | .Mark { .. } | .Measure | .Zoom | .ZoomBack | .Cursor | .Point(_) | .Frame(_) | .OpenWatched(_) | .OpenAlert(_) | .OpenPair(_) | .PickReplay | .Split | .Picture | .Look(_) | .Menu(_) | .OpenFind | .OpenCompare | .Open(_) | .Bin | .DropDrawings | .DropIndicators { .. } | .ChooseFile(_) | .SaveBackup => true
         _ => false
     }
 }
@@ -927,8 +936,8 @@ pub fn State.lay_out(mut s: State, small: bool) {
     let _ = s.on(.Sheet(.Shut))
     s.small = small
     s.arrange()
-    // What a scanned code asks still has to be seen.
-    if s.courier.offer is .Some(_) || s.courier.fresh { s.show_side() }
+    // What a scanned code or a backup asks still has to be seen.
+    if s.courier.offer is .Some(_) || s.courier.fresh || s.offered is .Some(_) { s.show_side() }
 }
 
 /// Shows the panel with the lists, wherever this screen has it.
@@ -1239,6 +1248,8 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         }
         .ChooseFile(errand) => s.errand = .Some(errand)
         .ForgetLua(file) => s.forget = .Some(file)
+        .SaveBackup => s.back_up = true
+        .Restore(yes) => if yes { s.use_backup() } else { s.offered = .None }
         .Rewrite => {
             s.fly = .Shut
             if s.held_drawing() is .Some(i) && s.drawings[i].shape.writes() {

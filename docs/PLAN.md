@@ -847,6 +847,25 @@ Online since the same day, at <https://bloodcharts.github.io/>. The page shows t
 
 **Not tested:** a visible window on a real screen, so how smooth it looks, other browsers, a trackpad, a laptop with a touch screen, and the Windows app itself after these changes, except by its tests.
 
+## Backups (1 January 2027)
+
+Not published yet. One file with everything that is saved, which the Windows app and the browser version both write and read (`pkg/desk/backup.blood`). It takes what you have from one to the other, and brings it back after a browser's data was cleared.
+
+- **The file** is JSON with the same names and texts as `charts.db` and the page's storage have, and the Lua files. `blood_charts` is the kind of file, now 1, so that an older version can say that it can't read a newer one.
+- **All or nothing.** A backup with a part that can't be read is refused before anything changes. A good one is described first and needs a yes.
+- **The alarm server isn't in it,** because its key would let anyone with the file change the alerts, and two devices would have one name. A device stays connected to its own server, also if a file says otherwise.
+- **Shared alerts stay** when a connected device restores. Those of the backup that were deleted since get a new `uid`, or the server would delete them again.
+- **Lua files** are only added. Names that could lead to another folder are left out.
+- **On Windows** there is no window to choose a file, because Blood has none. The newest backup in `Documents\Blood Charts` is taken.
+
+| Check | Result |
+|---|---|
+| Tests | 442 pass, 10 of them new |
+| The page in headless Chrome, the real app in a hidden window, and back to an empty browser: two lines, an alert, two indicators, a Lua line and a paper purchase | Everything was the same at the end, but for the time up to which the alert had been checked. The app still had it after a restart |
+| A backup cut short, and one that was declined | Refused, and nothing changed |
+
+**Not tested:** a real phone, where the file goes through its share menu, and restoring while connected to a real alarm server, except by tests.
+
 ## Setup
 
 See the [README](../README.md#build-it).

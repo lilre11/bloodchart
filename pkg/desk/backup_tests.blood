@@ -1,0 +1,132 @@
+namespace charts.desk
+
+fn drawn_line(id: u64) -> charts.chart.Drawing {
+    charts.chart.Drawing { id, symbol: "BTCUSDT", shape: .Level, a: charts.chart.Point { ms: 0, price: 1.0 }, b: charts.chart.Point { ms: 0, price: 1.0 } }
+}
+
+fn waiting(id: u64, price: f64, uid: str) -> charts.alerts.Alert { charts.alerts.Alert { id, symbol: "BTCUSDT", price, above: true, from_ms: 5, made_ms: 5, uid: uid.clone() } }
+
+/// A program in use, with something of everything.
+fn used() -> State {
+    let s = shown(0, 300)
+    s.now_ms = 1_798_390_800_000
+    s.watched = ["ETHUSDT", "SPYUSDT.P"]
+    s.log = true
+    s.drawings = [drawn_line(1), drawn_line(2)]
+    s.alerts = [waiting(1, 500.0, "")]
+    s.chart.use_indicators([charts.indicators.Spec { kind: .Ema, a: 9 }])
+    s.courier.server = Server { address: "https://a.example", key: KEY, name: "pc-1" }
+    let _ = s.reload_lua(Scan { files: [Found { file: "mid.lua", source: std.bytes.of_str("function bar(o, h, l, c, v, t) return (h + l) / 2 end")[0..].to_vec() }] })
+    s
+}
+
+/// A new program that was given this backup and a yes.
+fn restored(mut s: State, text: str) {
+    s.backup_came("b.json", std.bytes.of_str(text)[0..])
+    let _ = s.on(.Restore(true))
+}
+
+fn fresh_page() -> State {
+    let s = State { chart: Chart { symbol: "" }, web: true, w: 1200.0, h: 800.0, now_ms: 2_000_000 }
+    s.restore([], Scan {})
+    s
+}
+
+test "a backup brings everything to another device, but not the alarm server" {
+    let s = used()
+    let (text, missing) = s.backup()
+    assert missing.is_empty() && !text.contains(KEY) && !text.contains("a.example")
+    assert s.backup_name().starts_with(BACKUP_START) && s.backup_name().ends_with(BACKUP_END)
+    let t = fresh_page()
+    t.tag = 7
+    t.backup_came("b.json", std.bytes.of_str(text)[0..])
+    // Nothing changes before the yes.
+    assert t.drawings.is_empty() && t.offered is .Some(o) && o.words.contains("2 drawings, 1 alert, 0 layouts, 2 pairs")
+    let _ = t.on(.Restore(true))
+    assert t.offered is .None && t.drawings == s.drawings && t.alerts.len() == 1 && t.watched == s.watched && t.log && t.chart.specs() == s.chart.specs()
+    assert t.web && t.w == 1200.0 && t.tag == 7 && t.resave && t.courier.server.address.is_empty() && t.said.contains("restored")
+    assert t.new_scripts.len() == 1 && t.new_scripts[0].file == "mid.lua" && t.chart.scripts.len() == 1
+    assert t.chart.want is .Some(_) && t.hush == .Some(1)
+}
+
+test "no leaves everything as it is" {
+    let (text, _) = used().backup()
+    let t = fresh_page()
+    t.backup_came("b.json", std.bytes.of_str(text)[0..])
+    let _ = t.on(.Restore(false))
+    assert t.offered is .None && t.drawings.is_empty()
+    let _ = t.on(.Restore(true))
+    assert t.drawings.is_empty()
+}
+
+test "what isn't a whole backup is refused" {
+    for x in [
+        ("", "isn't a backup"), ("{}", "isn't a backup"), ("time,open", "isn't a backup"), ("{\"blood_charts\":1}", "isn't a backup")
+        ("{\"blood_charts\":2,\"settings\":[{\"name\":\"log\",\"text\":\"true\"}]}", "newer version")
+        ("{\"blood_charts\":1,\"settings\":[{\"name\":\"drawings\",\"text\":\"nonsense\"}]}", "can't read its drawings")
+    ] {
+        let t = fresh_page()
+        t.backup_came("b.json", std.bytes.of_str(x.0)[0..])
+        assert t.offered is .None && t.said.contains(x.1)
+    }
+}
+
+test "a backup can't say which alarm server to use, or write outside the folder of the Lua files" {
+    let t = fresh_page()
+    t.courier.server = Server { address: "https://b.example", key: KEY, name: "phone-1" }
+    let scripts = ""
+    for name in ["..\\\\evil.lua", "../evil.lua", "C:evil.lua", ".lua", ".x.lua", "evil.exe", "a\\u0001.lua", "good.lua", "GOOD.lua"] {
+        if !scripts.is_empty() { scripts.push(",") }
+        scripts.push("{\"file\":\"$name\",\"source\":\"x = 1\"}")
+    }
+    restored(mut t, "{\"blood_charts\":1,\"settings\":[{\"name\":\"server\",\"text\":\"{\\\"now\\\":{\\\"address\\\":\\\"https://evil.example\\\"}}\"}],\"scripts\":[$scripts]}")
+    assert t.said.contains("restored") && t.courier.server.address == "https://b.example" && t.courier.server.key == KEY
+    assert t.new_scripts.len() == 1 && t.new_scripts[0].file == "good.lua"
+}
+
+test "a Lua file that is here already stays as it is, and no more come than there is room for" {
+    let s = used()
+    let (text, _) = s.backup()
+    let t = fresh_page()
+    let files: Vec<Found> = [Found { file: "MID.lua", source: std.bytes.of_str("x = 1")[0..].to_vec() }]
+    let _ = t.reload_lua(Scan { files })
+    restored(mut t, text)
+    assert t.new_scripts.is_empty() && t.chart.scripts.len() == 1 && t.chart.scripts[0].file == "MID.lua"
+    let u = fresh_page()
+    let many: Vec<Found> = []
+    for i in 0..MOST_SCRIPTS { many.push(Found { file: "a$i.lua", source: std.bytes.of_str("x = 1")[0..].to_vec() }) }
+    let _ = u.reload_lua(Scan { files: many })
+    restored(mut u, text)
+    assert u.new_scripts.is_empty() && u.chart.scripts.len() == MOST_SCRIPTS
+}
+
+test "with an alarm server the shared alerts stay, and deleted ones come back under a new name" {
+    let s = used()
+    s.alerts = [waiting(1, 500.0, "pc-1.5.1"), waiting(2, 600.0, "pc-1.5.2"), charts.alerts.Alert { fired_ms: 9, ..waiting(3, 700.0, "pc-1.5.3") }]
+    let (text, _) = s.backup()
+    let t = fresh_page()
+    t.courier.server = Server { address: "https://a.example", key: KEY, name: "phone-1" }
+    // The first went off since, the second was deleted, and the last is newer than the backup.
+    t.alerts = [charts.alerts.Alert { fired_ms: 8, ..waiting(4, 500.0, "pc-1.5.1") }, waiting(1, 800.0, "pc-1.9.9")]
+    restored(mut t, text)
+    assert t.alerts.len() == 3 && t.courier.gone.is_empty()
+    let prices: Vec<f64> = []
+    let ids: Vec<u64> = []
+    for a in t.alerts {
+        prices.push(a.price)
+        assert !ids.contains(a.id)
+        ids.push(a.id)
+        assert if a.price == 500.0 { a.fired_ms == 8 && a.uid == "pc-1.5.1" } else if a.price == 600.0 { a.uid.is_empty() && a.made_ms == t.now_ms } else { a.uid == "pc-1.9.9" }
+    }
+    assert prices == [500.0, 600.0, 800.0]
+}
+
+test "settings that can't be read are said to be missing, and a restore replaces them" {
+    let s = used()
+    s.cannot_read("drawings")
+    let (text, missing) = s.backup()
+    assert missing == "drawings" && !text.contains("\"drawings\"")
+    let (whole, _) = used().backup()
+    restored(mut s, whole)
+    assert s.unread.is_empty() && s.trouble.is_empty() && s.drawings.len() == 2 && s.saves().len() == SAVED.len
+}

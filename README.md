@@ -122,7 +122,7 @@ On a computer the same page looks and works like the Windows app, as long as it 
 - **Draw:** choose a tool, then tap where each point goes, or drag to aim and let go. Tap a drawing to change its colour or width, or to delete it.
 - **Alerts only go off while the page is open and on the screen.** When you come back, it checks the minutes you missed. [Your own alarm server](#alerts-while-the-app-is-closed) can watch them meanwhile.
 - **Stocks** come through a small relay, because Yahoo doesn't let web pages read its prices. It passes on what you search for and open, and keeps no record of it. Its code is in [`phone/worker/`](phone/worker/worker.js).
-- **Nothing is shared** between the phone and the PC, except alerts if both use [your own alarm server](#alerts-while-the-app-is-closed). The phone keeps its settings, drawings, alerts and last charts in its browser.
+- **Nothing is shared** between the phone and the PC, except alerts if both use [your own alarm server](#alerts-while-the-app-is-closed). The phone keeps its settings, drawings, alerts and last charts in its browser. [A backup](#your-data) takes everything from one to the other.
 
 ## Paper trading and replay
 
@@ -151,6 +151,8 @@ Times are UTC: a date, a date and time, or Unix seconds or milliseconds. Prices 
 ## Your data
 
 - **On your PC:** candles, settings, drawings, alerts and the paper account are in one file, `charts.db`, in `%LOCALAPPDATA%\BloodCharts`. `--data FILE` uses another file. **Clear saved candles** at the bottom of the Watchlist tab clears cached candles while keeping your settings, drawings, alerts and paper account. To start fresh, close the app and delete the files that begin with `charts.db`; your Lua files stay.
+- **Backups:** **Save a backup**, at the bottom of the Watchlist tab and under **More** on a phone, puts your settings, drawings, alerts, layouts, paper account and Lua indicators in one file. The Windows app saves it in `Documents\Blood Charts`, and a browser in its downloads. **Restore a backup** first says what is in the file, and then replaces what you have with it. Windows takes the newest one in that folder, and a browser lets you choose it, or drop it on the page. Lua files that are there already stay. The key of an alarm server isn't in it, but anyone who has the file can read the rest.
+- **To move from the Windows app to the browser,** or back, save a backup in one and restore it in the other.
 - **Online:** the app connects to Binance's public addresses, to download prices. If you put a post from X on a chart, it asks `publish.x.com` once what that post says. If you turn on stocks, it asks Yahoo for their prices, and Yahoo sees what you search for and which stocks you open. If you connect it to [your own alarm server](server/README.md), it sends your alerts there and gets those of your other devices, only over `https`. It connects to nothing else. It has no accounts, keys, ads or tracking.
 - **The key of your alarm server** is the only secret that the app keeps. On Windows only your own account can read it. In the phone's browser it isn't encrypted.
 - **One window saves.** A second window on the same file still works, but says "Not saving" and keeps nothing.
@@ -203,7 +205,7 @@ Scripts are Lua 5.1 in a sandbox, without files or the network. They see the new
 | Stock candles from Yahoo against a separate calculation | 66,350 candles of three stocks, every timeframe: none missing, none different |
 | Alarm server: 16 closing alerts that waited 10 hours, against a separate calculation from Binance's own candles | The same candle and price for the 14 that went off, and 2 rightly kept waiting |
 | The same in the browser version, in Chrome on that PC | The page's own work takes under 3.1 ms for half of the frames and 4.9 ms for 99%. Zoomed out, 8.2 ms and 13.1 ms |
-| Automated tests | 432 pass, and 68 for the alarm server |
+| Automated tests | 442 pass, and 68 for the alarm server |
 
 **Not tested:** a full day without a break. The longest recording ran for about 3.5 hours, with every candle correct. Indicators haven't been compared with TradingView's own values.
 

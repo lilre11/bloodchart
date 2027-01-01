@@ -174,3 +174,38 @@ test "what a scanned code asks shows in the panel, also one that was put away" {
     drawn(mut p, NOW + 1)
     assert p.s.side() > 0.0 && shows(p, "Connect this browser?")
 }
+
+test "a backup goes out to a file and comes back in the big and the small layout" {
+    let p = at_desk([("log", "true"), ("watchlist", "XRPUSDT")])
+    assert press_on(mut p, "Save a backup", NOW)
+    let out = asked(mut p, "backup")
+    assert out.len() == 1 && out[0].name.ends_with(".json") && out[0].text.contains("XRPUSDT")
+    assert press_on(mut p, "Restore a backup", NOW + 1000) && asked(mut p, "choose")[0].name == "backup"
+    let q = at_desk([])
+    q.backup_came("b.json", std.bytes.of_str(out[0].text)[0..], NOW + 10)
+    drawn(mut q, NOW + 11)
+    // The question has the panel for itself.
+    assert !q.s.log && !shows(q, "Price for") && press_on(mut q, "Replace with the backup", NOW + 100) && shows(q, "Price for")
+    assert q.s.log && q.s.watched == ["XRPUSDT"] && !q.s.small && q.s.w == WIDE.0
+    let saved = false
+    for x in asked(mut q, "save") { if x.name == "watchlist" && x.text == "XRPUSDT" { saved = true } }
+    assert saved
+    // The chart loads again.
+    feed(mut q, 300, NOW + 200)
+    assert !q.s.chart.bars.is_empty()
+    let small = opened([])
+    small.backup_came("b.json", std.bytes.of_str(out[0].text)[0..], NOW + 10)
+    let _ = small.frame(390.0, 760.0, NOW + 20)
+    assert small.s.covered() && hit(mut small, "Replace with the backup", NOW + 100)
+    assert small.s.log && small.s.small && !small.s.covered()
+    assert hit(mut small, "More", NOW + 1000)
+    // It is further down, so the sheet has to be moved first.
+    small.finger_down((200.0, 700.0), .None, NOW + 1500)
+    for i in 1..11i64 {
+        small.finger_move((200.0, 700.0 - i.to_f32() * 40.0), .None, NOW + 1500 + i * 30)
+        let _ = small.frame(390.0, 760.0, NOW + 1501 + i * 30)
+    }
+    small.finger_up(false, NOW + 2000)
+    let _ = small.frame(390.0, 760.0, NOW + 4000)
+    assert hit(mut small, "Save a backup", NOW + 5000) && asked(mut small, "backup").len() == 1 && !small.s.covered()
+}

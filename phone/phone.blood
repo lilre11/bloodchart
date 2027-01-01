@@ -348,7 +348,20 @@ fn Phone.keep(mut p: Phone, name: str, text: str) {
 /// Has the user choose a file, or forgets one.
 fn Phone.run_errands(mut p: Phone) {
     let errand: Option<charts.desk.Errand> = std.mem.replace(mut p.s.errand, .None)
-    if errand is .Some(e) { p.net.asks.push(Ask { what: "choose", name: match e { .Candles => "candles", .Script => "script" } }) }
+    if errand is .Some(e) { p.net.asks.push(Ask { what: "choose", name: match e { .Candles => "candles", .Script => "script", .Backup => "backup" } }) }
+    if std.mem.replace(mut p.s.back_up, false) {
+        let (text, missing) = p.s.backup()
+        p.net.asks.push(Ask { what: "backup", name: p.s.backup_name(), text })
+        if !missing.is_empty() { p.say("The backup is without $missing, which can't be read") }
+    }
+    let came: Vec<charts.desk.Found> = std.mem.replace(mut p.s.new_scripts, [])
+    if !came.is_empty() {
+        for f in came {
+            let source: Option<str> = try { .Some(std.text.from_utf8_slice(f.source.view_of())?) } catch { _ => .None }
+            if source is .Some(text) { p.scripts.push(Script { file: f.file.clone(), source: text }) }
+        }
+        p.keep("scripts", std.json.encode(p.scripts))
+    }
     let visit: Option<str> = std.mem.replace(mut p.s.visit, .None)
     if visit is .Some(link) { p.net.asks.push(Ask { what: "visit", url: link }) }
     let forget: Option<str> = std.mem.replace(mut p.s.forget, .None)
@@ -428,6 +441,13 @@ pub fn Phone.file_came(mut p: Phone, script: bool, name: str, data: [u8], now_ms
         p.net.follows = [Follow {}, Follow {}]
         p.stale = true
     } catch { charts.core.CsvError { line, why } => p.say("$name: ${if line > 0 { "line $line: " } else { "" }}$why") }
+}
+
+/// Takes in a backup that the user chose, which then has to be agreed to.
+pub fn Phone.backup_came(mut p: Phone, name: str, data: [u8], now_ms: i64) {
+    p.s.now_ms = now_ms
+    p.s.backup_came(name, data)
+    p.stale = true
 }
 
 /// Everything on the screen in the order to paint it: the charts, a shade over them, and the sheet.

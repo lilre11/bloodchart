@@ -1,0 +1,37 @@
+namespace charts
+
+fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text)[0..].to_vec() }
+
+fn backup_of(symbol: str) -> Vec<u8> {
+    bytes("{\"blood_charts\":1,\"settings\":[{\"name\":\"watchlist\",\"text\":\"$symbol\"}]}")
+}
+
+test "the newest backup of a folder is offered" {
+    provide { std.sys.MemFs } {
+        let s = charts.desk.State { chart: charts.desk.Chart { symbol: "" }, w: 1200.0, h: 800.0 }
+        find_backup(mut s, "C:\\none")
+        assert s.offered is .None && s.said.contains("no backup")
+        let dir = "C:\\backups"
+        let wrote = try {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write("$dir\\Blood Charts backup 2027-01-02 10.00.00.json", backup_of("XRPUSDT,ETHUSDT"))?
+            std.sys.Fs.write("$dir\\Blood Charts backup 2026-12-31 23.00.00.json", backup_of("BTCUSDT"))?
+            std.sys.Fs.write("$dir\\notes.json", bytes("{}"))?
+            true
+        } catch { _ => false }
+        assert wrote
+        find_backup(mut s, dir)
+        let _ = s.on(.Restore(true))
+        assert s.watched == ["XRPUSDT", "ETHUSDT"]
+    }
+}
+
+test "a Lua file that is there isn't written over" {
+    provide { std.sys.MemFs } {
+        let dir = "C:\\data"
+        assert try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write("$dir\\a.lua", bytes("old"))?; true } catch { _ => false }
+        add_lua([charts.desk.Found { file: "a.lua", source: bytes("new") }, charts.desk.Found { file: "b.lua", source: bytes("new") }], dir)
+        assert (try { std.sys.Fs.read_text("$dir\\a.lua")? } catch { _ => "" }) == "old"
+        assert (try { std.sys.Fs.read_text("$dir\\b.lua")? } catch { _ => "" }) == "new"
+    }
+}

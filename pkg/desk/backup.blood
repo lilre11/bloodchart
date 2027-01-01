@@ -1,0 +1,182 @@
+/// A backup: everything that is saved, in one file that the Windows app and the browser version both read.
+/// Without the key of the alarm server, because who has that gets at the alerts. Pure.
+namespace charts.desk
+
+/// The newest kind of file that this version can read.
+const BACKUP_KIND: u64 = 1
+/// Longest file that is taken for a backup, in bytes.
+pub const BACKUP_MOST: u64 = 64_000_000
+/// How the names of backups begin and end.
+pub const BACKUP_START: str = "Blood Charts backup "
+pub const BACKUP_END: str = ".json"
+
+@derive(Eq, Show, std.Json)
+struct Setting { name: str, text: str }
+@derive(Eq, Show, std.Json)
+struct LuaText { file: str, source: str }
+
+@derive(Eq, Show, std.Json)
+struct Backup { blood_charts: u64 = 0, made_ms: i64 = 0, settings: Vec<Setting> = [], scripts: Vec<LuaText> = [] }
+
+/// A backup that was read and waits for a yes, and what is in it.
+pub struct Offered { backup: Backup, words: str }
+
+/// What a backup made now is called. In order of name they are in order of time.
+pub fn State.backup_name(s: State) -> str {
+    "$BACKUP_START${charts.chart.show_time(charts.chart.local(s.clocks, s.now_ms), "%Y-%m-%d %H.%M.%S")}$BACKUP_END"
+}
+
+/// The backup as text, and what had to be left out of it, or empty.
+pub fn State.backup(s: State) -> (str, str) {
+    let b = Backup { blood_charts: BACKUP_KIND, made_ms: s.now_ms }
+    for x in s.saves() { if x.0 != "server" { b.settings.push(Setting { name: x.0.clone(), text: x.1.clone() }) } }
+    let missing: Vec<str> = []
+    for name in s.unread { if name != "server" { missing.push(name.clone()) } }
+    for x in s.chart.scripts {
+        let source: Option<str> = try { .Some(std.text.from_utf8_slice(x.source.view_of())?) } catch { _ => .None }
+        if source is .Some(text) { b.scripts.push(LuaText { file: x.file.clone(), source: text }) } else { missing.push(x.file.clone()) }
+    }
+    (std.json.encode(b), std.text.join(missing, ", "))
+}
+
+/// Whether a file of a backup may have this name here: a name alone, of a Lua file, and no way to another folder.
+fn plain_lua(name: str) -> bool {
+    if name.len() > 100 || name.len() < 5 || name.starts_with(".") || !std.text.ascii_lower_str(name).ends_with(".lua") { return false }
+    for b in std.bytes.of_str(name) { if b < ' ' || b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { return false } }
+    true
+}
+
+/// The Lua files of a backup that aren't here yet, as far as there is room. One that is here stays as it is.
+fn State.new_lua(s: State, b: Backup) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for x in b.scripts {
+        let there = !plain_lua(x.file) || s.chart.scripts.len() + out.len() >= MOST_SCRIPTS
+        for y in s.chart.scripts { if std.text.ascii_lower_str(y.file) == std.text.ascii_lower_str(x.file) { there = true } }
+        for y in out { if std.text.ascii_lower_str(y.file) == std.text.ascii_lower_str(x.file) { there = true } }
+        if !there { out.push(Found { file: x.file.clone(), source: std.bytes.of_str(x.source)[0..].to_vec() }) }
+    }
+    out
+}
+
+/// The program as it starts with what is in a backup, on the same screen. Without an alarm server.
+fn State.started(s: State, b: Backup) -> State {
+    let fresh = State {
+        chart: Chart { symbol: "" }, small: s.small, web: s.web, w: s.w, h: s.h
+        now_ms: s.now_ms, clocks: s.clocks.clone(), symbols: s.symbols.clone(), tag: s.tag
+    }
+    let saved: Vec<(str, str)> = []
+    for x in b.settings { if x.name != "server" { saved.push((x.name.clone(), x.text.clone())) } }
+    let lua = Scan { files: s.new_lua(b), skipped: s.lua_skipped }
+    for x in s.chart.scripts { lua.files.push(Found { file: x.file.clone(), source: x.source.clone() }) }
+    fresh.restore(saved, lua)
+    fresh.new_scripts = s.new_lua(b)
+    fresh
+}
+
+fn counted(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+/// Reads a backup that the user chose, and asks whether to use it, or says what is wrong with it.
+pub fn State.backup_came(mut s: State, name: str, data: [u8]) {
+    s.said = ""
+    s.offered = .None
+    let text = try { std.text.from_utf8_slice(data)? } catch { _ => "" }
+    let b = read<Backup>(text) ?? Backup {}
+    let why = ""
+    if b.blood_charts == 0 || b.settings.is_empty() { why = "$name isn't a backup of Blood Charts" }
+    else if b.blood_charts > BACKUP_KIND { why = "$name is from a newer version of Blood Charts" }
+    else {
+        let t = s.started(b)
+        // All or nothing. What can't be read would otherwise stay as it is here, beside what isn't from here.
+        if !t.unread.is_empty() { why = "$name is damaged, or from a newer version: can't read its ${std.text.join(t.unread, ", ")}" }
+        else {
+            let waiting: u64 = 0
+            for a in t.alerts { if a.fired_ms == 0 { waiting += 1 } }
+            let when = charts.chart.show_time(charts.chart.local(s.clocks, b.made_ms), "%d %b %Y %H:%M")
+            let words = "From $when, with ${counted(t.drawings.len(), "drawing")}, ${counted(waiting, "alert")}, ${counted(t.layouts.len(), "layout")}, ${counted(t.watched.len(), "pair")} in the watchlist and the paper account."
+            s.offered = .Some(Offered { backup: b, words })
+        }
+    }
+    if why.is_empty() { s.show_side() } else {
+        s.said = why
+        s.said_ms = s.now_ms
+    }
+}
+
+/// Puts everything back as it is in the backup that was offered. The alarm server isn't part of that: this
+/// device stays connected to its own.
+fn State.use_backup(mut s: State) {
+    let offered: Option<Offered> = std.mem.replace(mut s.offered, .None)
+    let .Some(o) = offered else { return }
+    let fresh = s.started(o.backup)
+    fresh.courier = std.mem.replace(mut s.courier, Courier {})
+    fresh.share_again(s.alerts)
+    if s.unread.contains("server") { fresh.cannot_read("server") }
+    else if fresh.trouble.is_empty() && !s.trouble.starts_with("Can't read saved ") && !s.trouble.starts_with("Lua: ") { fresh.trouble = s.trouble.clone() }
+    fresh.watch_down = s.watch_down.clone()
+    fresh.contracts_down = s.contracts_down.clone()
+    fresh.stocks_down = s.stocks_down.clone()
+    // The second chart's feed would go on for a chart that isn't there.
+    if fresh.beside.is_empty() { fresh.hush = .Some(1 - fresh.chart.feed) }
+    fresh.said = "The backup is restored"
+    fresh.said_ms = s.now_ms
+    fresh.resave = true
+    fresh.relist = true
+    s = fresh
+}
+
+/// Brings the alerts of a backup together with those that the alarm server shares. Without a server there is
+/// nothing to do. `here` is what this device had.
+fn State.share_again(mut s: State, here: [charts.alerts.Alert]) {
+    if s.courier.server.address.is_empty() { return }
+    let all: Vec<charts.alerts.Alert> = []
+    let known: Vec<str> = []
+    for a in s.alerts {
+        let same: Option<u64> = .None
+        for i in 0..here.len { if !a.uid.is_empty() && here[i].uid == a.uid { same = .Some(i) } }
+        if same is .Some(i) {
+            // It may have gone off since the backup.
+            let now = here[i].clone()
+            now.id = a.id
+            now.drawing = a.drawing
+            all.push(now)
+            known.push(a.uid.clone())
+        } else if a.fired_ms == 0 {
+            // It was deleted, or is from elsewhere. Under its old name the server would delete it again.
+            let new = a.clone()
+            new.uid = ""
+            new.made_ms = s.now_ms
+            all.push(new)
+        }
+    }
+    s.alerts = all
+    for a in here {
+        if a.uid.is_empty() || known.contains(a.uid) { continue }
+        // The drawing goes, and its alerts with it, as when it is deleted.
+        if a.drawing != 0 {
+            s.courier.deleted(a.uid)
+            continue
+        }
+        let new = a.clone()
+        new.id = s.free_alert()
+        s.alerts.push(new)
+    }
+}
+
+/// The buttons for it, in the panel of a big screen.
+fn draw_backup(s: State, mut v: ui.View<Msg>) {
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    v.spacer("before backup", .Fill, .Fixed { pt: 6.0 })
+    full_button("backup", "Save a backup", .Secondary, .SaveBackup, mut v)
+    full_button("restore", "Restore a backup", .Secondary, .ChooseFile(.Backup), mut v)
+    if !s.web { aside("backup where", "Backups are saved in Documents\\Blood Charts, and the newest one there is restored.", dim, mut v) }
+}
+
+/// Asks whether to use the backup that was chosen.
+fn draw_offered(s: State, o: Offered, mut v: ui.View<Msg>) {
+    let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    heading("offered title", "Restore this backup?", mut v)
+    aside("offered", o.words, dim, mut v)
+    aside("offered loses", "It replaces everything that is saved here now.${if s.courier.server.address.is_empty() { "" } else { " Alerts from your alarm server stay." }}", dim, mut v)
+    full_button("offered yes", "Replace with the backup", .Danger, .Restore(true), mut v)
+    full_button("offered no", "Cancel", .Secondary, .Restore(false), mut v)
+}

@@ -174,10 +174,12 @@ fn draw_more(s: State, mut v: ui.View<Msg>) {
         draw_item("picture", "Save a picture", false, look, .Picture, mut v)
         draw_item("candles file", "Open a CSV file with candles", false, look, .ChooseFile(.Candles), mut v)
         draw_item("script", "Add a Lua indicator from a file", false, look, .ChooseFile(.Script), mut v)
+        draw_item("backup", "Save a backup", false, look, .SaveBackup, mut v)
+        draw_item("restore", "Restore a backup", false, look, .ChooseFile(.Backup), mut v)
         for i in 0..s.chart.scripts.len() { draw_item("forget $i", "Remove Lua: ${s.chart.scripts[i].name}", false, look, .ForgetLua(s.chart.scripts[i].file.clone()), mut v) }
     }
     v.text_box("how", "Hold a finger on the chart to read a candle, or to set an alert there. Two fingers zoom and move. Drag the prices to stretch them, and double-tap to go back to the newest candle.", .Fill, .Hug, dim)
-    v.text_box("where", "Prices come from Binance and Yahoo. Alerts only go off while this page is open, and catch up when you come back. Your own alarm server, under the alerts, can watch them meanwhile. Everything you save stays on this phone. Not financial advice.", .Fill, .Hug, dim)
+    v.text_box("where", "Prices come from Binance and Yahoo. Alerts only go off while this page is open, and catch up when you come back. Your own alarm server, under the alerts, can watch them meanwhile. Everything you save stays on this phone, and goes when you clear the browser's data, unless you have a backup. Not financial advice.", .Fill, .Hug, dim)
 }
 
 /// The pair, the timeframe or the replay, and how the prices are doing.

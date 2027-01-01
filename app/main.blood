@@ -35,12 +35,12 @@ fn update(mut s: charts.desk.State, move msg: charts.desk.Msg, mut cmds: ui.Cmds
     if s.on(move msg) { cmds.focus(if s.words is .Some(_) { charts.desk.words_id() } else { charts.desk.find_id() }) }
 }
 
-/// Where the user's pictures are, or `.None` when that isn't known.
-fn pictures_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+/// Where the user's `folder` is, such as Pictures, or `.None` when that isn't known.
+fn own_dir(folder: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     // OneDrive may have moved the folder, and then the usual one is gone.
     for name in ["USERPROFILE", "OneDrive"] {
         if std.sys.Env.var(name) is .Some(home) {
-            let dir = "$home\\Pictures"
+            let dir = "$home\\$folder"
             if (try { std.sys.Fs.exists(dir)? } catch { _ => false }) { return .Some(dir) }
         }
     }
@@ -74,13 +74,51 @@ fn save_picture(mut s: charts.desk.State, path: str) -> bool needs { ui.WindowHo
 fn snap(mut s: charts.desk.State) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
     s.said_ms = s.now_ms
     s.said = "Can't save the picture"
-    if pictures_dir() is .Some(home) {
+    if own_dir("Pictures") is .Some(home) {
         let dir = "$home\\Blood Charts"
         try { std.sys.Fs.create_dir(dir)? } catch { _ => {} }
         let when = charts.chart.show_time(charts.chart.local(s.clocks, s.now_ms), "%Y-%m-%d %H.%M.%S")
         if save_picture(mut s, "$dir\\${s.chart.title()} $when.png") { s.said = "Picture saved in Pictures\\Blood Charts" }
     }
     s.snap = false
+}
+
+/// Saves a backup, and says where it is.
+fn back_up(mut s: charts.desk.State) needs { std.sys.Env, std.sys.Fs } {
+    s.back_up = false
+    s.said_ms = s.now_ms
+    s.said = "Can't save the backup"
+    let .Some(home) = own_dir("Documents") else { return }
+    let dir = "$home\\Blood Charts"
+    try { std.sys.Fs.create_dir(dir)? } catch { _ => {} }
+    let (text, missing) = s.backup()
+    try {
+        std.sys.Fs.write("$dir\\${s.backup_name()}", std.bytes.of_str(text)[0..].to_vec())?
+        s.said = if missing.is_empty() { "Backup saved in Documents\\Blood Charts" } else { "Backup saved without $missing, which can't be read" }
+    } catch { _ => {} }
+}
+
+/// Offers the newest backup in `dir`, by the time in its name.
+fn find_backup(mut s: charts.desk.State, dir: str) needs { std.sys.Fs } {
+    let newest = ""
+    for e in (try { std.sys.Fs.list(dir)? } catch { _ => [] }) {
+        if e.kind != .Dir && e.name.starts_with(charts.desk.BACKUP_START) && e.name.ends_with(charts.desk.BACKUP_END) && e.name.cmp(newest) == .Greater { newest = e.name.clone() }
+    }
+    s.said_ms = s.now_ms
+    if newest.is_empty() {
+        s.said = "There is no backup in Documents\\Blood Charts"
+        return
+    }
+    try { s.backup_came(newest, std.sys.Fs.read_regular_bounded("$dir\\$newest", charts.desk.BACKUP_MOST)?.view_of()) } catch { _ => s.said = "$newest can't be opened" }
+}
+
+/// Saves the Lua files that came with a backup to where the others are. One that is there stays.
+fn add_lua(files: [charts.desk.Found], dir: str) needs { std.sys.Fs } {
+    for f in files {
+        let path = "$dir\\${f.file}"
+        if (try { std.sys.Fs.exists(path)? } catch { _ => true }) { continue }
+        try { std.sys.Fs.write(path, f.source.clone())? } catch { _ => {} }
+    }
 }
 
 /// Applies everything the feed and the worker sent. Returns whether the picture changed.
@@ -245,6 +283,17 @@ fn run(file: Option<charts.desk.State>, lua: charts.desk.Scan, trouble: str, pla
                 snap(mut s)
                 changed = true
             }
+            if s.back_up {
+                back_up(mut s)
+                changed = true
+            }
+            let errand: Option<charts.desk.Errand> = std.mem.replace(mut s.errand, .None)
+            if errand == .Some(.Backup) {
+                find_backup(mut s, "${own_dir("Documents") ?? "."}\\Blood Charts")
+                changed = true
+            }
+            let came: Vec<charts.desk.Found> = std.mem.replace(mut s.new_scripts, [])
+            add_lua(came, place.dir)
             for x in std.mem.replace(mut s.need_posts, []) { let _ = gets.try_send(.Post { id: x.0, link: x.1.clone() }) }
             if s.relist {
                 s.relist = false

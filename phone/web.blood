@@ -216,12 +216,12 @@ pub fn stream(at: u32, contracts: u32, up: u32, now: f64) {
     }
 }
 
-/// The user chose a file: candles, or with `script` a Lua indicator.
+/// The user chose a file: candles, 1 for a Lua indicator, or 2 for a backup.
 @export("file_came")
-pub fn file_came(at: u32, script: u32, name: [u8], data: [u8], now: f64) {
+pub fn file_came(at: u32, kind: u32, name: [u8], data: [u8], now: f64) {
     provide { std.Unsafe } {
         let place = held(at)
-        std.sync.Mutex.with(place[0], |mut all| all[0].file_came(script != 0, read(name), data, now.to_i64()))
+        std.sync.Mutex.with(place[0], |mut all| if kind == 2 { all[0].backup_came(read(name), data, now.to_i64()) } else { all[0].file_came(kind == 1, read(name), data, now.to_i64()) })
     }
 }
 

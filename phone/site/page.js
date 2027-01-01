@@ -429,6 +429,7 @@ function obey() {
       else if (x.what === 'say') announce(x.text);
       else if (x.what === 'buzz') navigator.vibrate?.(10);
       else if (x.what === 'choose') choose(x.name);
+      else if (x.what === 'backup') backup(x.name, x.text);
       else if (x.what === 'visit') { if (x.url.startsWith('ntfy://')) location.href = x.url; }
       else if (x.what === 'picture') picture(x.name, +x.list[0], +x.list[1]);
     }
@@ -551,25 +552,42 @@ addEventListener('resize', () => { wake(); setTimeout(() => { if (shown) write()
 
 // ---- Files and pictures ----
 
+/** The kinds of files, as `file_came` counts them. */
+const KINDS = ['candles', 'script', 'backup'];
+const TYPES = ['.csv,text/csv,text/plain', '.lua,text/plain,application/octet-stream', '.json,application/json'];
 function choose(what) {
-  const file = $('file');
-  file.accept = what === 'script' ? '.lua,text/plain,application/octet-stream' : '.csv,text/csv,text/plain';
+  const file = $('file'), kind = KINDS.indexOf(what);
+  file.accept = TYPES[kind];
   file.value = '';
-  file.onchange = () => take(file.files[0], what === 'script');
+  file.onchange = () => take(file.files[0], kind);
   file.click();
 }
-async function take(f, script) {
+async function take(f, kind) {
   if (!f || !wasm) return;
   if (f.size > 64e6) return say(`${f.name} is too big`), wake();
   try {
     const data = new Uint8Array(await f.arrayBuffer());
-    lend(f.name, (a, an) => lend(data, (b, bn) => wasm.file_came(at, script ? 1 : 0, a, an, b, bn, Date.now())));
+    lend(f.name, (a, an) => lend(data, (b, bn) => wasm.file_came(at, kind, a, an, b, bn, Date.now())));
   } catch { say(`${f.name} can't be opened`); }
   wake();
 }
 // Files can also be dropped on the page, which would otherwise leave for them.
 addEventListener('dragover', (e) => e.preventDefault());
-addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; take(f, /\.lua$/i.test(f?.name ?? '')); });
+addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer?.files[0], name = f?.name ?? ''; take(f, /\.lua$/i.test(name) ? 1 : /\.json$/i.test(name) ? 2 : 0); });
+/** Gives the user a file with everything that is saved. Phones may not have a place for downloads, so they share it. */
+async function backup(name, text) {
+  const file = new File([text], name, { type: 'application/json' });
+  if (!mouse.matches && navigator.canShare?.({ files: [file] })) {
+    try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60e3);
+  say('The backup is in your downloads');
+  wake();
+}
 
 let photo = '';
 function picture(name, w, h) {
