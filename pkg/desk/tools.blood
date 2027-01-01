@@ -251,6 +251,7 @@ fn State.copy_layout(mut s: State, from: str, to: str) {
         if d.layout != from { continue }
         let copy = d.clone()
         copy.layout = to.clone()
+        copy.uid = ""
         copies.push(move copy)
     }
     if copies.is_empty() { return }
@@ -593,6 +594,7 @@ fn State.take_drawing(mut s: State, p: (f64, f64), clicks: u32) -> bool {
     if fresh {
         s.last_id = s.next_id()
         was.id = s.last_id
+        was.uid = ""
         s.drawings.push(was.clone())
         s.picked = .Some(was.id)
     }

@@ -15,6 +15,12 @@ const MOST_FIRED = 100;
 /** Most deleted alerts that are remembered, and most that a device can tell of at once. */
 const MOST_GONE = 2000;
 const MOST_TOLD = 1000;
+/** Most other things that are kept for all devices, the longest one, and how much they may be together. */
+const MOST_KEPT = 3000;
+const MOST_TEXT = 60_000;
+const MOST_TEXTS = 4_000_000;
+/** About how much one answer has of them. The device asks again for the rest. */
+const ANSWER = 200_000;
 
 const CONTRACT = ".P";
 export const isContract = (name) => name.endsWith(CONTRACT);
@@ -107,22 +113,23 @@ const isUid = (x) => typeof x === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(x);
 /**
  * The alerts in what the app sent, or throws saying what is wrong with them. In a shared list they have a
  * `uid`, which is the same on every device, there can be stocks, and a line can be missing. `mine` is on
- * the device that has the drawing.
+ * the device that knows best where its line is now, `made` on the one it was made on, and `on` names its
+ * drawing.
  */
 export function readAlerts(body, shared = false) {
   const list = body?.alerts;
   if (!Array.isArray(list)) throw new Error("alerts must be a list");
   if (list.length > MOST_ALERTS) throw new Error(`more than ${MOST_ALERTS} alerts`);
   return list.map((x, i) => {
-    const a = { made_ms: 0, from_ms: 0, fired_ms: 0, tf: "", about: "", held_ms: 0, held: 0, ...x };
+    const a = { made_ms: 0, from_ms: 0, fired_ms: 0, tf: "", about: "", held_ms: 0, held: 0, on: "", ...x };
     const line = a.tf === "" ? null : readLine(a.line);
     const ok = [a.id, a.made_ms, a.from_ms, a.fired_ms, a.held_ms].every(count) && typeof a.above === "boolean"
       && typeof a.symbol === "string" && (/^[A-Z0-9]{1,30}(\.P)?$/.test(a.symbol) || (shared && /^[A-Z0-9-]{1,30}\.(IS|US)$/.test(a.symbol))) && number(a.price) && number(a.held)
       && typeof a.about === "string" && a.about.length <= 40
       && (a.tf === "" ? a.price > 0 : Object.hasOwn(FRAMES, a.tf) && (line || (shared && a.line === null)))
-      && (!shared || isUid(a.uid));
+      && (!shared || (isUid(a.uid) && (a.on === "" || isUid(a.on))));
     if (!ok) throw new Error(`alert ${i} can't be read`);
-    return { id: a.id, made_ms: a.made_ms, symbol: a.symbol, price: a.price, above: a.above, from_ms: a.from_ms, fired_ms: a.fired_ms, tf: a.tf, about: a.about, held_ms: a.held_ms, held: a.held, line, ...(shared ? { uid: a.uid, mine: a.mine === true } : {}) };
+    return { id: a.id, made_ms: a.made_ms, symbol: a.symbol, price: a.price, above: a.above, from_ms: a.from_ms, fired_ms: a.fired_ms, tf: a.tf, about: a.about, held_ms: a.held_ms, held: a.held, line, ...(shared ? { uid: a.uid, on: a.on, mine: a.mine === true, made: a.made === true } : {}) };
   });
 }
 
@@ -170,15 +177,62 @@ export function share(shared, sent, deleted) {
   const gone = new Set(shared.gone);
   for (const uid of deleted) gone.add(uid);
   const all = new Map(shared.alerts.filter((a) => !gone.has(a.uid)).map((a) => [a.uid, a]));
-  for (const { mine, ...s } of sent) {
+  for (const { mine, made, ...s } of sent) {
     if (gone.has(s.uid)) continue;
     const m = all.get(s.uid);
-    // Only the device with the drawing knows where that is now.
-    all.set(s.uid, m ? { ...s, id: m.id, line: mine ? s.line : m.line, ...known(m, s, news) } : s);
+    // Only a device that moved the drawing, or doesn't share it, knows where that is now. Whether its line is
+    // straight on a log scale is as on the device that made the alert.
+    const line = mine ? s.line : made && s.line && m?.line ? { ...m.line, log: s.line.log } : m?.line;
+    all.set(s.uid, m ? { ...s, id: m.id, on: s.on || m.on || "", line, ...known(m, s, news) } : s);
   }
   const fired = [...all.values()].filter((a) => a.fired_ms !== 0).sort((a, b) => b.fired_ms - a.fired_ms);
   for (const a of fired.slice(MOST_FIRED)) all.delete(a.uid);
   return { alerts: [...all.values()], gone: [...gone].slice(-MOST_GONE), news };
+}
+
+/**
+ * What a device says about the drawings, lists and layouts that all of them have, or throws. What a text
+ * means is the app's business. Without one the thing was deleted there.
+ */
+export function readKept(body) {
+  const { store = "", rev = 0, items = [] } = body ?? {};
+  const ok = typeof store === "string" && count(rev) && Array.isArray(items) && items.length <= MOST_KEPT
+    && items.every((x) => typeof x?.key === "string" && x.key.length > 0 && x.key.length <= 200 && (x.text === null || (typeof x.text === "string" && x.text.length <= MOST_TEXT)));
+  if (!ok) throw new Error("what it shares can't be read");
+  return { store, rev, items };
+}
+
+const size = (items) => [...items.values()].reduce((n, x) => n + x.text.length, 0);
+
+/**
+ * Takes a device's changes into what is kept: `items` by key, each with the `rev` of its last change, `gone`
+ * with that of the last deletion, and the name of this `store`. The device says which `rev` it has seen. What
+ * was changed after that isn't taken but sent back, so the app decides what becomes of both. Returns what is
+ * kept next and the answer, or null when there is no room. `name` is for a store that has to start over.
+ */
+export function keep(kept, { store, rev, items }, name) {
+  // A device that saw more than there is has to compare everything, or what was lost here would be deleted there.
+  const id = store === kept.store && rev > kept.rev ? name : kept.store;
+  const since = store === id ? rev : 0;
+  const next = { store: id, rev: kept.rev, gone: kept.gone, items: new Map(kept.items) };
+  const took = new Set();
+  if (store === id) for (const { key, text } of items) {
+    const has = next.items.get(key);
+    if (has && has.rev > since && has.text !== text) continue;
+    took.add(key);
+    if (text === null) {
+      if (next.items.delete(key)) next.gone = ++next.rev;
+    } else if (has?.text !== text) next.items.set(key, { text, rev: ++next.rev });
+  }
+  if (next.items.size > Math.max(MOST_KEPT, kept.items.size) || size(next.items) > Math.max(MOST_TEXTS, size(kept.items))) return null;
+  const news = [...next.items].filter(([key, x]) => x.rev > since && !took.has(key)).sort(([, a], [, b]) => a.rev - b.rev);
+  let n = 0, room = ANSWER;
+  while (n < news.length && (n === 0 || news[n][1].text.length <= room)) room -= news[n++][1].text.length;
+  const more = n < news.length;
+  const answer = { store: id, rev: more ? news[n - 1][1].rev : next.rev, more, took: [...took], items: news.slice(0, n).map(([key, x]) => ({ key, text: x.text })) };
+  // Deleted things aren't remembered. All that are left say which those were.
+  if (!more && next.gone > since) answer.keys = [...next.items.keys()];
+  return { next, answer };
 }
 
 /** A price with the digits that matter. */

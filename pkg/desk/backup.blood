@@ -29,7 +29,7 @@ pub fn State.backup_name(s: State) -> str {
 /// The backup as text, and what had to be left out of it, or empty.
 pub fn State.backup(s: State) -> (str, str) {
     let b = Backup { blood_charts: BACKUP_KIND, made_ms: s.now_ms }
-    for x in s.saves() { if x.0 != "server" { b.settings.push(Setting { name: x.0.clone(), text: x.1.clone() }) } }
+    for x in s.saves() { if x.0 != "server" && x.0 != "synced" { b.settings.push(Setting { name: x.0.clone(), text: x.1.clone() }) } }
     let missing: Vec<str> = []
     for name in s.unread { if name != "server" { missing.push(name.clone()) } }
     for x in s.chart.scripts {
@@ -65,7 +65,7 @@ fn State.started(s: State, b: Backup) -> State {
         now_ms: s.now_ms, clocks: s.clocks.clone(), symbols: s.symbols.clone(), tag: s.tag
     }
     let saved: Vec<(str, str)> = []
-    for x in b.settings { if x.name != "server" { saved.push((x.name.clone(), x.text.clone())) } }
+    for x in b.settings { if x.name != "server" && x.name != "synced" { saved.push((x.name.clone(), x.text.clone())) } }
     let lua = Scan { files: s.new_lua(b), skipped: s.lua_skipped }
     for x in s.chart.scripts { lua.files.push(Found { file: x.file.clone(), source: x.source.clone() }) }
     fresh.restore(saved, lua)
@@ -110,6 +110,7 @@ fn State.use_backup(mut s: State) {
     let fresh = s.started(o.backup)
     fresh.courier = std.mem.replace(mut s.courier, Courier {})
     fresh.share_again(s.alerts)
+    fresh.resync()
     if s.unread.contains("server") { fresh.cannot_read("server") }
     else if fresh.trouble.is_empty() && !s.trouble.starts_with("Can't read saved ") && !s.trouble.starts_with("Lua: ") { fresh.trouble = s.trouble.clone() }
     fresh.watch_down = s.watch_down.clone()
@@ -151,13 +152,14 @@ fn State.share_again(mut s: State, here: [charts.alerts.Alert]) {
     s.alerts = all
     for a in here {
         if a.uid.is_empty() || known.contains(a.uid) { continue }
-        // The drawing goes, and its alerts with it, as when it is deleted.
-        if a.drawing != 0 {
+        // The drawing goes, and its alerts with it, as when it is deleted. One that is shared comes back.
+        if a.drawing != 0 && (a.on.is_empty() || !s.courier.keeps) {
             s.courier.deleted(a.uid)
             continue
         }
         let new = a.clone()
         new.id = s.free_alert()
+        new.drawing = 0
         s.alerts.push(new)
     }
 }
@@ -176,7 +178,7 @@ fn draw_offered(s: State, o: Offered, mut v: ui.View<Msg>) {
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
     heading("offered title", "Restore this backup?", mut v)
     aside("offered", o.words, dim, mut v)
-    aside("offered loses", "It replaces everything that is saved here now.${if s.courier.server.address.is_empty() { "" } else { " Alerts from your alarm server stay." }}", dim, mut v)
+    aside("offered loses", "It replaces everything that is saved here now.${if s.courier.server.address.is_empty() { "" } else { " What your alarm server shares with your other devices stays." }}", dim, mut v)
     full_button("offered yes", "Replace with the backup", .Danger, .Restore(true), mut v)
     full_button("offered no", "Cancel", .Secondary, .Restore(false), mut v)
 }

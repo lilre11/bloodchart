@@ -7,7 +7,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MINUTE, MOST_ALERTS, check, isContract, isStock, merge, message, readAlerts, readGone, share, waits, wireName } from "./rules.mjs";
+import { MINUTE, MOST_ALERTS, check, isContract, isStock, keep, merge, message, readAlerts, readGone, readKept, share, waits, wireName } from "./rules.mjs";
 
 /** What config.json can change. The topic is made up on the first run. */
 const DEFAULTS = {
@@ -255,14 +255,27 @@ export async function start(dir) {
   let trouble = "";
   let done = false;
   // Another program may hold the file for a moment, and a disk may be full. Watching goes on meanwhile.
-  let retry = null;
-  function save() {
-    clearTimeout(retry);
-    try { writeWhole(file, s); } catch (e) {
-      log("can't save yet:", why(e));
-      if (!done) retry = setTimeout(save, cfg.retryMs);
-    }
+  function saver(file, value) {
+    let retry = null;
+    return function save() {
+      clearTimeout(retry);
+      try { writeWhole(file, value()); } catch (e) {
+        log("can't save yet:", why(e));
+        if (!done) retry = setTimeout(save, cfg.retryMs);
+      }
+    };
   }
+  const save = saver(file, () => s);
+
+  /** The drawings, lists and layouts that all devices have. They only change when a device says so. */
+  const keptFile = path.join(dir, "kept.json");
+  const nothing = () => ({ store: randomBytes(8).toString("hex"), rev: 0, gone: 0, items: new Map() });
+  let kept = nothing();
+  if (existsSync(keptFile)) {
+    const was = JSON.parse(readFileSync(keptFile, "utf8"));
+    kept = { ...was, items: new Map(was.items) };
+  }
+  const saveKept = saver(keptFile, () => ({ ...kept, items: [...kept.items] }));
 
   /** Sends one phone message, or throws saying why it didn't leave. */
   async function push(what, ms) {
@@ -385,6 +398,7 @@ export async function start(dir) {
     let names;
     try { names = Object.keys(readKeys(dir).devices); } catch (e) { return log("can't read the devices:", why(e)); }
     for (const name of Object.keys(s.heard)) if (!names.includes(name)) delete s.heard[name];
+    if (names.length === 0 && kept.items.size > 0) { kept = nothing(); saveKept(); }
     if (names.length === 0 && s.shared.alerts.length + s.shared.gone.length > 0) change(() => { s.shared = { alerts: [], gone: [] }; return []; });
   }
 
@@ -516,8 +530,19 @@ export async function start(dir) {
       if (!takeShared(sharer, sent, deleted)) return answer(409, { error: `it already has ${MOST_ALERTS} alerts` });
       const text = uncovered(s.shared.alerts);
       const gone = new Set(s.shared.gone);
-      const both = { alerts: s.shared.alerts, gone: uids.filter((x) => gone.has(x)), devices: Object.keys(readKeys(dir).devices).length };
+      const both = { alerts: s.shared.alerts, gone: uids.filter((x) => gone.has(x)), devices: Object.keys(readKeys(dir).devices).length, kept: `${kept.store}.${kept.rev}` };
       return answer(200, text === CONNECTING ? { why: "", busy: true, ...both } : { why: text, ...both });
+    }
+    const keeper = /^\/kept\/([a-z0-9-]{1,40})$/.exec(req.url)?.[1];
+    if (keeper && keeper === who.name && req.method === "PUT") {
+      let got;
+      try { got = readKept(await body(req)); } catch (e) { return answer(400, { error: e.message }); }
+      const done = keep(kept, got, nothing().store);
+      if (!done) return answer(409, { error: "it has no room for more" });
+      const changed = done.next.rev !== kept.rev || done.next.store !== kept.store;
+      kept = done.next;
+      if (changed) saveKept();
+      return answer(200, done.answer);
     }
     answer(404, { error: "it doesn't know that question" });
   }
@@ -527,6 +552,7 @@ export async function start(dir) {
   if (!cfg.key) s.lists = {};
   // Not being able to save at all has to be noticed now.
   writeWhole(file, s);
+  saveKept();
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       log("a request failed:", why(e));
@@ -555,6 +581,7 @@ export async function start(dir) {
       await new Promise((r) => server.close(r));
       await Promise.all([...runs, sending]);
       save();
+      saveKept();
     },
   };
 }

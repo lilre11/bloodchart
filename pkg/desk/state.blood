@@ -742,13 +742,17 @@ pub fn State.saves(s: State) -> Vec<(str, str)> {
         ("server", std.json.encode(Servers { now: s.courier.server.clone(), leaving: s.courier.leaving.clone(), gone: s.courier.gone.clone() }))
     ]
     for x in more { all.push(x.clone()) }
+    // Last, so that what it is about is there before it.
+    let synced = s.courier.synced.clone()
+    synced.beside = saved_with(all)
+    all.push(("synced", std.json.encode(synced)))
     let out: Vec<(str, str)> = []
     for x in all { if !s.unread.contains(x.0) { out.push(x.clone()) } }
     out
 }
 
 /// The names of everything that `saves` keeps.
-pub const SAVED: [str; 16] = ["symbol", "timeframe", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "shelf", "beside", "server"]
+pub const SAVED: [str; 17] = ["symbol", "timeframe", "watchlist", "alerts", "indicators", "drawings", "layouts", "paper", "lua", "log", "percent", "compare", "tools", "shelf", "beside", "server", "synced"]
 
 /// Reads saved text, or gives `None` when it is damaged.
 fn read<T: std.Json>(text: str) -> Option<T> {
@@ -777,7 +781,7 @@ pub fn State.restore(mut s: State, saved: [(str, str)], lua: Scan) {
     let symbol = kept(saved, "symbol", "BTCUSDT")
     if !charts.market.usable(symbol) { symbol = "BTCUSDT" }
     if !s.chart.file { s.chart.want = .Some((symbol, charts.core.timeframe(kept(saved, "timeframe", "1h")) ?? .H1)) }
-    for name in kept(saved, "watchlist", "BTCUSDT,ETHUSDT,SOLUSDT").split(",") { if charts.market.usable(name) { s.watched.push(name.clone()) } }
+    for name in kept(saved, "watchlist", FIRST_WATCHED).split(",") { if charts.market.usable(name) { s.watched.push(name.clone()) } }
     if charts.alerts.read(kept(saved, "alerts", "[]")) is .Some(list) { s.alerts = list } else { s.cannot_read("alerts") }
     s.alerts.retain(|x| charts.market.usable(x.symbol))
     if read<Vec<charts.indicators.Spec>>(kept(saved, "indicators", "[]")) is .Some(list) { s.chart.use_indicators(list) } else { s.cannot_read("indicators") }
@@ -791,6 +795,8 @@ pub fn State.restore(mut s: State, saved: [(str, str)], lua: Scan) {
     s.prune_alerts()
     if read<Vec<Layout>>(kept(saved, "layouts", "[]")) is .Some(list) { s.layouts = list } else { s.cannot_read("layouts") }
     s.layouts.retain(|x| charts.market.usable(x.symbol))
+    // Without it everything is compared with the server's again, and nothing is lost.
+    if read<Synced>(kept(saved, "synced", "{}")) is .Some(x) { s.courier.synced = x }
     let paper = kept(saved, "paper", "")
     if !paper.is_empty() {
         if read<charts.paper.Account>(paper) is .Some(a) && paper_usable(a) { s.paper = a }
@@ -802,6 +808,7 @@ pub fn State.restore(mut s: State, saved: [(str, str)], lua: Scan) {
             s.put_by = b
         }
     } else { s.cannot_read("beside") }
+    if s.courier.synced.beside != saved_with(saved) { s.resync() }
     s.keep_off_stocks()
     s.relist = true
 }

@@ -101,7 +101,7 @@ pub struct Point { pub ms: i64, pub price: f64 }
 /// It shows only in the layout `layout`, if that isn't empty, and only on the left or right chart if
 /// `side` is 1 or 2. `ink` counts from 1 in `PENS` and `wide` is how thick its lines are, both 0 while
 /// they are as usual. A planned trade has the size that risks the share `risk` of `account`, in percent,
-/// both as they were written.
+/// both as they were written. `uid` is its name on every device that shares it, and empty until then.
 @derive(Eq, Show, std.Json)
 pub struct Drawing {
     pub id: u64
@@ -118,6 +118,7 @@ pub struct Drawing {
     pub wide: f64 = 0.0
     pub account: str = ""
     pub risk: str = ""
+    pub uid: str = ""
 }
 
 /// What the mouse holds: one point, or all of it.

@@ -10,7 +10,7 @@ fn deliver(p: charts.desk.Post) -> Returned needs { http.Client } {
         let most: u64 = if p.method == "POST" { 12_000 } else { 5000 }
         let wait = http.ClientTimeout { connect_ms: 3000, headers_ms: most, total_ms: most, idle_ms: most }
         let ask = if p.method == "PUT" { http.ClientRequest.put(p.url).with_json_body(p.body) } else if p.method == "DELETE" { http.ClientRequest.delete(p.url) } else if p.body.is_empty() { http.ClientRequest.post(p.url) } else { http.ClientRequest.post(p.url).with_json_body(p.body) }
-        let page = http.Client.execute(ask.with_bearer(p.key)?.with_max_response_bytes(262_144).with_timeout(wait))?
+        let page = http.Client.execute(ask.with_bearer(p.key)?.with_max_response_bytes(1_048_576).with_timeout(wait))?
         let status = page.status.to_u32()
         Returned { status, text: try { page.text()? } catch { _ => "" } }
     } catch { _ => Returned { status: 0, text: "" } }

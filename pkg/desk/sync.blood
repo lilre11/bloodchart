@@ -1,0 +1,343 @@
+/// Drawings, the watchlist, layouts and indicators that all devices on an alarm server have. Each is a text
+/// under a key. `Synced` notes what this device and the server last agreed on, so both can tell who changed
+/// what since. Two rules decide the rest: of two edits the later one to arrive counts, and an edit counts for
+/// more than a deletion. Pure.
+namespace charts.desk
+
+/// What the server had last, as far as this device has taken it in. `marks` stand for the texts, and that of
+/// the watchlist is the list itself.
+@derive(std.Json)
+pub struct Synced {
+    /// The server's name for its store, and the number of its last change that was seen.
+    pub store: str = ""
+    pub rev: u64 = 0
+    pub marks: std.Map<str, str> = std.Map.new<str, str>()
+    /// Stands for everything that was saved along with this.
+    pub beside: str = ""
+}
+
+/// Under these keys are the lists. A drawing has `d/` and its `uid`, and a layout `l/` and its name.
+const WATCHLIST: str = "watchlist"
+const INDICATORS: str = "indicators"
+/// The longest text that is shared, and about how much one request has of them.
+const MOST_SHARED: u64 = 50_000
+const MOST_SENT: u64 = 80_000
+/// The watchlist of a new program.
+pub const FIRST_WATCHED: str = "BTCUSDT,ETHUSDT,SOLUSDT"
+
+/// Without a text it was deleted.
+@derive(std.Json)
+struct SharedText { key: str, text: Option<str> = .None }
+@derive(std.Json)
+struct SentTexts { store: str, rev: u64, items: Vec<SharedText> }
+/// `took` has what the server took of a request, and `keys` all there are once something was deleted.
+@derive(std.Json)
+struct TextReply { store: str = "", rev: u64 = 0, more: bool = false, took: Vec<str> = [], items: Vec<SharedText> = [], keys: Option<Vec<str>> = .None, error: str = "" }
+
+/// What becomes of a text from the server: it is the same here, it counts, or what is here does.
+@derive(Copy, Eq, Show)
+enum Fate { Same, Theirs, Ours }
+
+fn mark(text: str) -> str { "${std.hash.xxh64(std.bytes.of_str(text), 0)}" }
+fn mark_of(key: str, text: str) -> str { if key == WATCHLIST { text.clone() } else { mark(text) } }
+
+/// A drawing as all devices have it. Its id is each device's own.
+fn drawing_text(d: charts.chart.Drawing) -> str {
+    let x = d.clone()
+    x.id = 0
+    std.json.encode(x)
+}
+
+/// The chart whose indicators are shared. It stays the same one when the other becomes active.
+fn State.first_specs(s: State) -> Vec<charts.indicators.Spec> { if s.on_right && !s.beside.is_empty() { s.beside[0].specs() } else { s.chart.specs() } }
+
+/// Everything here that is shared, by key. A drawing without a `uid` has to get one first.
+fn State.texts(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(WATCHLIST.clone(), std.text.join(s.watched, ",")), (INDICATORS.clone(), std.json.encode(s.first_specs()))]
+    for d in s.drawings { if !d.uid.is_empty() { out.push(("d/${d.uid}", drawing_text(d))) } }
+    for l in s.layouts { out.push(("l/${l.name}", std.json.encode(l))) }
+    out
+}
+
+/// The mark of what is here under a key, if there is something.
+fn State.here(s: State, key: str) -> Option<str> {
+    if key == WATCHLIST { return .Some(std.text.join(s.watched, ",")) }
+    if key == INDICATORS { return .Some(mark(std.json.encode(s.first_specs()))) }
+    if key.starts_with("d/") {
+        // Asked for every alert each time the panel is drawn, so without making a text for each drawing.
+        let uid = "${key[2..key.len()]}"
+        for d in s.drawings { if d.uid == uid && !uid.is_empty() { return .Some(mark(drawing_text(d))) } }
+        return .None
+    }
+    for l in s.layouts { if key == "l/${l.name}" { return .Some(mark(std.json.encode(l))) } }
+    .None
+}
+
+/// Whether this device knows best where a drawing is: it was made, changed or deleted here since the server
+/// heard of it, or the server doesn't keep drawings.
+fn State.knows_drawing(s: State, uid: str) -> bool {
+    if uid.is_empty() || s.courier.synced.store.is_empty() || s.courier.moved.contains(uid) { return true }
+    let key = "d/$uid"
+    s.here(key) != s.courier.synced.marks.get_cloned(key)
+}
+
+/// What is saved of what is shared, in one mark. If it isn't what `Synced` was saved with, then something
+/// was lost or saved by another window, and what is missing wasn't deleted by the user.
+fn saved_with(saved: [(str, str)]) -> str {
+    let all = ""
+    for name in ["drawings", "layouts", "watchlist", "indicators"] { all.push("${mark(kept(saved, name, ""))} ") }
+    all
+}
+
+/// Has the server send everything again. What is missing here comes back, and what is here counts.
+fn State.resync(mut s: State) {
+    let there = std.Set.new<str>()
+    for x in s.texts() { let _ = there.insert(x.0.clone()) }
+    s.courier.synced.marks.retain(|key, _| there.contains(key))
+    s.courier.synced.rev = 0
+    s.courier.edited = true
+    s.courier.news = true
+}
+
+/// Whether nothing is being done to a drawing just now. Until then neither side hears of changes.
+fn State.settled(s: State) -> bool { s.drag is .None && !s.painting && !s.erasing && s.words is .None }
+
+/// Whether everything that is shared could be read. Otherwise it would seem to be deleted.
+fn State.shareable(s: State) -> bool {
+    for name in ["drawings", "layouts", "indicators", "watchlist"] { if s.unread.contains(name) { return false } }
+    true
+}
+
+/// Gives every drawing the name that it has on all devices, also where undo would bring it back from.
+fn State.name_drawings(mut s: State) {
+    for i in 0..s.drawings.len() {
+        if !s.drawings[i].uid.is_empty() { continue }
+        let id = s.drawings[i].id
+        let uid = "${s.courier.server.name}.${s.now_ms}.$id"
+        s.drawings[i].uid = uid.clone()
+        for k in 0..s.past.len() { for j in 0..s.past[k].was.len() { if s.past[k].was[j].id == id { s.past[k].was[j].uid = uid.clone() } } }
+        for k in 0..s.future.len() { for j in 0..s.future[k].was.len() { if s.future[k].was[j].id == id { s.future[k].was[j].uid = uid.clone() } } }
+        s.resave = true
+    }
+}
+
+/// Connects alerts with the drawings that they are about, which may have come later or come back.
+fn State.link_alerts(mut s: State) {
+    for i in 0..s.alerts.len() {
+        if s.alerts[i].tf.is_empty() { continue }
+        if s.drawing(s.alerts[i].drawing) is .Some(k) {
+            s.alerts[i].on = s.drawings[k].uid.clone()
+            continue
+        }
+        if s.alerts[i].on.is_empty() { continue }
+        for d in s.drawings { if d.uid == s.alerts[i].on && d.symbol == s.alerts[i].symbol { s.alerts[i].drawing = d.id } }
+    }
+}
+
+/// The request about what is shared, if there is something to tell or to ask.
+fn State.texts_post(mut s: State) -> Option<Post> {
+    if !s.courier.keeps || s.courier.down || s.now_ms < s.courier.texts_ms || (!s.courier.edited && !s.courier.news) || !s.settled() || !s.shareable() { return .None }
+    let items: Vec<SharedText> = []
+    let sent: Vec<(str, Option<str>)> = []
+    // What the others did is looked at first, and then it is clear what there is to tell.
+    if !s.courier.news {
+        s.name_drawings()
+        let room = MOST_SENT
+        let full = false
+        let there = std.Set.new<str>()
+        for x in s.texts() {
+            let _ = there.insert(x.0.clone())
+            let now = mark_of(x.0, x.1)
+            if s.courier.synced.marks.get_cloned(x.0) == .Some(now.clone()) || x.0.len() > 200 || x.1.len() > MOST_SHARED { continue }
+            if x.1.len() > room {
+                full = true
+                continue
+            }
+            room -= x.1.len()
+            items.push(SharedText { key: x.0.clone(), text: .Some(x.1.clone()) })
+            sent.push((x.0.clone(), .Some(now)))
+        }
+        for key in s.courier.synced.marks.keys() {
+            if there.contains(key) { continue }
+            items.push(SharedText { key: key.clone() })
+            sent.push((key.clone(), .None))
+        }
+        s.courier.edited = full
+        if items.is_empty() { return .None }
+    }
+    let to = s.courier.server.clone()
+    s.courier.out = .Some(.Texts(sent))
+    .Some(Post { method: "PUT", url: "${to.address}/kept/${to.name}", key: to.key.clone(), body: std.json.encode(SentTexts { store: s.courier.synced.store.clone(), rev: s.courier.synced.rev, items }) })
+}
+
+/// Takes in the answer to that.
+fn State.texts_back(mut s: State, sent: [(str, Option<str>)], status: u32, text: str) {
+    let reply: Option<TextReply> = try { .Some(std.json.decode<TextReply>(text)?) } catch { _ => .None }
+    let said = if reply is .Some(r) { r.error.clone() } else { "" }
+    let got: Option<TextReply> = if status == 200 && reply is .Some(r) && !r.store.is_empty() { .Some(r) } else { .None }
+    let .Some(r) = move got else {
+        s.courier.edited = true
+        s.courier.texts_ms = s.now_ms + SEND_AGAIN_MS
+        // The alerts say it when the server can't be reached at all.
+        s.courier.texts_why = if status == 0 { "" } else if said.is_empty() { "it answered with error $status" } else { said }
+        return
+    }
+    s.courier.texts_why = ""
+    if r.store != s.courier.synced.store { s.courier.synced = Synced { store: r.store.clone() } }
+    for x in sent {
+        if !r.took.contains(x.0) { continue }
+        if x.1 is .Some(m) { s.courier.synced.marks.insert(x.0.clone(), m.clone()) } else { let _ = s.courier.synced.marks.take_or(x.0, "") }
+        for a in s.alerts {
+            if a.on.is_empty() || x.0 != "d/${a.on}" || s.courier.moved.contains(a.on) { continue }
+            s.courier.moved.push(a.on.clone())
+            s.courier.covered = .None
+        }
+    }
+    s.courier.edited = true
+    s.resave = true
+    if !s.settled() {
+        // Nothing moves under the mouse. It is asked for again afterwards.
+        s.courier.news = true
+        return
+    }
+    for x in r.items { if x.text is .Some(t) { s.accept_text(x.key, t) } }
+    if r.keys is .Some(keys) { s.accept_deleted(keys) }
+    s.courier.synced.rev = r.rev
+    s.courier.news = r.more
+    s.link_alerts()
+}
+
+/// Deletes what isn't on the server any more, unless it was changed here since.
+fn State.accept_deleted(mut s: State, keys: [str]) {
+    let left = std.Set.new<str>()
+    for key in keys { let _ = left.insert(key.clone()) }
+    for x in s.courier.synced.marks.entries() {
+        if left.contains(x.0) { continue }
+        let _ = s.courier.synced.marks.take_or(x.0, "")
+        if s.here(x.0) != .Some(x.1.clone()) { continue }
+        let name = x.0.clone()
+        if name.starts_with("d/") { s.lose_drawing("${name[2..name.len()]}") }
+        else if name.starts_with("l/") { s.lose_layout("${name[2..name.len()]}") }
+    }
+}
+
+fn State.accept_text(mut s: State, key: str, text: str) {
+    if key == WATCHLIST { s.accept_watchlist(text) }
+    else if key == INDICATORS { s.accept_indicators(text) }
+    else if key.starts_with("d/") { s.accept_drawing(key, text) }
+    else if key.starts_with("l/") { s.accept_layout(key, text) }
+}
+
+/// `theirs` is the mark of the server's text as this version writes it, so that one from another version
+/// doesn't look like a change here.
+fn State.fate(s: State, key: str, theirs: str) -> Fate {
+    let known = s.courier.synced.marks.get_cloned(key)
+    let here = s.here(key)
+    if here is .None { return if known == .Some(theirs.clone()) { .Ours } else { .Theirs } }
+    if here == .Some(theirs.clone()) { .Same } else if known is .None || known == here { .Theirs } else { .Ours }
+}
+
+/// Lists are put together: what was added on either side is there, and what was taken off on either isn't.
+fn State.accept_watchlist(mut s: State, text: str) {
+    let theirs: Vec<str> = []
+    for x in text.split(",") { if charts.market.usable(x) && !theirs.contains(x) { theirs.push(x.clone()) } }
+    let now = std.text.join(theirs, ",")
+    let here = std.text.join(s.watched, ",")
+    let known = s.courier.synced.marks.get_cloned(WATCHLIST)
+    s.courier.synced.marks.insert(WATCHLIST.clone(), now.clone())
+    if here == now { return }
+    // A program that nobody changed the list of has nothing to add.
+    if here == (known ?? FIRST_WATCHED) { s.watched = move theirs }
+    else {
+        let before = (known ?? "").split(",")
+        let all: Vec<str> = []
+        for x in theirs { if s.watched.contains(x) || !before.contains(x) { all.push(x.clone()) } }
+        for x in s.watched { if !theirs.contains(x) && !before.contains(x) { all.push(x.clone()) } }
+        s.watched = move all
+    }
+    s.relist = true
+}
+
+fn State.accept_indicators(mut s: State, text: str) {
+    let .Some(list) = read<Vec<charts.indicators.Spec>>(text) else { return }
+    let what = s.fate(INDICATORS, mark(std.json.encode(list)))
+    if what == .Theirs { if s.on_right && !s.beside.is_empty() { s.beside[0].use_indicators(list) } else { s.chart.use_indicators(list) } }
+    s.courier.synced.marks.insert(INDICATORS.clone(), if what == .Ours { mark(std.json.encode(list)) } else { s.here(INDICATORS) ?? "" })
+}
+
+fn State.accept_drawing(mut s: State, key: str, text: str) {
+    let .Some(d) = read<charts.chart.Drawing>(text) else { return }
+    if key != "d/${d.uid}" || !charts.market.usable(d.symbol) || !d.wide.is_finite() { return }
+    for p in d.points() { if !p.price.is_finite() { return } }
+    let theirs = mark(drawing_text(d))
+    if s.fate(key, theirs) == .Theirs { s.put_drawing(d) }
+    s.courier.synced.marks.insert(key.clone(), theirs)
+}
+
+/// Puts a drawing from another device on the chart. Undo is about what was done here, so it leaves that alone.
+fn State.put_drawing(mut s: State, move d: charts.chart.Drawing) {
+    let at: Option<u64> = .None
+    for i in 0..s.drawings.len() { if s.drawings[i].uid == d.uid { at = .Some(i) } }
+    if at is .Some(i) {
+        d.id = s.drawings[i].id
+        s.drawings[i] = d.clone()
+    } else {
+        s.last_id = s.next_id()
+        d.id = s.last_id
+        s.drawings.push(d.clone())
+    }
+    for k in 0..s.past.len() { s.past[k].keep_up(d, at is .None) }
+    for k in 0..s.future.len() { s.future[k].keep_up(d, at is .None) }
+}
+
+/// Changes a drawing in an earlier state too, or adds it there if it is `new`.
+fn Before.keep_up(mut b: Before, d: charts.chart.Drawing, new: bool) {
+    if b.symbol != d.symbol { return }
+    for i in 0..b.was.len() {
+        if b.was[i].uid == d.uid {
+            b.was[i] = d.clone()
+            return
+        }
+    }
+    if new { b.was.push(d.clone()) }
+}
+
+/// Takes off a drawing that was deleted on another device. Undo here doesn't bring it back.
+fn State.lose_drawing(mut s: State, uid: str) {
+    for d in s.drawings {
+        if d.uid != uid { continue }
+        if s.picked == .Some(d.id) { s.picked = .None }
+        if s.staking == .Some(d.id) { s.staking = .None }
+    }
+    s.drawings.retain(|d| d.uid != uid)
+    for k in 0..s.past.len() { s.past[k].was.retain(|d| d.uid != uid) }
+    for k in 0..s.future.len() { s.future[k].was.retain(|d| d.uid != uid) }
+}
+
+fn State.accept_layout(mut s: State, key: str, text: str) {
+    let .Some(l) = read<Layout>(text) else { return }
+    if key != "l/${l.name}" || !charts.market.usable(l.symbol) { return }
+    let theirs = mark(std.json.encode(l))
+    let what = s.fate(key, theirs)
+    let known = s.courier.synced.marks.contains(key)
+    s.courier.synced.marks.insert(key.clone(), theirs)
+    if what != .Theirs { return }
+    let at: Option<u64> = .None
+    for i in 0..s.layouts.len() { if s.layouts[i].name == l.name { at = .Some(i) } }
+    if at is .Some(i) {
+        if known {
+            s.layouts[i] = l
+            return
+        }
+        // Two devices that come together may have used a name for different things.
+        let n: u64 = 2
+        while s.here("l/${l.name} $n") is .Some(_) { n += 1 }
+        s.layouts[i].name = "${l.name} $n"
+    }
+    s.layouts.push(l)
+}
+
+fn State.lose_layout(mut s: State, name: str) {
+    s.free_layout(name)
+    s.layouts.retain(|l| l.name != name)
+}

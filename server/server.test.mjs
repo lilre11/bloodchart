@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MINUTE, check, level, merge, message, opening, readAlerts, readGone, share } from "./rules.mjs";
+import { MINUTE, check, keep, level, merge, message, opening, readAlerts, readGone, readKept, share } from "./rules.mjs";
 import { newLink, readKeys, removeDevice, start } from "./server.mjs";
 import { freePort, served, share as address, startupText } from "./setup.mjs";
 
@@ -141,6 +141,70 @@ test("a shared list needs names, and can have stocks", () => {
   assert.throws(() => ours("a", { symbol: "btc/../x.US" }));
   assert.deepEqual(readGone({}), []);
   for (const gone of ["a", [1], ["a b"], Array(1001).fill("a")]) assert.throws(() => readGone({ gone }));
+});
+
+test("the log scale of a line is that of the device that made the alert", () => {
+  const on = (more) => ours("a", { price: 0, tf: "1m", line: { a_ms: 0, a: 1, b_ms: 9, b: 2, log: false }, ...more });
+  let s = share(empty, [on({ mine: true, made: true, on: "pc.1" })], []);
+  s = share(s, [on({ line: { a_ms: 0, a: 5, b_ms: 9, b: 2, log: true } })], []);
+  assert.deepEqual([s.alerts[0].line, s.alerts[0].on], [{ a_ms: 0, a: 1, b_ms: 9, b: 2, log: false }, "pc.1"]);
+  s = share(s, [on({ made: true, line: { a_ms: 0, a: 5, b_ms: 9, b: 2, log: true } })], []);
+  assert.deepEqual(s.alerts[0].line, { a_ms: 0, a: 1, b_ms: 9, b: 2, log: true });
+  assert.throws(() => on({ on: "a b" }));
+});
+
+const nothing = { store: "S", rev: 0, gone: 0, items: new Map() };
+const say = (kept, rev, items = {}, store = "S") => keep(kept, readKept({ store, rev, items: Object.entries(items).map(([key, text]) => ({ key, text })) }), "NEW");
+const texts = (kept) => Object.fromEntries([...kept.items].map(([k, x]) => [k, x.text]));
+test("a change is taken once, and told to those that haven't seen it", () => {
+  const a = say(nothing, 0, { x: "1", y: "1" });
+  assert.deepEqual(a.answer, { store: "S", rev: 2, more: false, took: ["x", "y"], items: [] });
+  const b = say(a.next, 0);
+  assert.deepEqual([b.answer.rev, b.answer.items], [2, [{ key: "x", text: "1" }, { key: "y", text: "1" }]]);
+  // The same again is nothing new.
+  const c = say(a.next, 0, { x: "1" });
+  assert.deepEqual([c.next.rev, c.answer.took, c.answer.items.length], [2, ["x"], 1]);
+  assert.deepEqual(say(a.next, 2).answer.items, []);
+});
+test("what another device changed meanwhile isn't written over or deleted, but sent back", () => {
+  const a = say(nothing, 0, { x: "1", y: "1" }).next;
+  const b = say(a, 2, { x: "2" }).next;
+  for (const text of ["3", null]) {
+    const c = say(b, 2, { x: text, y: "9" });
+    assert.deepEqual([texts(c.next), c.answer.took, c.answer.items], [{ x: "2", y: "9" }, ["y"], [{ key: "x", text: "2" }]]);
+  }
+  assert.deepEqual(texts(say(b, 3, { x: "3" }).next), { x: "3", y: "1" });
+});
+test("after something was deleted, the others hear what is left", () => {
+  const a = say(nothing, 0, { x: "1", y: "1" }).next;
+  const b = say(a, 2, { x: null });
+  assert.deepEqual([texts(b.next), b.next.rev, b.answer.keys], [{ y: "1" }, 3, ["y"]]);
+  assert.deepEqual(say(b.next, 2).answer.keys, ["y"]);
+  assert.equal(say(b.next, 3).answer.keys, undefined);
+  // What is gone already stays gone, and an edit of it brings it back.
+  assert.equal(say(b.next, 2, { x: null }).next.rev, 3);
+  assert.deepEqual(texts(say(b.next, 2, { x: "5" }).next), { y: "1", x: "5" });
+});
+test("a device from another store, or from before this one lost something, compares everything first", () => {
+  const a = say(nothing, 0, { x: "1" }).next;
+  const b = say(a, 1, { x: "2", z: "1" }, "other");
+  assert.deepEqual([texts(b.next), b.answer.took, b.answer.items, b.answer.store], [{ x: "1" }, [], [{ key: "x", text: "1" }], "S"]);
+  const c = say(a, 8, { x: null });
+  assert.deepEqual([texts(c.next), c.answer.store, c.answer.items.length], [{ x: "1" }, "NEW", 1]);
+});
+test("a lot comes in parts, and there is an end to the room", () => {
+  const big = "x".repeat(59_000), all = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`k${i}`, big]));
+  const a = say(nothing, 0, all).next;
+  const got = [];
+  for (let rev = 0, more = true; more;) { const { answer } = say(a, rev); got.push(answer.items.map((x) => x.key)); ({ rev, more } = answer); }
+  assert.deepEqual(got, [["k0", "k1", "k2"], ["k3", "k4", "k5"], ["k6", "k7"]]);
+  let s = nothing, n = 0;
+  for (let r; (r = say(s, s.rev, { [`n${n}`]: big })); n++) s = r.next;
+  assert.equal(n, 67);
+  // Making room is always possible.
+  assert.equal(say(s, s.rev, { n0: null }).next.items.size, 66);
+  for (const items of [[{ key: "", text: "" }], [{ key: "a" }], [{ key: "a", text: "x".repeat(60_001) }], [null], "a"]) assert.throws(() => readKept({ items }));
+  assert.throws(() => readKept({ rev: -1 }));
 });
 
 test("messages say what happened, and when they are late", () => {
@@ -512,6 +576,26 @@ test("devices have the same alerts, and one price gives one message", async (t) 
   await put("pc", [], ["a"]);
   const last = await put("phone", got.alerts);
   assert.deepEqual([last.alerts.map((a) => a.uid), last.gone], [["b"], ["a"]]);
+});
+
+test("devices have the same drawings and lists, also after a restart, and until the last one leaves", async (t) => {
+  const { dir, ask, restart } = await rig(t);
+  const put = sharer(ask, dir);
+  const first = await put("pc", []), phone = (await put("phone", [])).key;
+  const [store] = first.kept.split(".");
+  const send = (name, key, body) => ask("PUT", `/kept/${name}`, body, key);
+  assert.equal((await send("pc", first.key, { store, rev: 0, items: [{ key: "__proto__", text: "1" }] })).rev, 1);
+  await restart();
+  assert.equal((await put("phone", [])).kept, `${store}.1`);
+  const got = await send("phone", phone, { store: "", rev: 0, items: [] });
+  assert.deepEqual([got.store, got.items], [store, [{ key: "__proto__", text: "1" }]]);
+  assert.equal((await send("phone", phone, { items: [{}] })).code, 400);
+  assert.equal((await send("pc", phone, {})).code, 404);
+  assert.equal((await send("phone", KEY, {})).code, 404);
+  await ask("DELETE", "/alerts/pc", undefined, first.key);
+  assert.equal((await send("phone", phone, { store: "", rev: 0 })).items.length, 1);
+  await ask("DELETE", "/alerts/phone", undefined, phone);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "kept.json"), "utf8")).items, []);
 });
 
 test("stocks are shared but not watched", async (t) => {

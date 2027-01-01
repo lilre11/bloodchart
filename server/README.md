@@ -35,13 +35,18 @@ Either way it shows a **topic** for ntfy and a **link**. The link connects one d
 
 ### Sharing
 
-All PCs and phones that connect share one list of alerts. What you add, delete or dismiss on one changes on the others within about 15 seconds, or when the app is next opened there. Up to ten devices can connect.
+All PCs and phones that connect have the same alerts, drawings, watchlist, layouts and indicators. What you change on one changes on the others within about 15 seconds, or when the app is next opened there. Up to ten devices can connect.
+
+- **The same thing changed on two devices:** the change that reaches the server last counts. A drawing that one device changed and another deleted stays.
+- **Undo** only takes back what you did on that device.
+- **Connecting a device** adds its drawings, layouts and watchlist to the shared ones. It takes over the indicators that are there. Of two layouts with the same name, its own gets a number.
+- **Each device's own** are the open pair and timeframe, other settings, Lua files and the paper account.
 
 Connecting a device adds its alerts to the shared list, so the same alert made on two devices before is there twice. Delete one of them.
 
 ## The https address
 
-Without `https`, others on the way could read your alerts and the device's key, so the app refuses to connect. A new server can only be reached from its own computer until one of these is in front:
+Without `https`, others on the way could read what you share and the device's key, so the app refuses to connect. A new server can only be reached from its own computer until one of these is in front:
 
 - **[Tailscale](https://tailscale.com)**, without opening anything to the internet. `setup.mjs` does this. By hand, run `tailscale serve --bg 8787` on the server. Use the `https://….ts.net` address that it shows, on the PC too. Your browser may ask whether the page may reach your local network: allow it.
 - **Your own domain**, with a web server such as [Caddy](https://caddyserver.com) in front: `caddy reverse-proxy --from alarms.example.com --to localhost:8787`. Put the address in `config.json` as `address`, and `setup.mjs` leaves it alone.
@@ -50,12 +55,12 @@ Don't open port 8787 to the internet itself. Tailscale is the safer one, because
 
 ## Keep it safe
 
-- **Each device has a key of its own.** `node server.mjs devices` shows them, and `node server.mjs remove NAME` ends the access of one that you lost, without touching the others. Its alerts stay on your other devices. The server only keeps a hash of each key.
-- **A link that wasn't used yet** lets anyone connect who has it, and then see and change your alerts. Don't share it or a picture of it. A new link ends the one before. The code under **Add a phone** is such a link.
+- **Each device has a key of its own.** `node server.mjs devices` shows them, and `node server.mjs remove NAME` ends the access of one that you lost, without touching the others. What it shared stays on your other devices. The server only keeps a hash of each key.
+- **A link that wasn't used yet** lets anyone connect who has it, and then see and change what you share. Don't share it or a picture of it. A new link ends the one before. The code under **Add a phone** is such a link.
 - **Only a PC** that connected with a link from the server itself can add phones. A phone can't let others in.
 - **The phone asks** before it connects to what it scanned. Only agree if the code is from your own PC.
 - **The topic** lets anyone read your messages, and so can whoever runs the ntfy server. New servers therefore send messages that don't say which alert went off. For messages with the pair and the price, set `private` to `false`, if possible with your own ntfy server.
-- **On a PC** the key is kept so that only your Windows account can read it. On a phone it is in the browser's storage for the page, which has no such protection. A program that runs as you on the PC, or someone with your unlocked phone, can get at the alerts. Remove that device then.
+- **On a PC** the key is kept so that only your Windows account can read it. On a phone it is in the browser's storage for the page, which has no such protection. A program that runs as you on the PC, or someone with your unlocked phone, can get at what you share. Remove that device then.
 - **The phone page** comes from GitHub. Whoever controls its account could change the page and use your device's key.
 
 ### A server from before 1.7
@@ -72,9 +77,9 @@ With Docker, the new `compose.yaml` only lets the server's own computer in. Olde
 
 - **It watches Binance only.** Alerts on Istanbul and US stocks from Yahoo are shared too, but still need the app open on one of your devices. When one goes off there, you get the message as well.
 - **Prices missed** while the server was off or offline are checked when it is back, up to about two weeks. The message then says that it is late.
-- **Drawings:** it knows the lines as they were when the app was last open on the device you drew them on. Your other devices show the alert and its price, but not the line.
+- **Drawings:** an alert on a line follows it, whichever device moves it. Devices with Blood Charts 1.7 show only the alert and its price.
 - **Is it working?** The app shows under the alerts whether the server watches them, and why not. The server can't tell you when it is off itself.
-- **A device you no longer have:** choose **Disconnect** there first, while the server is on. Its alerts stay for your other devices, until the last one disconnects. If that isn't possible, [remove it](#keep-it-safe) on the server.
+- **A device you no longer have:** choose **Disconnect** there first, while the server is on. What it shared stays for your other devices, until the last one disconnects. If that isn't possible, [remove it](#keep-it-safe) on the server.
 
 ## Settings
 
@@ -97,13 +102,14 @@ They are in `config.json`, in the folder `data` beside the server, or in the Doc
 
 `rules.mjs` decides when an alert goes off, with the same rules as [`pkg/alerts`](../pkg/alerts/alerts.blood); keep them the same. `server.mjs` does the rest, and `setup.mjs` sets it up. There are no packages to install. Run the tests with `node --test server.test.mjs`.
 
-Every request but `GET /` needs the header `Authorization: Bearer KEY`, with the key of that device. It only gets at its own NAME. `devices.json` has the hashes of the keys.
+Every request but `GET /` needs the header `Authorization: Bearer KEY`, with the key of that device. It only gets at its own NAME. `devices.json` has the hashes of the keys, `state.json` the alerts, and `kept.json` the drawings, lists and layouts.
 
 | Request | Does |
 |---|---|
 | `POST /join` | With the code of a link as the key and `{"name": "NAME"}`: answers with the device's own `key`, and in `messages` where ntfy has its topic. The code then no longer works. |
 | `POST /invite` | For a PC that may add phones: answers with the code of a new link as `key`, and with `address`, `page` and how many `devices` there are |
-| `PUT /shared/NAME` | Adds a device's alerts to the shared list, `{"alerts": […], "gone": […]}`. Each has a `uid`, and `gone` has the `uid` of those deleted there. The answer has the whole list in `alerts`, those of this device that were deleted elsewhere in `gone`, how many `devices` there are, and `why` and `busy` as below. |
+| `PUT /shared/NAME` | Adds a device's alerts to the shared list, `{"alerts": […], "gone": […]}`. Each has a `uid`, and `gone` has the `uid` of those deleted there. `on` is the `uid` of its drawing. The answer has the whole list in `alerts`, those of this device that were deleted elsewhere in `gone`, how many `devices` there are, and `why` and `busy` as below. `kept` changes when something under the next request does. |
+| `PUT /kept/NAME` | Takes changes to drawings, lists and layouts, `{"store": "…", "rev": 7, "items": [{"key": "…", "text": "…"}]}`. What a text means is the app's business, and `null` deletes. `rev` is the last change that the device saw. What changed after that isn't taken. The answer has the keys it `took`, what the device hasn't seen in `items`, the new `rev`, `more` if there is more to ask for, and all `keys` if something was deleted. |
 | `PUT /alerts/NAME` | For Blood Charts 1.6 and older, with the one key of older servers: replaces a device's own list, `{"alerts": […]}`. The answer's `why` is empty, or says why they aren't watched. `busy` means that it is still connecting to Binance. |
 | `DELETE /alerts/NAME` | Forgets the device and its key |
 | `POST /test` | Sends a test message |

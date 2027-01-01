@@ -44,6 +44,8 @@ pub struct Alert {
     /// Its name on every device that shares it. Empty until it is first sent to an alarm server.
     pub uid: str = ""
     pub line: Option<Line> = .None
+    /// The `uid` of its drawing, once that is shared.
+    pub on: str = ""
 }
 
 /// The highest and lowest price that count in one 1-minute candle, or `None` for one already checked.

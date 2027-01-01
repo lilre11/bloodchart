@@ -1,0 +1,489 @@
+namespace charts.desk
+
+/// Stands in for the alarm server: what it keeps, as `keep` in server/rules.mjs does.
+struct Hub { store: str = "S", rev: u64 = 0, gone: u64 = 0, items: Vec<(str, str, u64)> = [], asked: u64 = 0 }
+
+fn Hub.at(h: Hub, key: str) -> Option<u64> {
+    for i in 0..h.items.len() { if h.items[i].0 == key { return .Some(i) } }
+    .None
+}
+
+fn Hub.answer(mut h: Hub, p: Post) -> str {
+    h.asked += 1
+    if p.url.contains("/shared/") { return "{\"why\":\"\",\"alerts\":[],\"gone\":[],\"kept\":\"${h.store}.${h.rev}\"}" }
+    assert p.method == "PUT" && p.url.contains("/kept/")
+    let got = try { std.json.decode<SentTexts>(p.body)? } catch { _ => SentTexts { store: "broken", rev: 0, items: [] } }
+    let since = if got.store == h.store { got.rev } else { 0 }
+    let out = TextReply { store: h.store.clone() }
+    if got.store == h.store {
+        for x in got.items {
+            let at = h.at(x.key)
+            if at is .Some(i) && h.items[i].2 > since && x.text != .Some(h.items[i].1.clone()) { continue }
+            out.took.push(x.key.clone())
+            if x.text is .Some(t) {
+                if at is .Some(i) && h.items[i].1 == t { continue }
+                h.rev += 1
+                h.items.retain(|y| y.0 != x.key)
+                h.items.push((x.key.clone(), t.clone(), h.rev))
+            } else if at is .Some(_) {
+                h.rev += 1
+                h.gone = h.rev
+                h.items.retain(|y| y.0 != x.key)
+            }
+        }
+    }
+    for x in h.items { if x.2 > since && !out.took.contains(x.0) { out.items.push(SharedText { key: x.0.clone(), text: .Some(x.1.clone()) }) } }
+    if h.gone > since {
+        let keys: Vec<str> = []
+        for x in h.items { keys.push(x.0.clone()) }
+        out.keys = .Some(keys)
+    }
+    out.rev = h.rev
+    std.json.encode(out)
+}
+
+/// A device that is connected.
+fn device(name: str) -> State {
+    let s = shown(0, 300)
+    s.now_ms = 1_000_000
+    s.watched = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    s.courier.server = Server { address: "https://a.example", key: KEY, name: name.clone() }
+    s
+}
+
+/// Has a device and the server talk, as on its next round, until neither has anything to say.
+fn talk(mut s: State, mut h: Hub) {
+    s.now_ms += 60_000
+    let n: u64 = 0
+    loop {
+        let .Some(p) = s.next_post() else { break }
+        s.resave = false
+        s.posted_back(200, h.answer(p))
+        n += 1
+        // Two devices must never go on answering each other.
+        assert n < 12
+    }
+}
+
+/// Everybody hears of everything.
+fn round(mut a: State, mut b: State, mut h: Hub) {
+    for _ in 0..3u64 {
+        talk(mut a, mut h)
+        talk(mut b, mut h)
+    }
+}
+
+fn a_line(mut s: State, price: f64) -> u64 {
+    s.record(s.mine())
+    s.last_id = s.next_id()
+    s.drawings.push(charts.chart.Drawing { id: s.last_id, symbol: "BTCUSDT", shape: .Line, a: charts.chart.Point { ms: 1000, price }, b: charts.chart.Point { ms: 5000, price } })
+    s.resave = true
+    s.last_id
+}
+
+fn move_to(mut s: State, i: u64, price: f64) {
+    s.record(s.mine())
+    s.drawings[i].a.price = price
+    s.resave = true
+}
+
+fn drop_at(mut s: State, i: u64) {
+    s.picked = .Some(s.drawings[i].id)
+    s.drop_drawing()
+}
+
+fn starts(s: State) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for d in s.drawings { out.push(d.a.price.to_i64()) }
+    out.sort()
+    out
+}
+
+fn spec(kind: charts.indicators.Kind, a: u64) -> charts.indicators.Spec { charts.indicators.Spec { kind, a } }
+
+/// What is shared, in order of key.
+fn shared_of(s: State) -> str {
+    let all: Vec<str> = []
+    for x in s.texts() { all.push("${x.0}=${x.1}") }
+    all.sort()
+    std.text.join(all, "\n")
+}
+
+fn restarted(s: State) -> State {
+    let t = blank()
+    t.take(hours(0, 300))
+    t.now_ms = s.now_ms + 1
+    t.restore(s.saves(), Scan {})
+    t.chart.want = .None
+    t
+}
+
+test "a drawing made on one device is on the other, and changes and goes with it" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    let _ = a_line(mut b, 50.0)
+    round(mut a, mut b, mut h)
+    let _ = a_line(mut a, 90.0)
+    round(mut a, mut b, mut h)
+    assert starts(a) == [50, 90] && starts(b) == [50, 90]
+    // Each has ids of its own.
+    assert b.drawings[1].id == 2 && b.drawings[1].uid == a.drawings[1].uid
+    move_to(mut b, 1, 91.0)
+    round(mut a, mut b, mut h)
+    assert starts(a) == [50, 91]
+    drop_at(mut a, 0)
+    round(mut a, mut b, mut h)
+    assert starts(a) == [91] && starts(b) == [91] && shared_of(a) == shared_of(b)
+    // When nothing changes, only the alerts are asked about.
+    let before = h.asked
+    talk(mut a, mut h)
+    assert h.asked == before + 1
+}
+
+test "of two edits the later one to arrive counts, and an edit counts for more than a deletion" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    for price in [10.0f64, 20.0, 30.0] { let _ = a_line(mut a, price) }
+    round(mut a, mut b, mut h)
+    move_to(mut a, 0, 11.0)
+    move_to(mut b, 0, 12.0)
+    drop_at(mut a, 1)
+    move_to(mut b, 1, 22.0)
+    move_to(mut a, 1, 33.0)
+    drop_at(mut b, 2)
+    round(mut a, mut b, mut h)
+    assert starts(a) == [12, 22, 33] && starts(b) == [12, 22, 33]
+}
+
+test "undo is only about what was done on this device" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    let _ = a_line(mut a, 10.0)
+    round(mut a, mut b, mut h)
+    let _ = a_line(mut a, 20.0)
+    let _ = a_line(mut b, 30.0)
+    move_to(mut b, 0, 11.0)
+    round(mut a, mut b, mut h)
+    a.travel(false)
+    assert starts(a) == [11, 30]
+    round(mut a, mut b, mut h)
+    assert starts(b) == [11, 30]
+    a.travel(true)
+    round(mut a, mut b, mut h)
+    assert starts(b) == [11, 20, 30] && shared_of(a) == shared_of(b)
+    // What the other device deleted stays away.
+    drop_at(mut b, 0)
+    round(mut a, mut b, mut h)
+    assert starts(a) == [20, 30]
+    a.travel(false)
+    assert starts(a) == [30]
+}
+
+test "nothing moves while the user holds a drawing" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    let _ = a_line(mut a, 10.0)
+    round(mut a, mut b, mut h)
+    move_to(mut b, 0, 11.0)
+    talk(mut b, mut h)
+    a.drag = .Some(Drag { grip: .Whole, was: a.drawings[0].clone(), from: (0.0, 0.0) })
+    a.drawings[0].a.price = 15.0
+    talk(mut a, mut h)
+    assert starts(a) == [15]
+    a.drag = .None
+    a.resave = true
+    round(mut a, mut b, mut h)
+    assert starts(a) == [15] && starts(b) == [15]
+}
+
+test "an answer that comes while a drawing is held is asked for again" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    round(mut a, mut b, mut h)
+    let _ = a_line(mut b, 30.0)
+    talk(mut b, mut h)
+    let _ = a_line(mut a, 10.0)
+    a.now_ms += 60_000
+    a.posted_back(200, h.answer(a.next_post() ?? NO_POST))
+    let p = a.next_post() ?? NO_POST
+    assert p.url.contains("/kept/")
+    a.painting = true
+    a.posted_back(200, h.answer(p))
+    assert starts(a) == [10]
+    a.painting = false
+    round(mut a, mut b, mut h)
+    assert starts(a) == [10, 30] && starts(b) == [10, 30]
+}
+
+test "the watchlist has what either added and not what either took off" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    a.watched = ["BTCUSDT", "AVAXUSDT"]
+    // The other still has the list of a new program, which adds nothing.
+    round(mut a, mut b, mut h)
+    assert b.watched == ["BTCUSDT", "AVAXUSDT"] && b.relist
+    a.watched.push("DOGEUSDT")
+    b.watched = ["AVAXUSDT", "XRPUSDT"]
+    a.resave = true
+    b.resave = true
+    round(mut a, mut b, mut h)
+    assert a.watched == ["AVAXUSDT", "DOGEUSDT", "XRPUSDT"] && a.watched == b.watched
+    // A third one with a list of its own adds that.
+    let c = device("pc-2")
+    c.watched = ["ADAUSDT", "XRPUSDT"]
+    round(mut c, mut a, mut h)
+    assert a.watched == ["AVAXUSDT", "DOGEUSDT", "XRPUSDT", "ADAUSDT"] && a.watched == c.watched
+    c.watched = []
+    c.resave = true
+    round(mut c, mut a, mut h)
+    assert a.watched.is_empty()
+}
+
+test "layouts are on all devices, and two with the same name both stay" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    a.layout_name = "Main"
+    a.save_layout()
+    b.chart.use_indicators([spec(.Ema, 21)])
+    b.layout_name = "Main"
+    b.save_layout()
+    round(mut a, mut b, mut h)
+    assert a.layouts.len() == 2 && b.layouts.len() == 2 && shared_of(a) == shared_of(b)
+    for s in [a.layouts.clone(), b.layouts.clone()] { for l in s { assert (l.name == "Main 2") == !l.indicators.is_empty() } }
+    // A layout that goes lets its drawings show everywhere, as it does on one device.
+    let _ = a_line(mut a, 10.0)
+    a.drawings[0].layout = "Main"
+    round(mut a, mut b, mut h)
+    assert b.drawings[0].layout == "Main"
+    b.shelf.layout = "Main"
+    for i in 0..a.layouts.len() { if i < a.layouts.len() && a.layouts[i].name == "Main" { let _ = a.on(.DropLayout(i)) } }
+    round(mut a, mut b, mut h)
+    assert b.layouts.len() == 1 && b.drawings[0].layout.is_empty() && b.shelf.layout.is_empty() && shared_of(a) == shared_of(b)
+}
+
+test "indicators follow, and clicking the second chart changes none on other devices" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    a.chart.use_indicators([spec(.Ema, 21)])
+    round(mut a, mut b, mut h)
+    assert b.chart.specs() == [spec(.Ema, 21)]
+    a.put_beside(Beside { on: true, right: true, symbol: "ETHUSDT", tf: "1h", indicators: [spec(.Sma, 5)] })
+    a.on_right = false
+    a.turn()
+    a.resave = true
+    assert a.chart.specs() == [spec(.Sma, 5)]
+    round(mut a, mut b, mut h)
+    assert b.chart.specs() == [spec(.Ema, 21)]
+    b.chart.use_indicators([spec(.Rsi, 14)])
+    b.resave = true
+    round(mut a, mut b, mut h)
+    assert a.chart.specs() == [spec(.Sma, 5)] && a.beside[0].specs() == [spec(.Rsi, 14)]
+}
+
+test "what was done while a device was closed or away is told later" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    for price in [10.0f64, 20.0] { let _ = a_line(mut a, price) }
+    round(mut a, mut b, mut h)
+    drop_at(mut a, 0)
+    let _ = a_line(mut a, 30.0)
+    move_to(mut b, 1, 21.0)
+    a = restarted(a)
+    b = restarted(b)
+    round(mut a, mut b, mut h)
+    assert starts(a) == [21, 30] && starts(b) == [21, 30]
+}
+
+test "drawings that got lost here aren't taken for deleted" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    for price in [10.0f64, 20.0] { let _ = a_line(mut a, price) }
+    round(mut a, mut b, mut h)
+    // Another window, or a full disk, left an older list beside what was agreed on with the server.
+    let saved = a.saves()
+    for i in 0..saved.len() { if saved[i].0 == "drawings" { saved[i] = ("drawings", "[]") } }
+    let c = blank()
+    c.now_ms = a.now_ms
+    c.restore(saved, Scan {})
+    assert c.drawings.is_empty()
+    round(mut c, mut b, mut h)
+    assert starts(c) == [10, 20] && starts(b) == [10, 20]
+    // And while they can't be read, nothing is said about them.
+    for i in 0..saved.len() { if saved[i].0 == "drawings" { saved[i] = ("drawings", "broken") } }
+    let d = blank()
+    d.now_ms = a.now_ms
+    d.restore(saved, Scan {})
+    d.courier.keeps = true
+    d.courier.news = true
+    assert d.texts_post() is .None && d.server_note().1
+}
+
+test "a server that starts anew gets everything again, and nobody loses anything" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    let _ = a_line(mut a, 10.0)
+    round(mut a, mut b, mut h)
+    let _ = a_line(mut b, 20.0)
+    h = Hub { store: "T" }
+    round(mut a, mut b, mut h)
+    assert starts(a) == [10, 20] && starts(b) == [10, 20] && h.items.len() == 4
+}
+
+test "a backup brings its things back, and what the others have stays" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    for price in [10.0f64, 20.0] { let _ = a_line(mut a, price) }
+    round(mut a, mut b, mut h)
+    let text = a.backup().0
+    assert !text.contains("synced")
+    move_to(mut a, 0, 11.0)
+    drop_at(mut a, 1)
+    let _ = a_line(mut b, 30.0)
+    round(mut a, mut b, mut h)
+    assert starts(a) == [11, 30]
+    a.backup_came("x", std.bytes.of_str(text)[0..])
+    a.use_backup()
+    round(mut a, mut b, mut h)
+    assert starts(a) == [10, 20, 30] && starts(b) == [10, 20, 30]
+}
+
+test "what can't be used here is left alone, and isn't sent back" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    let _ = a_line(mut a, 10.0)
+    round(mut a, mut b, mut h)
+    let good = drawing_text(a.drawings[0])
+    let odd: Vec<(str, str)> = [
+        ("d/x", "broken"), ("d/y", good.clone()), ("d/z", good.replace(a.drawings[0].uid, "z").replace("BTCUSDT", "btc/../x")), ("l/x", "{}"), ("later", "1")
+        // A newer version knows more about it.
+        ("d/w", good.replace(a.drawings[0].uid, "w").replace("{\"id\":0", "{\"glow\":7,\"id\":0"))
+    ]
+    for x in odd {
+        h.rev += 1
+        h.items.push((x.0.clone(), x.1.clone(), h.rev))
+    }
+    let before = h.rev
+    round(mut a, mut b, mut h)
+    assert a.drawings.len() == 2 && b.drawings.len() == 2 && h.rev == before
+}
+
+test "an older server gets alerts alone, and one without room says so" {
+    let a = device("pc-1")
+    let _ = a_line(mut a, 10.0)
+    let _ = a.next_post()
+    a.posted_back(200, "{\"why\":\"\",\"alerts\":[],\"gone\":[]}")
+    assert a.next_post() is .None && !a.server_note().0.contains("drawings")
+    let (b, h) = (device("pc-1"), Hub {})
+    talk(mut b, mut h)
+    assert b.server_note().0.contains("drawings") && !b.server_note().1
+    let _ = a_line(mut b, 10.0)
+    b.now_ms += 60_000
+    b.posted_back(200, h.answer(b.next_post() ?? NO_POST))
+    assert (b.next_post() ?? NO_POST).url.contains("/kept/")
+    b.posted_back(409, "{\"error\":\"it has no room for more\"}")
+    assert b.server_note() == ("Your drawings and lists aren't shared: it has no room for more.", true) && b.next_post() is .None
+    talk(mut b, mut h)
+    assert !b.server_note().1 && h.items.len() == 3
+}
+
+test "a change just before the program ends is still told" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    round(mut a, mut b, mut h)
+    let _ = a_line(mut a, 10.0)
+    let n: u64 = 0
+    while a.parting() is .Some(p) {
+        let _ = h.answer(p)
+        n += 1
+        assert n < 4
+    }
+    talk(mut b, mut h)
+    assert starts(b) == [10]
+}
+
+test "an alert on a drawing follows it, whichever device moves it" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    let id = a_line(mut a, 10.0)
+    let _ = a.on(.AlertClose { drawing: id, above: false })
+    a.log = true
+    round(mut a, mut b, mut h)
+    // It moved nothing since, so what the server has counts.
+    let (_, text) = a.sent_alerts()
+    assert text.contains("\"mine\":false") && text.contains("\"on\":\"${a.drawings[0].uid}\"") && text.contains("\"made\":true")
+    let sent = try { std.json.decode<SentList>(text)?.alerts } catch { _ => [] }
+    b.drawings = []
+    b.take_shared(sent.clone(), [])
+    assert b.alerts[0].drawing == 0
+    // The drawing may come after the alert.
+    let fresh = a.drawings[0].clone()
+    fresh.id = 0
+    b.put_drawing(fresh)
+    b.link_alerts()
+    assert b.alerts[0].drawing == b.drawings[0].id
+    move_to(mut b, 0, 12.0)
+    let (_, text) = b.sent_alerts()
+    // The line is as straight as where the alert was made.
+    assert text.contains("\"mine\":true") && text.contains("\"a\":12.0") && text.contains("\"log\":true") && text.contains("\"made\":false")
+}
+
+test "a device that starts doesn't say that an old line is the newest" {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    let id = a_line(mut a, 10.0)
+    let _ = a.on(.AlertClose { drawing: id, above: false })
+    round(mut a, mut b, mut h)
+    move_to(mut b, 0, 12.0)
+    talk(mut b, mut h)
+    let c = restarted(a)
+    assert (c.next_post() ?? NO_POST).body.contains("\"mine\":false")
+    // One that was moved here is said before and after the server takes the drawing.
+    move_to(mut a, 0, 14.0)
+    a.now_ms += 60_000
+    let p = a.next_post() ?? NO_POST
+    assert p.url.contains("/shared/") && p.body.contains("\"mine\":true") && p.body.contains("\"a\":14.0")
+    a.posted_back(200, h.answer(p))
+    // The other device was first, which takes another round.
+    for _ in 0..8u64 {
+        let .Some(q) = a.next_post() else { break }
+        if q.url.contains("/shared/") { assert q.body.contains("\"mine\":true") && q.body.contains("\"a\":14.0") }
+        p = q.clone()
+        a.resave = false
+        a.posted_back(200, h.answer(q))
+    }
+    assert p.url.contains("/shared/") && a.next_post() is .None && a.sent_alerts().1.contains("\"mine\":false")
+}
+
+/// Made-up numbers that are the same every time.
+struct Dice { now: u64 }
+fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.now = (d.now * 48_271) % 2_147_483_647
+    (d.now >> 8) % sides
+}
+
+test "devices agree in the end, whatever was done on them" {
+    for seed in 0u64..60 { agree(seed) }
+}
+
+fn agree(seed: u64) {
+    let (a, b, h) = (device("pc-1"), device("phone-1"), Hub {})
+    let dice = Dice { now: seed + 1 }
+    for _ in 0..30u64 {
+        let first = dice.roll(2) == 0
+        let s = if first { std.mem.replace(mut a, blank()) } else { std.mem.replace(mut b, blank()) }
+        let n = dice.roll(1000).to_f64()
+        match dice.roll(12) {
+            0 => { let _ = a_line(mut s, n) }
+            1 => if !s.drawings.is_empty() { move_to(mut s, dice.roll(s.drawings.len()), n) }
+            2 => if !s.drawings.is_empty() { drop_at(mut s, dice.roll(s.drawings.len())) }
+            3 => s.travel(false)
+            4 => s.travel(true)
+            5 => {
+                let name = ["ADAUSDT", "XRPUSDT", "BTCUSDT"][dice.roll(3)]
+                if s.watched.contains(name) { s.watched.retain(|x| x != name) } else { s.watched.push(name.clone()) }
+                s.resave = true
+            }
+            6 => {
+                s.layout_name = ["One", "Two"][dice.roll(2)].clone()
+                s.save_layout()
+            }
+            7 => if !s.layouts.is_empty() { let _ = s.on(.DropLayout(dice.roll(s.layouts.len()))) }
+            8 => {
+                s.chart.use_indicators([spec(.Ema, dice.roll(50) + 2)])
+                s.resave = true
+            }
+            9 => s = restarted(s)
+            _ => talk(mut s, mut h)
+        }
+        if first { a = move s } else { b = move s }
+    }
+    round(mut a, mut b, mut h)
+    assert shared_of(a) == shared_of(b) && a.watched == b.watched
+    let before = h.rev
+    round(mut a, mut b, mut h)
+    assert h.rev == before
+}

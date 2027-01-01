@@ -886,6 +886,35 @@ Not published yet. Both versions draw the same scene, but a browser paints it in
 
 **Not tested:** other browsers, a phone, Windows 10, which doesn't have this font, and a screen at 150% next to the Windows app. There only the page was looked at.
 
+## Everything the same on every device (1 January 2027)
+
+Not published yet, and it needs the new server. Devices on the same alarm server now also have the same drawings, watchlist, layouts and indicators (`pkg/desk/sync.blood`).
+
+- **Each thing is a text under a key:** a drawing under its `uid`, a layout under its name, and the two lists under theirs. The server doesn't know what a text means, so it needs no update when drawings get something new.
+- **Who changed what** both sides see from `Synced`: the number of the last change that the device saw, and a mark for each text it had then. What differs from its mark was changed here. What has a mark but isn't here was deleted here.
+- **The server takes a change only from a device that has seen the one before** (`PUT /kept/NAME`). Otherwise it sends back what it has, and the app decides: its own edit goes again, and an edit counts for more than a deletion. The watchlist is put together from what both added and took off.
+- **Deleted things aren't remembered.** After a deletion the server lists all keys that are left.
+- **Lost isn't deleted.** `Synced` has a mark of what was saved along with it. If that doesn't fit, as with a full disk or a second window, or if the server starts anew, everything is compared again and nothing is deleted.
+- **Nothing moves under the mouse:** while a drawing is held or written in, nothing is sent or taken.
+- **Undo** is about what was done on that device. Changes from others are put into the earlier states too.
+- **An alert on a drawing** names it (`on`), so every device can move its line. The line is sent before the drawing and once more after it. On a log scale it is as straight as on the device that made the alert.
+- **Indicators** are those of the left chart, or clicking the other one would change them everywhere.
+- **Not shared:** the paper account, which isn't a list that can be put together, Lua files, and settings such as the theme, the log scale and the open pair.
+- **Older versions still work.** An older server doesn't send `kept`, and then only alerts are shared. Version 1.7 leaves `kept` and `on` aside.
+
+| Check | Result |
+|---|---|
+| Tests | 461 pass, 18 of them new, and 75 for the alarm server, 7 of them new |
+| Two devices with 30 random changes, restarts and undos, 60 times over | They always end up the same, and then nothing more is sent |
+| The real app in a hidden window and the page in headless Chrome on a local server, with live prices | Lines went both ways. One drawn on the PC was moved and given an alert in the browser, also while the PC was off, and the alert's line followed. Deleting and indicators arrived too |
+| A phone-sized page that connects later | It had everything when first looked at, 7 seconds after opening |
+| The server stopped while a line was drawn, an indicator added and the page loaded again | Everything was on the other device 4 seconds after it was back |
+| Two pages on the server of version 1.7.0, which was then replaced by the new one | Only alerts were shared before, and everything after, without connecting again |
+
+**Found by this:** after a start, the PC said that its old line was the newest one, and the server took it. It now waits until it knows.
+
+**Not tested:** a real phone, the tablet, and days of use. The test server had no `https`, so the browser's rule about that was off.
+
 ## Setup
 
 See the [README](../README.md#build-it).
