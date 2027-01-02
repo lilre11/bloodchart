@@ -756,7 +756,10 @@ test "a right click opens a menu with what can be done there" {
     let s = drawn_on_15m(.Zone)
     let id = s.drawings[0].id
     press(mut s, false, .AlertAt { x: 600.0, y: 300.0 })
-    assert s.fly is .Alert { drawing: 0, .. } && s.place_menu(0) == ["touch", "reset"]
+    assert s.fly is .Alert { drawing: 0, .. } && s.place_menu(0) == ["touch", "volume", "reset"]
+    // Volume goes from there, and then there is nothing to hide.
+    let _ = s.on(.ToggleVolume)
+    assert s.fly == .Shut && !s.chart.cam.volume && s.place_menu(0) == ["touch", "reset"]
     // On a drawing it picks that, so that the menu can delete it.
     s.picked = .None
     press(mut s, false, .AlertAt { x: 250.0, y: 150.0 })
@@ -780,10 +783,10 @@ test "the menu can't change locked drawings, and offers no alert where none can 
     assert s.place_menu(id) == ["above", "below", "touch", "reset"]
     s.habits.locked = false
     s.chart.file = true
-    assert s.place_menu(id) == ["delete", "reset"] && s.place_menu(0) == ["reset"]
+    assert s.place_menu(id) == ["delete", "reset"] && s.place_menu(0) == ["volume", "reset"]
     s.chart.file = false
     s.replay.on = true
-    assert s.place_menu(id) == ["delete", "reset"] && s.place_menu(0) == ["reset"]
+    assert s.place_menu(id) == ["delete", "reset"] && s.place_menu(0) == ["volume", "reset"]
     // While the start of a replay is looked for, a right click only puts that away.
     s.replay.on = false
     s.fly = .Shut

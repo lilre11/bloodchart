@@ -9,7 +9,7 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((all) => Promise.all(all.filter((k) => k.startsWith('charts-') && k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
-// All files come from one version. An open page has them already, so a new one shows on its next start.
+// All files come from one version. An open page has them already, and `page.js` starts it again for a new one.
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(caches.open(VERSION).then((c) => c.match(e.request, { ignoreSearch: true })).then((kept) => kept || fetch(e.request)));

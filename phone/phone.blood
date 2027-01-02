@@ -215,7 +215,12 @@ fn Phone.draw(mut p: Phone) {
     let _ = p.top.step_with(p.s, mut p.under, p.letters, draw_top)
     if !p.s.covered() {
         p.touch.pull = 0.0
+        if p.over.out.is_empty() { return }
         p.over.out.clear()
+        // The next one begins at its top, wherever this one was scrolled to.
+        p.sheet = ui.Scene.open<charts.desk.Msg>(4096, 300.0, 300.0)
+        p.sheet.prefer(.Instant)
+        p.room = charts.desk.Room { w: 0.0, h: 0.0, zoom: 1.0 }
         return
     }
     let room = p.s.sheet_room()

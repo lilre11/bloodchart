@@ -674,7 +674,8 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
         // What the replay will hide.
         if cross is .Some((x, _, _)) { block_plain(mut v, x + c.cam.per_bar / 2.0, 0.0, std.num.max<f64>(w - x - c.cam.per_bar / 2.0, 0.0), full, ui.Color { a: 0.72, ..s.paint.ground_at(0.5) }) }
         let wide = std.num.min<f64>(w - 8.0, 340.0)
-        block(s, mut v, (w - wide) / 2.0, h - 40.0, wide, 26.0, HOVER)
+        // A phone's bar for the tool in hand says it already.
+        if tells(s) { block(s, mut v, (w - wide) / 2.0, h - 40.0, wide, 26.0, HOVER) }
     }
     // Waiting paper orders, and what the coins held cost each, or those sold short got.
     let tags: Vec<(f64, str, ui.Color)> = []
@@ -721,7 +722,7 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
         say(s, mut v, m.second, m.tag_x + 4.0, m.tag_y + 21.0, MEASURE_W - 8.0, ink, .Center)
         say(s, mut v, m.third, m.tag_x + 4.0, m.tag_y + 38.0, MEASURE_W - 8.0, ink, .Center)
     }
-    if s.replay.picking && active(s, c) { say(s, mut v, if s.replay.why.is_empty() { if s.small { "Tap the candle to replay from" } else { "Click the candle to replay from, or press Esc" } } else { s.replay.why }, (w - std.num.min<f64>(w - 8.0, 340.0)) / 2.0, h - 35.0, std.num.min<f64>(w - 8.0, 340.0), WHITE, .Center) }
+    if s.replay.picking && active(s, c) && tells(s) { say(s, mut v, if s.replay.why.is_empty() { "Click the candle to replay from, or press Esc" } else { s.replay.why }, (w - std.num.min<f64>(w - 8.0, 340.0)) / 2.0, h - 35.0, std.num.min<f64>(w - 8.0, 340.0), WHITE, .Center) }
     let alarms = if tags.is_empty() { Alarms {} } else { alarms_on(s, c, sc) }
     for i in 0..tags.len() {
         // Where labels would cover each other, the first one shows.
@@ -761,6 +762,16 @@ fn draw_marks(s: State, c: Chart, sc: charts.chart.Scale, under: [Shown], traded
     draw_ohlc(s, c, shown, mut v)
 }
 
+/// Whether the chart itself says how to begin a replay. On a phone the bar for the tool in hand does.
+fn tells(s: State) -> bool { !s.small || !s.replay.why.is_empty() }
+
+/// How wide the prices of a candle are on a phone, with the widest digits that phones have.
+fn ohlc_wide(cells: Vec<(str, str)>, size: f32) -> f64 {
+    let out: f64 = 8.0
+    for x in cells { out += (charts.chart.wide_label(x.0) + charts.chart.wide_label(x.1)) * 1.04 * size.to_f64() + 9.0 }
+    out
+}
+
 /// The prices of candle `at`. Their names are quiet, and the numbers have the candle's colour.
 fn draw_ohlc(s: State, c: Chart, at: u64, mut v: ui.View<Msg>) {
     let (w, d) = (c.plot_w(), c.decimals)
@@ -769,8 +780,16 @@ fn draw_ohlc(s: State, c: Chart, at: u64, mut v: ui.View<Msg>) {
     let cells: Vec<(str, str)> = [("O", charts.chart.show_price(b.open, d)), ("H", charts.chart.show_price(b.high, d)), ("L", charts.chart.show_price(b.low, d)), ("C", charts.chart.show_price(b.close, d))]
     cells.push(("", "${if change >= 0.0 { "+" } else { "" }}${charts.chart.show_price(change, 2)}%"))
     if w >= 480.0 { cells.push(("Vol", charts.chart.show_volume(b.volume))) }
-    // Four long prices fit a phone only when they are small.
+    // Four long prices fit a phone only when they are small, and a narrow one has no room for the first.
+    // Half a price would be worse than none.
     let size: f32 = if w >= 480.0 { 12.0 } else { 10.5 }
+    while w < 480.0 && cells.len() > 2 && ohlc_wide(cells, size) > w {
+        if size > 9.5 { size -= 0.5 }
+        else {
+            try { let _ = cells.remove(0)? } catch { std.NotFound { .. } => {} }
+            size = 10.5
+        }
+    }
     let quiet = v.style(ui.Style { color: .Some(s.paint.seen(DIM, 0.0)), font: ui.Font.sized(size, ui.FACE_REGULAR) })
     let strong = v.style(ui.Style { color: .Some(s.paint.ink(if b.close >= b.open { charts.chart.UP } else { charts.chart.DOWN })), font: ui.Font.sized(size, ui.FACE_REGULAR) })
     let clip = v.style(ui.Style { clip_children: true })

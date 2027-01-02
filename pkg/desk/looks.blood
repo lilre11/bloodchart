@@ -1,5 +1,5 @@
 /// The settings of how charts look: a panel beside the chart that leaves it in view, or a low sheet on a
-/// phone. Every change shows at once, and is only kept with Ok.
+/// phone. Every change shows at once. In a window it is only kept with Ok, and on a phone unless it is cancelled.
 namespace charts.desk
 
 /// What has a colour to choose.
@@ -66,6 +66,14 @@ const LOOK_ROW: f32 = 34.0
 fn State.drop_draft(mut s: State) {
     if s.draft is .Some(d) { s.paint = d.was }
     s.draft = .None
+}
+
+/// The look being tried out becomes the one that is saved.
+fn State.keep_draft(mut s: State) {
+    if s.draft is .None { return }
+    s.draft = .None
+    s.habits.theme = s.paint.theme()
+    s.resave = true
 }
 
 /// Whether the sheet over the charts has to leave them as they are, because it is about how they look.
@@ -143,8 +151,8 @@ fn State.edit_canvas(mut s: State, move edit: Edit) -> bool {
             return false
         }
         .Ok => {
-            s.habits.theme = s.paint.theme()
-            s.resave = true
+            s.draft = .Some(d)
+            s.keep_draft()
             return false
         }
         .Tab(i) => {
@@ -190,7 +198,8 @@ fn State.edit_canvas(mut s: State, move edit: Edit) -> bool {
             d.below = text
         }
         .Preset(i) => if i < charts.chart.PRESETS.len {
-            s.paint = charts.chart.PRESETS[i].1
+            // A look is about colours and room. Whoever turned volume off doesn't want it back with one.
+            s.paint = charts.chart.Paint { volume: s.paint.volume, ..charts.chart.PRESETS[i].1 }
             if s.paint.ground == .Solid && d.slot == .Some(.Bottom) { d.slot = .None }
             d.fill(s.paint)
         }
@@ -271,7 +280,7 @@ fn draw_presets(s: State, across: u64, mut v: ui.View<Msg>) {
             v.row("row $row", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0 }) { mut v =>
                 for i in row * across..(row + 1) * across {
                     let p = all[i].1
-                    v.row("preset $i", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: if s.paint == p { on } else { off } }) { mut v =>
+                    v.row("preset $i", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: if s.paint == (charts.chart.Paint { volume: s.paint.volume, ..p }) { on } else { off } }) { mut v =>
                         v.stack("picture", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 18.0 } }) { mut v =>
                             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 24.0, h: 18.0 }, fill: p.ground_at(0.3), radius: 3.0, border_w: 1.0, border_color: EDGE })
                             block_plain(mut v, 6.0, 5.0, 4.0, 9.0, p.up.color())
@@ -369,12 +378,12 @@ fn draw_choices(s: State, key: str, name: str, all: [(str, bool, Edit)], mut v: 
 }
 
 fn draw_symbol(s: State, d: Draft, mut v: ui.View<Msg>) {
-    draw_coloured(s, d, .Up, "Up: candles and volume", .None, .Stay, mut v)
-    draw_coloured(s, d, .Down, "Down: candles and volume", .None, .Stay, mut v)
-    draw_coloured(s, d, .Line, "Line chart", .None, .Stay, mut v)
     v.row("row volume", ui.Box { w: .Fill, h: .Fixed { pt: LOOK_ROW }, align: .Center }) { mut v =>
         draw_ticked(s, "volume", "Volume bars", .Some(s.paint.volume), .Canvas(.Volume), mut v)
     }
+    draw_coloured(s, d, .Up, "Up: candles and volume", .None, .Stay, mut v)
+    draw_coloured(s, d, .Down, "Down: candles and volume", .None, .Stay, mut v)
+    draw_coloured(s, d, .Line, "Line chart", .None, .Stay, mut v)
 }
 
 fn draw_ground(s: State, d: Draft, mut v: ui.View<Msg>) {

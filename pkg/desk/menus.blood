@@ -81,7 +81,7 @@ fn draw_eye(size: f32, hidden: bool, mut g: ui.canvas.Ctx) {
 
 /// How high the list of indicators can be, so that everything under it fits a low window too.
 fn active_room(s: State) -> f64 {
-    let under: f64 = 280.0
+    let under: f64 = 280.0 + SWITCH_H + 6.0
     if !s.chart.scripts.is_empty() { under += 24.0 }
     if s.web { under += 38.0 }
     for x in s.chart.scripts { under += if x.why.is_empty() { 36.0 } else { 58.0 } }
@@ -105,7 +105,7 @@ fn draw_adds(s: State, key: str, kinds: [charts.indicators.Kind], mut v: ui.View
         v.row("$key $row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             for k in row * 4..std.num.min<u64>(row * 4 + 4, kinds.len) {
                 let kind = kinds[k]
-                ui.kit.button(mut v, kind.name(), match kind { .Bollinger => "Bollinger", .Profile => if s.small { "Profile" } else { "Vol. profile" }, .Stochastic => if s.small { "Stoch." } else { kind.name() }, _ => kind.name() }, ui.kit.ButtonStyle { size: .Sm, fill: true }, .Dark, .AddIndicator(kind))
+                ui.kit.button(mut v, kind.name(), match kind { .Bollinger => "Bollinger", .Profile => "Vol. profile", .Stochastic => if s.small { "Stoch." } else { kind.name() }, _ => kind.name() }, ui.kit.ButtonStyle { size: .Sm, fill: true }, .Dark, .AddIndicator(kind))
             }
         }
     }
@@ -114,6 +114,8 @@ fn draw_adds(s: State, key: str, kinds: [charts.indicators.Kind], mut v: ui.View
 fn draw_indicators(s: State, mut v: ui.View<Msg>) {
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    // Not one of the eight, but this is where people look for it.
+    draw_switch("volume", "Volume bars", s.paint.volume, .ToggleVolume, mut v)
     if s.chart.series.is_empty() { v.text("none", "None yet. Pick one below.", dim) }
     // On a phone the whole sheet scrolls.
     else if s.small { draw_active(s, mut v) }
@@ -145,6 +147,9 @@ fn draw_indicators(s: State, mut v: ui.View<Msg>) {
 /// Script `i`'s row in the indicators menu.
 fn lua_label(s: State, i: u64) -> str { "Lua: ${s.chart.scripts[i].name}${if s.chart.lua_shown(i) { "  (shown)" } else { "" }}" }
 
+/// Whoever shares a changed version must offer its source, so they put their own address here.
+const LICENCE: str = "Blood Charts is free software under the AGPL-3.0, without warranty. Source: github.com/lilre11/bloodchart"
+
 fn draw_layouts(s: State, mut v: ui.View<Msg>) {
     let dim = s.themed(mut v, ui.Style { color: .Some(DIM), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let bad = s.themed(mut v, ui.Style { color: .Some(charts.chart.DOWN), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
@@ -171,8 +176,8 @@ fn draw_layouts(s: State, mut v: ui.View<Msg>) {
         ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .SaveLayout)
     }
     if !s.layout_why.is_empty() { v.text("why", s.layout_why, bad) }
-    // Whoever shares a changed version must offer its source, so they put their own address here.
-    v.text_box("licence", "Blood Charts is free software under the AGPL-3.0, without warranty. Source: github.com/lilre11/bloodchart", .Fill, .Hug, dim)
+    // On a phone it is under More.
+    if !s.small { v.text_box("licence", LICENCE, .Fill, .Hug, dim) }
 }
 
 fn draw_find(s: State, text: str, mut v: ui.View<Msg>) {

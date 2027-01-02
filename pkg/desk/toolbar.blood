@@ -381,11 +381,13 @@ fn draw_button(s: State, key: str, usual: str, mut v: ui.View<Msg>) {
 }
 
 /// The styles of what floats beside the bar.
-struct Flying { panel: ui.StyleId, item: ui.StyleId, on: ui.StyleId, title: ui.StyleId, text: ui.StyleId, row: f32 }
+struct Flying { panel: ui.StyleId, item: ui.StyleId, on: ui.StyleId, title: ui.StyleId, text: ui.StyleId, row: f32, inset: f32 }
 
 /// As in the menus of `ui.kit`, which have no icons, stars or lines of several kinds.
 fn flying(s: State, mut v: ui.View<Msg>) -> Flying {
     Flying {
+        // As far in as the words of a switch.
+        inset: if s.small { 8.0 } else { 0.0 }
         panel: s.themed(mut v, ui.Style { bg: .Some(PANEL), radius: 6.0, border_w: 1.0, border: .Some(EDGE), shadow_blur: 10.0, shadow_dy: 4.0, shadow_alpha: 0.22 })
         item: s.themed(mut v, ui.Style { pad: ui.Insets.xy(8.0, 0.0), bg: .Some(CLEAR), hover_bg: .Some(LINE), radius: 4.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
         on: s.themed(mut v, ui.Style { pad: ui.Insets.xy(8.0, 0.0), bg: .Some(LINE), radius: 4.0, color: .Some(TEXT), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
@@ -510,9 +512,17 @@ fn draw_beside_tools(s: State, mut v: ui.View<Msg>) {
 
 /// One line of a menu.
 fn draw_item(key: str, text: str, on: bool, look: Flying, move msg: Msg, mut v: ui.View<Msg>) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: look.row }, align: .Center, style: if on { look.on } else { look.item } }) { mut v => v.text("name", text, look.text) }
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: look.row }, align: .Center, style: if on { look.on } else { look.item } }) { mut v =>
+        if look.inset > 0.0 { v.spacer("inset", .Fixed { pt: look.inset }, .Fixed { pt: 1.0 }) }
+        v.text("name", text, look.text)
+    }
     v.on_click(move msg)
     v.describe_click_label(text)
+}
+
+/// The name of a part of a list on a phone.
+fn draw_part(key: str, text: str, look: Flying, mut v: ui.View<Msg>) {
+    v.row("part $key", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .End, pad: ui.Insets { left: 16.0, right: 0.0, top: 0.0, bottom: 5.0 } }) { mut v => v.text("title", text, look.title) }
 }
 
 /// A line that is on or off.
@@ -567,6 +577,7 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
                     "touch" => draw_item(key, "Alert when the price reaches ${show_short(price)}", false, look, .AlertPrice(price), mut v)
                     "edit" => draw_item(key, "Edit text", false, look, .Rewrite, mut v)
                     "delete" => draw_item(key, "Delete drawing", false, look, .DropDrawing, mut v)
+                    "volume" => draw_item(key, "Hide volume bars", false, look, .ToggleVolume, mut v)
                     _ => draw_item(key, "Reset view", false, look, .ResetView, mut v)
                 }
             }
@@ -579,9 +590,19 @@ fn draw_items(s: State, look: Flying, mut v: ui.View<Msg>) {
 
 /// How the chart looks, and what it is compared with.
 fn draw_looks(s: State, look: Flying, mut v: ui.View<Msg>) {
-    draw_item("candles", "Candles", s.habits.look == .Candles, look, .Look(.Candles), mut v)
-    draw_item("heikin ashi", "Heikin Ashi (averages)", s.habits.look == .HeikinAshi, look, .Look(.HeikinAshi), mut v)
-    draw_item("line", "Line", s.habits.look == .Line, look, .Look(.Line), mut v)
+    if s.small {
+        v.row("looks", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 4.0 }) { mut v =>
+            for x in [("candles", "Candles", charts.chart.Look.Candles), ("heikin ashi", "Heikin Ashi", .HeikinAshi), ("line", "Line", .Line)] {
+                choice_button(x.0, x.1, s.habits.look == x.2, .Fill, .Look(x.2), mut v)
+                v.describe(if s.habits.look == x.2 { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+        draw_part("shown", "On the chart", look, mut v)
+    } else {
+        draw_item("candles", "Candles", s.habits.look == .Candles, look, .Look(.Candles), mut v)
+        draw_item("heikin ashi", "Heikin Ashi (averages)", s.habits.look == .HeikinAshi, look, .Look(.HeikinAshi), mut v)
+        draw_item("line", "Line", s.habits.look == .Line, look, .Look(.Line), mut v)
+    }
     draw_switch("percent", "Percentages instead of prices", s.percent, .TogglePercent, mut v)
     draw_switch("volume", "Volume bars", s.paint.volume, .ToggleVolume, mut v)
     draw_item("canvas", "Chart settings", s.draft is .Some(_), look, .Canvas(.Open), mut v)

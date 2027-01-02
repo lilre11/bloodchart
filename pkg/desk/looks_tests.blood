@@ -211,3 +211,29 @@ test "volume bars can be turned off from the chart menu or in settings" {
     edit(mut s, .Ok)
     assert s.paint.volume && s.chart.cam.volume
 }
+
+test "a look leaves volume as it was, and a phone keeps what was tried out unless it is cancelled" {
+    let s = shown(0, 300)
+    let _ = s.on(.ToggleVolume)
+    for i in 0..charts.chart.PRESETS.len {
+        edit(mut s, .Open)
+        edit(mut s, .Preset(i))
+        edit(mut s, .Ok)
+        assert !s.paint.volume && !canvas_of(s).volume && s.paint.top == charts.chart.PRESETS[i].1.top
+        assert s.habits.theme == if i == 1 { charts.chart.Theme.Blood } else { .Dark }
+    }
+    let _ = s.on(.ToggleTheme)
+    assert !s.paint.volume
+    s.w = 390.0
+    s.h = 760.0
+    s.lay_out(true)
+    edit(mut s, .Open)
+    edit(mut s, .Volume)
+    edit(mut s, .Cancel)
+    assert !s.paint.volume && !canvas_of(s).volume
+    edit(mut s, .Open)
+    edit(mut s, .Volume)
+    s.resave = false
+    let _ = s.on(.Sheet(.Shut))
+    assert s.draft is .None && s.resave && s.paint.volume && canvas_of(s).volume
+}

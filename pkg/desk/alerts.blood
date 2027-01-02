@@ -78,6 +78,8 @@ fn State.place_menu(s: State, drawing: u64) -> Vec<str> {
         if s.drawings[i].shape.writes() { out.push("edit") }
         out.push("delete")
     }
+    // Where the bars are is where one looks for a way to be rid of them.
+    if drawing == 0 && s.paint.volume { out.push("volume") }
     out.push("reset")
     out
 }

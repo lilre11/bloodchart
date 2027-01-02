@@ -243,6 +243,21 @@ impl ui.engine.Backend for Sheaf {
             sh.put(mut all, layer(t.align & 128 != 0, band, 5), TEXT, ink,
                 [r[0] + shift[0], r[1] + shift[1], r[2], r[3], t.size_milli.to_f32() / 16.0, t.byte_off.to_f32(), t.byte_len.to_f32(), (t.align & 3).to_f32(), weight(t.face).to_f32(), if t.align & ui.engine.RUN_TRIM_CAP != 0 { 1.0 } else { 0.0 }], 0, clip)
         }
+        // Symbols come from the system's own font elsewhere. The tick in a box is the only one in use.
+        for t in fb.icons {
+            if t.kind & ui.engine.ICON_KIND_MASK != ui.engine.ICON_SYMBOL || t.rgba[3] == 0 { continue }
+            let from = t.byte_off.to_u64()
+            let name = if fb.text.is_empty() { decl.bytes[from..from + t.byte_len.to_u64()] } else { fb.text[from..from + t.byte_len.to_u64()] }
+            if name != std.bytes.of_str("checkmark")[0..] { continue }
+            let (r, limit) = (std.simd.f32x4.to_array(t.rect), std.simd.f32x4.to_array(t.clip))
+            let clip = if t.kind & ui.engine.ICON_CLIP_INDEX != 0 { clip_at(fb.clips, limit[0].to_bits()) } else { part(limit) }
+            let band = ((t.kind >> 2) & 15).to_u32() | (t.weight & 0xF0).to_u32()
+            let ink = (t.rgba[0].to_u32() << 24) | (t.rgba[1].to_u32() << 16) | (t.rgba[2].to_u32() << 8) | t.rgba[3].to_u32()
+            let at = [(r[0] + r[2] * 0.24, r[1] + r[3] * 0.53), (r[0] + r[2] * 0.43, r[1] + r[3] * 0.71), (r[0] + r[2] * 0.77, r[1] + r[3] * 0.32)]
+            for i in 0..2u64 {
+                sh.put(mut all, layer(t.kind & ui.engine.ICON_OVERLAY != 0, band, 4), LINE_TO, ink, [at[i].0, at[i].1, 0.0, 0.0, at[i + 1].0, at[i + 1].1, r[2] * 0.12, 0.0, 0.0, 1.0], 0, clip)
+            }
+        }
         sh.text.push_bytes(if fb.text.is_empty() { decl.bytes.view_of() } else { fb.text.view_of() })
         // What was declared first stays first within a layer.
         all.sort_by({ a, b => if a.order != b.order { a.order.cmp(b.order) } else { a.at.cmp(b.at) } })

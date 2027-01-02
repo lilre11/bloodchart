@@ -83,7 +83,7 @@ const PRESET_BLOOD: u64 = 1
 pub fn Theme.paint(t: Theme) -> Paint { PRESETS[if t == .Blood { PRESET_BLOOD } else { PRESET_DARK }].1 }
 
 /// The theme nearest to it, for versions that know only those.
-pub fn Paint.theme(p: Paint) -> Theme { if p == PRESETS[PRESET_BLOOD].1 { .Blood } else { .Dark } }
+pub fn Paint.theme(p: Paint) -> Theme { if p == (Paint { volume: p.volume, ..PRESETS[PRESET_BLOOD].1 }) { .Blood } else { .Dark } }
 
 /// A colour as people write it, such as #26A69A, or `None`.
 pub fn hex(text: str) -> Option<u32> {
@@ -189,7 +189,7 @@ pub fn Art.settle(mut o: Art, d: Drawing, p: Paint, tall: f64) {
 }
 
 /// How wide a price, a percentage or a time is, for a size of 1. Digits are all as wide.
-fn wide_label(text: str) -> f64 {
+pub fn wide_label(text: str) -> f64 {
     let out: f64 = 0.0
     for c in text.chars() { out += if c >= 48 && c <= 57 { 0.55 } else if c == 46 || c == 44 || c == 58 || c == 32 { 0.25 } else if c == 45 { 0.41 } else if c == 37 { 0.84 } else { 0.68 } }
     out

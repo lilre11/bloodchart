@@ -1313,7 +1313,8 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
             s.layout_why = ""
         }
         .Sheet(sheet) => {
-            s.drop_draft()
+            // Pulling the settings down or tapping beside them is how a phone leaves them, not how it cancels.
+            if s.small { s.keep_draft() } else { s.drop_draft() }
             s.menu = .Shut
             s.fly = .Shut
             s.find = .None
@@ -1472,6 +1473,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         }
         .ToggleVolume => {
             s.paint.volume = !s.paint.volume
+            if s.fly is .Alert { .. } { s.fly = .Shut }
             let draft: Option<Draft> = std.mem.replace(mut s.draft, .None)
             if draft is .Some(d) {
                 d.was.volume = s.paint.volume
@@ -1483,7 +1485,7 @@ fn State.react(mut s: State, move msg: Msg) -> bool {
         .ToggleTheme => {
             s.drop_draft()
             s.habits.theme = if s.habits.theme == .Blood { .Dark } else { .Blood }
-            s.paint = s.habits.theme.paint()
+            s.paint = charts.chart.Paint { volume: s.paint.volume, ..s.habits.theme.paint() }
             s.resave = true
         }
         .Find(text) => {

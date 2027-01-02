@@ -897,4 +897,22 @@ function note(text) {
   $('note').classList.remove('busy');
   $('note').textContent = text;
 }
-if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
+/** Once a new version is on the phone, the page starts again with it: at once while nobody has touched it yet, and
+    else when the user comes back after a while. What is saved stays. A phone may keep a page open for weeks. */
+const AWAY = 5 * MINUTE;
+if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) {
+  const workers = navigator.serviceWorker, known = !!workers.controller;
+  let touched = false, newer = false, left = 0, entry = null;
+  for (const name of ['touchstart', 'mousedown', 'keydown']) addEventListener(name, () => { touched = true; }, { capture: true, passive: true });
+  workers.addEventListener('controllerchange', () => {
+    // The first version ever takes over too, but it is the one that shows.
+    if (!known) return;
+    if (touched) newer = true; else location.reload();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { left = Date.now(); return; }
+    if (Date.now() - left < AWAY) return;
+    if (newer) location.reload(); else entry?.update().catch(() => {});
+  });
+  workers.register('sw.js').then((r) => { entry = r; }).catch(() => {});
+}

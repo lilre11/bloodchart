@@ -206,7 +206,7 @@ test "writing: the keyboard's box is there only while something can be written" 
     p.type_in(0, "eth", NOW + 10)
     assert p.s.find == .Some("eth") && (p.field() ?? fail std.Malformed { at: 1 }).2 == "eth"
     // A tap beside the sheet closes it, and the box with it.
-    tap(mut p, 200.0, 60.0, NOW + 100)
+    tap(mut p, 200.0, 20.0, NOW + 100)
     assert p.s.find is .None && p.field() is .None
     // A text on the chart asks for its words once it is placed.
     assert hit(mut p, "Draw", NOW + 200) && hit(mut p, "Text", NOW + 300) && hit(mut p, "Text", NOW + 400)
@@ -669,9 +669,11 @@ test "the settings of the look come up low on a phone, without a shade over the 
     assert places == 1
     assert hit(mut p, "Light", NOW + 3000)
     assert p.s.paint == charts.chart.PRESETS[3].1 && boxes(p, RECT, 0xFFFFFFFF).len() == 1
-    // A tap beside the sheet gives it up.
+    // A tap beside the sheet keeps it. Only Cancel gives it up.
     tap(mut p, 200.0, 200.0, NOW + 4000)
-    assert !p.s.covered() && p.s.paint == charts.chart.Paint {}
+    assert !p.s.covered() && p.s.paint == charts.chart.PRESETS[3].1
+    assert hit(mut p, "More", NOW + 4200) && hit(mut p, "Chart settings", NOW + 4400) && hit(mut p, "Blood", NOW + 4600) && hit(mut p, "Cancel", NOW + 4800)
+    assert !p.s.covered() && p.s.paint == charts.chart.PRESETS[3].1
     // Other sheets keep their shade.
     assert hit(mut p, "More", NOW + 5000)
     let all = p.painting(false)
@@ -690,4 +692,52 @@ test "a picture has the look that shows" {
         if all[i * RECORD] == RECT && all[i * RECORD + 1] == 0x0A0A0AFF { black += 1 }
     }
     assert white > 0 && black == 0
+}
+
+/// How many white lines the sheet has.
+fn strokes(p: Phone) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.over.out.len() / RECORD { if p.over.out[i * RECORD] == LINE_TO && p.over.out[i * RECORD + 1] == 0xFFFFFFFF { n += 1 } }
+    n
+}
+
+test "a box that is ticked shows a tick" {
+    let p = opened([])
+    assert hit(mut p, "More", NOW + 1000) && hit(mut p, "Chart settings", NOW + 2000)
+    assert strokes(p) == 2 && hit(mut p, "Volume bars", NOW + 3000)
+    assert !p.s.paint.volume && strokes(p) == 0
+}
+
+test "volume goes from the chart with a long press, and from the indicators" {
+    let p = opened([])
+    hold(mut p, 150.0, 600.0, NOW + 1000)
+    assert hit(mut p, "Hide volume bars", NOW + 2000) && !p.s.covered() && !p.s.paint.volume
+    assert hit(mut p, "Indicators", NOW + 3000) && hit(mut p, "Volume bars", NOW + 4000) && p.s.paint.volume
+}
+
+test "a button leads back to the newest candle while that is out of sight" {
+    let p = opened([])
+    let button = ui.key("root").child("low").child("newest").child("button")
+    assert p.top.rect_of(button) is .None
+    p.s.chart.cam.right = 200.0
+    p.stale = true
+    let _ = p.frame(390.0, 760.0, NOW + 1000)
+    let r = p.top.rect_of(button) ?? fail std.Malformed { at: 0 }
+    tap(mut p, r.x + r.w / 2.0, r.y + r.h / 2.0, NOW + 2000)
+    assert p.s.chart.cam.right > 300.0 && p.top.rect_of(button) is .None
+}
+
+/// Where the switch for volume is in its sheet.
+fn switch_y(p: Phone) -> f32 { if p.sheet.rect_of(ui.key("root").child("body More").child("items").child("volume")) is .Some(r) { r.y } else { -1.0 } }
+
+test "a sheet opens at its top again" {
+    let p = opened([])
+    assert hit(mut p, "More", NOW + 1000)
+    let before = switch_y(p)
+    p.scroll(true, (200.0, 600.0), -300.0)
+    let _ = p.frame(390.0, 760.0, NOW + 1500)
+    assert before > 0.0 && switch_y(p) < before
+    tap(mut p, 200.0, 60.0, NOW + 2000)
+    assert !p.s.covered() && hit(mut p, "More", NOW + 3000)
+    assert switch_y(p) == before
 }
