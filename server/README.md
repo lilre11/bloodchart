@@ -16,7 +16,9 @@ node setup.mjs --app C:\path\to\BloodCharts.exe
 
 It runs the server, gives it a private address, and opens Blood Charts connected to it. The first time, Tailscale has you allow that on a page, which makes the computer's name in Tailscale public. Without `--app` it shows a link to paste in Blood Charts instead, under **Alarm server**. On Windows it asks whether to start with the PC from then on; `node setup.mjs autostart off` ends that.
 
-**2. Add your phone.** In Blood Charts open **Alarm server**, choose **Add a phone** and scan the code with the phone's camera. Tap **Connect** on the page that opens. If it doesn't ask, the phone still had an older version of the page: reload it once.
+**Without the Windows app,** leave `--app` out, and open <https://bloodcharts.github.io/> in a browser on the PC. Paste the link there that starts with `https://`. The PC needs Tailscale for that too, and the browser may ask whether the page may reach your local network: allow it.
+
+**2. Add your phone.** In Blood Charts, in the app or in the browser on the PC, open **Alarm server**, choose **Add a phone** and scan the code with the phone's camera. Tap **Connect** on the page that opens. If it doesn't ask, the phone still had an older version of the page: reload it once.
 
 **3. For the messages,** install the [ntfy app](https://ntfy.sh/docs/subscribe/phone/) on the phone and choose **Open in ntfy** on the page. On an iPhone that may do nothing: subscribe to the topic that it shows.
 
@@ -57,10 +59,10 @@ Don't open port 8787 to the internet itself. Tailscale is the safer one, because
 
 - **Each device has a key of its own.** `node server.mjs devices` shows them, and `node server.mjs remove NAME` ends the access of one that you lost, without touching the others. What it shared stays on your other devices. The server only keeps a hash of each key.
 - **A link that wasn't used yet** lets anyone connect who has it, and then see and change what you share. Don't share it or a picture of it. A new link ends the one before. The code under **Add a phone** is such a link.
-- **Only a PC** that connected with a link from the server itself can add phones. A phone can't let others in.
+- **Only a PC** that connected with a link from the server itself can add phones, with the Windows app or in a browser. A phone can't let others in, and neither can a browser that connected with a code from another device. If the PC that adds phones is gone, or its browser's data was cleared, run `node server.mjs link` for a new link.
 - **The phone asks** before it connects to what it scanned. Only agree if the code is from your own PC.
 - **The topic** lets anyone read your messages, and so can whoever runs the ntfy server. New servers therefore send messages that don't say which alert went off. For messages with the pair and the price, set `private` to `false`, if possible with your own ntfy server.
-- **On a PC** the key is kept so that only your Windows account can read it. On a phone it is in the browser's storage for the page, which has no such protection. A program that runs as you on the PC, or someone with your unlocked phone, can get at what you share. Remove that device then.
+- **On a PC** the key is kept so that only your Windows account can read it. On a phone, and in a browser on a PC, it is in the browser's storage for the page, which has no such protection. A program that runs as you on the PC, or someone with your unlocked phone, can get at what you share. With the key of a PC they can also add devices. Remove that device then.
 - **The phone page** comes from GitHub. Whoever controls its account could change the page and use your device's key.
 
 ### A server from 1.7
@@ -111,7 +113,7 @@ Every request but `GET /` needs the header `Authorization: Bearer KEY`, with the
 | Request | Does |
 |---|---|
 | `POST /join` | With the code of a link as the key and `{"name": "NAME"}`: answers with the device's own `key`, and in `messages` where ntfy has its topic. The code then no longer works. |
-| `POST /invite` | For a PC that may add phones: answers with the code of a new link as `key`, and with `address`, `page` and how many `devices` there are |
+| `POST /invite` | For a PC that may add phones, which has a NAME that starts with `pc-` and joined with a link from the server itself: answers with the code of a new link as `key`, and with `address`, `page` and how many `devices` there are |
 | `PUT /shared/NAME` | Adds a device's alerts to the shared list, `{"alerts": […], "gone": […]}`. Each has a `uid`, and `gone` has the `uid` of those deleted there. `on` is the `uid` of its drawing. The answer has the whole list in `alerts`, those of this device that were deleted elsewhere in `gone`, how many `devices` there are, and `why` and `busy` as below. `kept` changes when something under the next request does. |
 | `PUT /kept/NAME` | Takes changes to drawings, lists and layouts, `{"store": "…", "rev": 7, "items": [{"key": "…", "text": "…"}]}`. What a text means is the app's business, and `null` deletes. `rev` is the last change that the device saw. What changed after that isn't taken. The answer has the keys it `took`, what the device hasn't seen in `items`, the new `rev`, `more` if there is more to ask for, and all `keys` if something was deleted. |
 | `PUT /alerts/NAME` | For Blood Charts 1.6 and older, with the one key of older servers: replaces a device's own list, `{"alerts": […]}`. The answer's `why` is empty, or says why they aren't watched. `busy` means that it is still connecting to Binance. |

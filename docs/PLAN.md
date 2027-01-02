@@ -835,7 +835,8 @@ Online since the same day, at <https://bloodcharts.github.io/>. The page shows t
 - **`web` is apart from `small`.** `small` says how it looks, and `web` that it runs in a page: the user chooses files, links need `https`, and there are no saved candles to clear.
 - **The mouse** goes straight to the scene, as on Windows. Blood lets a scene hear only of a left button without keys, so `meant` in `phone/touch.blood` puts Shift, Ctrl and the right button into the message afterwards.
 - **Files** can be dropped on the page. The side panel has a button for a CSV file, and the indicators one for a Lua file.
-- **Left out:** adding a phone to the alarm server from the page, which still takes the Windows app, and moving what is saved between the two.
+- **Left out:** moving what is saved between the two.
+- **Added on 2 January 2027:** adding a phone to the alarm server from the page. With the big layout it connects as a PC (`pc-`), so the server lets it, if its link came from the server itself. Servers need no update for this. A phone, and a browser that came through another device's code, still can't let others in.
 
 | Check | Result |
 |---|---|
@@ -844,6 +845,7 @@ Online since the same day, at <https://bloodcharts.github.io/>. The page shows t
 | At 390 points with touches | The small layout, as before |
 | Moving with 8 indicators, at 1440 × 900 and 2560 × 1440, one and two charts | The page's own work is 3.4 to 5.8 ms for half of the frames, and under 9 ms for 99% |
 | 200,000 candles with 8 indicators | 3.1 ms, and 4.9 ms for 99%. Zoomed out 8.2 and 13.1 ms |
+| Adding a phone: the real server behind a made-up `https` certificate, the page at 1280 points, the code read from its picture, and the page at 390 points with touches | Connected after one tap. The big page noticed, and only its key may add devices |
 
 **Not tested:** a visible window on a real screen, so how smooth it looks, other browsers, a trackpad, a laptop with a touch screen, and the Windows app itself after these changes, except by its tests.
 

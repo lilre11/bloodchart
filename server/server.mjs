@@ -425,7 +425,7 @@ export async function start(dir) {
     log("connected:", name);
     return [200, { why: "", key: own, messages: `${cfg.ntfy.replace(/\/+$/, "")}/${cfg.topic}` }];
   }
-  /** Makes a link for a phone, which a PC shows as a code to scan. */
+  /** Makes a link for a phone, which a PC or a browser on one shows as a code to scan. */
   function invite(name) {
     const { devices } = readKeys(dir);
     if (!devices[name]?.adds) return [403, { error: "only a PC that was connected with a link from the server itself can add a phone" }];

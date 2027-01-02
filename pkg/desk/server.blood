@@ -519,7 +519,9 @@ fn State.join(mut s: State) {
         s.courier.link_why = "The link has to start with https://, or others on the way could read your alerts"
         return
     }
-    let to = Server { address, key, name: "${if s.web { "phone" } else { "pc" }}-${s.now_ms}" }
+    // The server lets a PC add phones, if its link came from the server itself. A browser on a PC is one too.
+    let phone = s.web && (s.small || s.courier.offer is .Some(_))
+    let to = Server { address, key, name: "${if phone { "phone" } else { "pc" }}-${s.now_ms}" }
     s.courier.joining = .Some(to)
     s.courier.link_why = ""
 }
@@ -635,9 +637,11 @@ fn draw_server(s: State, mut v: ui.View<Msg>) {
         draw_code(i.code, mut v)
         aside("invite how", "Scan this with the phone's camera. It connects one phone, within an hour. Don't show it to others.${if c.server.address.contains(".ts.net") || !c.server.address.starts_with("https://") { " Tailscale has to be on there." } else { "" }}", dim, mut v)
         full_button("invite done", "Hide the code", .Secondary, .ServerInvite(false), mut v)
-    } else if !s.web && !c.old {
+    } else if c.server.name.starts_with("pc-") && !c.old {
         if !c.invite_why.is_empty() { aside("invite why", c.invite_why, bad, mut v) }
         full_button("invite", "Add a phone", .Secondary, .ServerInvite(true), mut v)
+    } else if !s.small && !c.old {
+        aside("invite not", "This browser can't add phones. To let it, disconnect, make a link on the server itself with node server.mjs link, and connect with that.", dim, mut v)
     }
     if s.small && !c.server.messages.is_empty() && !c.fresh { full_button("ntfy", "Open in ntfy", .Secondary, .ServerMessages, mut v) }
     full_button("test", "Send a test message", .Secondary, .ServerTest, mut v)

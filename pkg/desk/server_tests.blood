@@ -468,6 +468,50 @@ test "a PC says why there is no code" {
     }
 }
 
+/// Whether the panel offers to add a phone, and whether it says how a browser gets to do that.
+fn adds(s: State) -> (bool, bool) {
+    let w = ui.Scene.open<Msg>(4096, 390.0, 1600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw_side(s, mut v) })
+    let side = ui.key("side")
+    assert w.rect_of(side.child("server")) is .Some(_)
+    (w.rect_of(side.child("invite")) is .Some(_), w.rect_of(side.child("invite not")) is .Some(_))
+}
+
+test "a browser on a PC adds phones like the program, and a phone doesn't" {
+    for small in [false, true] {
+        let s = shown(0, 300)
+        s.now_ms = 1_000_000
+        s.web = true
+        s.small = small
+        s.courier.open = true
+        s.courier.link = "https://a.example/#$KEY"
+        let _ = s.on(.ServerJoin)
+        assert (s.next_post() ?? NO_POST).body == "{\"name\":\"${if small { "phone" } else { "pc" }}-1000000\"}"
+        s.posted_back(200, "{\"why\":\"\",\"key\":\"$MADE\"}")
+        assert adds(s) == (!small, false)
+        if small { continue }
+        let _ = s.next_post()
+        s.posted_back(200, news("", ""))
+        let _ = s.on(.ServerInvite(true))
+        assert s.next_post() == .Some(Post { method: "POST", url: "https://a.example/invite", key: MADE })
+        s.posted_back(200, "{\"why\":\"\",\"key\":\"$KEY\",\"address\":\"\",\"page\":\"https://p.example/\",\"devices\":1}")
+        assert s.courier.invite is .Some(_)
+    }
+}
+
+test "a browser that came through a code can't add phones, and says what would let it" {
+    let s = phone_with("a.example/$KEY")
+    s.small = false
+    s.courier.open = true
+    let _ = s.on(.ServerOffer(true))
+    assert (s.next_post() ?? NO_POST).body.contains("phone-")
+    s.posted_back(200, "{\"why\":\"\",\"key\":\"$MADE\"}")
+    assert adds(s) == (false, true)
+    s.small = true
+    assert adds(s) == (false, false)
+}
+
 fn phone_with(text: str) -> State {
     let s = shown(0, 300)
     s.now_ms = 1_000_000

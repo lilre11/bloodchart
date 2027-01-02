@@ -129,7 +129,7 @@ export async function setup(dir, args) {
     const p = spawn(args[at + 1], [...args.slice(at + 2), ...(link ? ["--connect", link] : [])], { detached: true, stdio: "ignore" });
     p.on("error", (e) => console.log(`Blood Charts can't be opened: ${e.message}`));
     p.unref();
-  } else if (link) console.log(`\nIn Blood Charts on this PC, open "Alarm server" under the alerts and connect with this link, within an hour:\n   ${link}\n${address ? `On another PC the link is ${address}/${link.slice(link.indexOf("#"))}\n` : ""}`);
+  } else if (link) console.log(`\nIn Blood Charts on this PC, open "Alarm server" under the alerts and connect with this link, within an hour:\n   ${link}\n${address ? `In a browser or on another PC the link is ${address}/${link.slice(link.indexOf("#"))}\n` : ""}`);
   if (address) console.log('To add a phone, choose "Add a phone" in Blood Charts under "Alarm server".');
 
   if (app && process.platform === "win32" && process.stdin.isTTY && settings(dir).cfg.autostart === undefined) {
